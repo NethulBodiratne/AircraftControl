@@ -1,0 +1,165 @@
+// flight_controller.h - The complete, hardware-independent autopilot.
+//
+// One call to update() per control cycle:
+//   sensors (FcSensorFrame) -> estimators -> mission state machine ->
+//   attitude/altitude/speed loops -> mixer -> outputs (FcOutputs)
+//
+// The same code runs on the ESP32/Arduino (src/app.cpp) and on the PC inside
+// the JSBSim software-in-the-loop simulator (sim/), so behaviour verified in
+// simulation is the behaviour that flies.
+#ifndef FC_FLIGHT_CONTROLLER_H
+#define FC_FLIGHT_CONTROLLER_H
+
+#include "altitude_estimator.h"
+#include "attitude_estimator.h"
+#include "events.h"
+#include "fc_types.h"
+#include "mixer.h"
+#include "params.h"
+#include "pid.h"
+
+namespace fc {
+
+// RC channel assignment (PPM order). Set transmitter reversing so that
+// roll-right, stick-back (nose up) and right-rudder all INCREASE the pulse.
+enum RcChannel { RC_ROLL = 0, RC_PITCH = 1, RC_THROTTLE = 2, RC_YAW = 3,
+                 RC_MODE = 4, RC_AUX = 5 };
+
+class FlightController {
+ public:
+  FlightController();
+
+  // Call once at start-up. Loads default parameters.
+  void begin();
+
+  Params& params() { return p_; }
+  // Re-check parameters after editing them (console / simulator).
+  bool applyParams();
+
+  void setEventSink(EventSink sink, void* ctx) {
+    sink_ = sink;
+    sinkCtx_ = ctx;
+  }
+
+  // Run one control cycle. nowUs must be monotonic (micros()).
+  void update(const FcSensorFrame& s, uint32_t nowUs, FcOutputs& out);
+
+  const FcStatus& status() const { return st_; }
+
+  // Ask for a new sensor calibration (only honoured while disarmed).
+  void requestCalibration();
+  // Immediate disarm (console "kill"); only honoured on the ground unless
+  // force is true.
+  void requestDisarm(bool force);
+
+ private:
+  enum YawMode { YAW_NONE, YAW_DAMPER, YAW_STEER };
+  enum CircuitLeg { LEG_TURN_DOWNWIND, LEG_DOWNWIND, LEG_TURN_FINAL };
+
+  // --- helpers ---
+  void emit(EventId id, float value = 0.0f);
+  void setPhase(uint8_t phase);
+  float phaseTime() const;  // seconds in current phase
+  void updateHealth(const FcSensorFrame& s);
+  void updateEstimates(const FcSensorFrame& s, float dt);
+  void runCalibration(const FcSensorFrame& s);
+  void runStateMachine(const FcSensorFrame& s, float dt);
+  void runSafetyChecks(const FcSensorFrame& s);
+  void handleDisarmed(const FcSensorFrame& s, float dt);
+  bool tryArm(const FcSensorFrame& s);
+  void disarm();
+  void startLandingCircuit();
+  void enterEmergencyLand();
+  void runControllers(const FcSensorFrame& s, float dt, Efforts& e);
+  void resetControllers();
+  bool isFlyingPhase(uint8_t ph) const;
+  bool rcModeSwitchManual(const FcSensorFrame& s) const;
+  void updateLeds(FcOutputs& out);
+  void fillStatus(const FcSensorFrame& s, float dtMs);
+
+  // --- configuration ---
+  Params p_;
+  bool paramsOk_;
+  EventSink sink_;
+  void* sinkCtx_;
+
+  // --- estimators / controllers ---
+  AttitudeEstimator att_;
+  AltitudeEstimator alt_;
+  Pid rollPid_, pitchPid_, vzPid_, spdPid_, sinkThrPid_;
+
+  // --- time ---
+  uint32_t nowMs_;
+  uint32_t lastUs_;
+  bool firstUpdate_;
+  uint32_t phaseStartMs_;
+  uint32_t flightStartMs_;
+
+  // --- sensor health ---
+  uint32_t lastImuMs_, lastBaroMs_, lastRangeMs_, lastAirspeedMs_, lastRcMs_;
+  bool imuHealthy_, baroHealthy_, rangeHealthy_, airspeedHealthy_, rcHealthy_;
+  bool rcEverSeen_;
+  float batteryV_;
+  uint32_t battLowSinceMs_, battCritSinceMs_;
+  uint32_t faults_;
+
+  // --- calibration ---
+  bool calibrated_;
+  bool calibRequested_;
+  uint32_t calibStartMs_;
+  uint16_t calibCount_;
+  float calibGyro_[3], calibAccel_[3];
+  float calibPressure_;
+  uint16_t calibPressureCount_;
+  float gyroBias_[3];
+  float tiltAtCalibDeg_;
+
+  // --- derived measurements ---
+  float gyro_[3];       // bias-corrected
+  float accel_[3];
+  float airspeed_;      // m/s, < 0 if unavailable
+  float agl_;           // m
+  bool aglFromRange_;
+  float lastRangeAgl_;
+  float pressureLp_;
+
+  // --- mission state ---
+  uint8_t phase_;
+  uint8_t mission_;
+  uint8_t phaseBeforeUpset_;
+  bool armed_;
+  bool airborne_;
+  bool needArmRelease_;
+  uint32_t armHoldStartMs_;
+  bool armHolding_;
+  bool rotated_;
+  uint32_t fullPowerMs_;
+  uint32_t liftoffCandidateMs_;
+  uint32_t touchdownCandidateMs_;
+  uint32_t quietSinceMs_;
+  uint32_t upsetClearSinceMs_;
+  CircuitLeg leg_;
+  uint32_t legStartMs_;
+  float headingRef_;    // runway heading at arming (rad, gyro-relative)
+  bool missionTimeUp_;
+  bool landingStarted_;
+  bool manualWasActive_;
+
+  // --- setpoints for the controllers ---
+  float rollSp_, pitchSp_, vzSp_, altSp_, hdgSp_;
+  bool useHeading_, useAlt_, useVz_, useSpeed_;
+  bool powerForSink_;  // descend: fixed pitch, throttle controls sink rate
+  float speedSp_;
+  float thrTarget_, thrCur_;
+  float pitchMinLim_, pitchMaxLim_;
+  YawMode yawMode_;
+  bool controlsActive_;   // false => neutral surfaces
+  bool manual_;
+  float manualRoll_, manualPitch_, manualYaw_, manualThr_;
+
+  FcStatus st_;
+};
+
+}  // namespace fc
+
+#endif  // FC_FLIGHT_CONTROLLER_H

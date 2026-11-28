@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests-and-simulation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install simulator dependencies
+        run: pip install -r sim/requirements.txt
+      - name: Build unit tests and simulator library
+        run: cmake -S . -B build && cmake --build build -j
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure
+      - name: Flight regression (fixed scenarios + 20 random)
+        run: python3 sim/regression.py --monte-carlo 20
+
+  firmware:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        fqbn:
+          - esp32:esp32:nano_nora
+          - esp32:esp32:XIAO_ESP32S3
+          - esp32:esp32:esp32
+          - arduino:avr:mega
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install core
+        run: |
+          arduino-cli config init
+          arduino-cli config set board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install "$(echo '${{ matrix.fqbn }}' | cut -d: -f1-2)"
+      - name: Compile
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} firmware/AircraftControl

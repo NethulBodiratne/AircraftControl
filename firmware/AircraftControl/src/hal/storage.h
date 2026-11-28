@@ -1,0 +1,45 @@
+// storage.h - Persistent parameters (ESP32 NVS) and the on-board flight log
+// (ESP32 LittleFS, written by a background task so flash erases never stall
+// the control loop). On AVR these compile to no-ops.
+#ifndef HAL_STORAGE_H
+#define HAL_STORAGE_H
+
+#include <Arduino.h>
+
+#include "../core/params.h"
+
+namespace hal {
+
+// --- parameters ---
+bool loadParams(fc::Params& p);         // false if nothing (valid) stored
+bool saveParams(const fc::Params& p);
+void eraseParams();
+uint8_t loadMission(uint8_t fallback);  // for boards without DIP switches
+void saveMission(uint8_t mission);
+
+// --- flight log ---
+class FlightLog {
+ public:
+  bool begin();
+  // Start a new numbered CSV file (called at arming).
+  void startFlight();
+  void endFlight();
+  // Queue one text line (newline added). Never blocks; drops if full.
+  void line(const char* text);
+  bool active() const { return active_; }
+  uint32_t dropped() const { return dropped_; }
+
+  // Console helpers
+  void list(Print& out);
+  void dump(Print& out, int index);
+  void eraseAll(Print& out);
+
+ private:
+  bool ok_ = false;
+  bool active_ = false;
+  uint32_t dropped_ = 0;
+};
+
+}  // namespace hal
+
+#endif  // HAL_STORAGE_H

@@ -1,0 +1,151 @@
+// board_config.h - Pin maps and hardware options for each supported board.
+//
+// The project targets the ESP32 first, but keeps the same wiring on the
+// classic Arduino Nano so you can move between them:
+//
+//   * Arduino Nano ESP32 (ESP32-S3)  <- recommended: Nano footprint, 3.3 V
+//   * Seeed XIAO ESP32-S3            <- smallest (21 x 17.5 mm), fewer pins
+//   * any ESP32 DevKit
+//   * AVR boards with >= 64 KB flash (e.g. ATmega2560) - compile-tested;
+//     no on-board flight log, no parameter names in the console.
+//     NOTE: the classic Nano / Uno (ATmega328P) is TOO SMALL: the complete
+//     autopilot with its safety logic needs ~55 KB of flash, the 328P has
+//     30 KB. Use the Arduino Nano ESP32 (same footprint and pin labels).
+//   * other Arduino cores (Nano RP2040 Connect, Nano 33 BLE, Nano Every):
+//     the code only uses standard Arduino APIs plus the Servo library there;
+//     add a pin map below (not compile-tested in this repository).
+//
+// IMPORTANT: the ESP32 boards are 3.3 V only. All the recommended sensors
+// are 3.3 V parts; on a 5 V classic Nano use breakouts with level shifters.
+#ifndef BOARD_CONFIG_H
+#define BOARD_CONFIG_H
+
+#include <Arduino.h>
+
+// ---------------------------------------------------------------------------
+// IMU mounting. The flight code expects body axes x=forward, y=right,
+// z=down. ICM-42688-P breakouts are usually mounted component side UP with
+// the chip's X arrow pointing to the NOSE - that is IMU_ROT_TOP_UP_X_FWD.
+// Verify with the console "sensors" command: roll right wing down => roll
+// positive, nose up => pitch positive.
+#define IMU_ROT_NONE 0          // chip axes are already FRD
+#define IMU_ROT_TOP_UP_X_FWD 1  // chip Z up, X to the nose (most common)
+#define IMU_ROT_TOP_UP_X_AFT 2  // chip Z up, X to the tail
+#ifndef IMU_ROTATION
+#define IMU_ROTATION IMU_ROT_TOP_UP_X_FWD
+#endif
+
+// IMU bus: 1 = SPI (recommended, needs IMU_CS_PIN), 0 = I2C (address 0x68).
+#ifndef IMU_USE_SPI
+#define IMU_USE_SPI 1
+#endif
+
+// Battery voltage divider ratio (Vbattery / Vpin), e.g. 47k over 10k = 5.7.
+// Keep the pin voltage below ~2.5 V on ESP32 (3S full = 12.6 V / 5.7 = 2.2 V).
+#ifndef BATTERY_DIVIDER
+#define BATTERY_DIVIDER 5.7f
+#endif
+
+// ---------------------------------------------------------------------------
+#if defined(ARDUINO_ARCH_AVR) && !defined(D2)
+// The AVR core has no Dn names; define them so both Nanos share one map.
+#define D2 2
+#define D3 3
+#define D4 4
+#define D5 5
+#define D6 6
+#define D7 7
+#define D8 8
+#define D9 9
+#define D10 10
+#endif
+
+#if defined(ARDUINO_NANO_ESP32) || defined(ARDUINO_ARCH_AVR)
+// ----- Arduino Nano ESP32 (and AVR boards using the Nano pin labels) -----
+#define BOARD_NAME_STR "Nano-footprint"
+#define PIN_PPM          D2   // RC receiver PPM (needs an interrupt pin)
+#define PIN_SERVO_AIL_L  D3
+#define PIN_ESC          D4
+#define PIN_SERVO_AIL_R  D5
+#define PIN_SERVO_ELEV   D6
+#define PIN_ARM_SWITCH   D7   // latching switch to GND = armed request
+#define PIN_STATUS_LED   D8
+#define PIN_SERVO_RUD    D9
+#define IMU_CS_PIN       D10  // SPI: D11 MOSI, D12 MISO, D13 SCK
+#define PIN_BATTERY      A0
+#define PIN_MISSION_0    A1   // DIP switches to GND, bit 0..2
+#define PIN_MISSION_1    A2
+#define PIN_MISSION_2    A3
+// I2C: A4 = SDA, A5 = SCL (barometer, rangefinder, airspeed)
+#if defined(ARDUINO_NANO_ESP32)
+#define PIN_ERROR_LED    LED_RED   // on-board RGB LED (active LOW)
+#define ERROR_LED_ACTIVE_LOW 1
+#else
+#define PIN_ERROR_LED    -1        // AVR: the status LED flickers on errors
+#endif
+
+#elif defined(ARDUINO_XIAO_ESP32S3)
+// ----- Seeed XIAO ESP32-S3: only 11 pins, so the IMU uses I2C and the
+// mission is chosen with the console (saved in flash), not DIP switches.
+#define BOARD_NAME_STR "XIAO ESP32-S3"
+#undef IMU_USE_SPI
+#define IMU_USE_SPI 0
+#define PIN_BATTERY      D0
+#define PIN_ARM_SWITCH   D1
+#define PIN_PPM          D2
+#define PIN_SERVO_AIL_L  D3
+// D4 = SDA, D5 = SCL
+#define PIN_SERVO_AIL_R  D6
+#define PIN_SERVO_ELEV   D7
+#define PIN_SERVO_RUD    D8
+#define PIN_ESC          D9
+#define PIN_STATUS_LED   D10
+#define PIN_ERROR_LED    LED_BUILTIN   // user LED (active LOW)
+#define ERROR_LED_ACTIVE_LOW 1
+#define IMU_CS_PIN       -1
+#define PIN_MISSION_0    -1
+#define PIN_MISSION_1    -1
+#define PIN_MISSION_2    -1
+
+#elif defined(ARDUINO_ARCH_ESP32)
+// ----- Generic ESP32 DevKit (ESP32-WROOM) -----
+#define BOARD_NAME_STR "ESP32 DevKit"
+#define PIN_PPM          34   // input-only pin is fine for PPM
+#define PIN_SERVO_AIL_L  25
+#define PIN_SERVO_AIL_R  26
+#define PIN_SERVO_ELEV   27
+#define PIN_SERVO_RUD    14
+#define PIN_ESC          13
+#define PIN_ARM_SWITCH   32
+#define PIN_STATUS_LED   2    // on-board LED
+#define PIN_ERROR_LED    4
+#define IMU_CS_PIN       5    // SPI: 23 MOSI, 19 MISO, 18 SCK
+#define PIN_BATTERY      35   // ADC1 (ADC2 does not work with Wi-Fi on)
+#define PIN_MISSION_0    16
+#define PIN_MISSION_1    17
+#define PIN_MISSION_2    33
+// I2C: 21 = SDA, 22 = SCL
+
+#else
+#error "Unsupported board - add a pin map to board_config.h"
+#endif
+
+#ifndef ERROR_LED_ACTIVE_LOW
+#define ERROR_LED_ACTIVE_LOW 0
+#endif
+
+// ---------------------------------------------------------------------------
+// Loop rate and features per architecture.
+#if defined(ARDUINO_ARCH_ESP32)
+#define CONTROL_RATE_HZ 200
+#define HAS_FLASH_LOG 1        // LittleFS flight log in the ESP32's flash
+#define HAS_PARAM_STORAGE 1    // parameters saved in NVS (Preferences)
+#define I2C_CLOCK_HZ 400000
+#else
+#define CONTROL_RATE_HZ 100    // 16 MHz AVR: keep headroom for float maths
+#define HAS_FLASH_LOG 0
+#define HAS_PARAM_STORAGE 0
+#define I2C_CLOCK_HZ 400000
+#endif
+
+#endif  // BOARD_CONFIG_H

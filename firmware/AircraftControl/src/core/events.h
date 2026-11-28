@@ -1,0 +1,63 @@
+// events.h - Flight events (mode changes, warnings, faults).
+//
+// Events are reported ONCE when they happen (never every loop - the rough
+// draft flooded its log). Each event carries an id and one numeric value.
+// Message text lives in flash on AVR so it costs no RAM.
+#ifndef FC_EVENTS_H
+#define FC_EVENTS_H
+
+#include <stdint.h>
+
+// X(id, level, "text")   level: 0 = info, 1 = warning, 2 = error
+#define FC_EVENT_LIST(X)                                                 \
+  X(EV_BOOT, 0, "flight core started")                                   \
+  X(EV_PARAMS_INVALID, 2, "parameter check failed, code")                \
+  X(EV_CALIB_START, 0, "calibrating - keep the aircraft still")          \
+  X(EV_CALIB_MOVED, 1, "aircraft moved during calibration, restarting")  \
+  X(EV_CALIB_DONE, 0, "calibration done, gyro bias dps")                 \
+  X(EV_CALIB_NOT_LEVEL, 1, "aircraft not level during calibration, deg") \
+  X(EV_ARM_REFUSED, 1, "arming refused, reason bits")                    \
+  X(EV_ARMED, 0, "ARMED, mission")                                       \
+  X(EV_DISARMED, 0, "disarmed")                                          \
+  X(EV_PHASE, 0, "phase ->")                                             \
+  X(EV_LIFTOFF, 0, "liftoff, airspeed/agl")                              \
+  X(EV_TOUCHDOWN, 0, "touchdown, sink rate m/s")                         \
+  X(EV_STOPPED, 0, "aircraft stopped")                                   \
+  X(EV_TAKEOFF_ABORT, 2, "take-off aborted (not airborne in time)")     \
+  X(EV_BATT_WARN, 1, "battery low, V")                                   \
+  X(EV_BATT_CRIT, 2, "battery CRITICAL, landing now, V")                 \
+  X(EV_IMU_FAIL, 2, "IMU failure")                                       \
+  X(EV_IMU_OK, 0, "IMU recovered")                                       \
+  X(EV_BARO_FAIL, 1, "barometer failure")                                \
+  X(EV_RANGE_FAIL, 1, "rangefinder failure")                             \
+  X(EV_AIRSPEED_FAIL, 1, "airspeed sensor failure")                      \
+  X(EV_RC_LOST, 2, "RC signal lost during manual, failsafe landing")    \
+  X(EV_MANUAL_ON, 0, "pilot override ON")                                \
+  X(EV_MANUAL_OFF, 0, "pilot override OFF, failsafe landing")            \
+  X(EV_UPSET, 2, "attitude upset, recovering, roll deg")                 \
+  X(EV_UPSET_CLEARED, 0, "upset recovered")                              \
+  X(EV_FLIGHT_TIME, 1, "max flight time reached, landing")               \
+  X(EV_CEILING, 1, "altitude ceiling reached, m")                        \
+  X(EV_MOVING_WHILE_PARKED, 1, "aircraft moving while it should be still") \
+  X(EV_MISSION_DONE, 0, "mission complete")
+
+namespace fc {
+
+enum EventId {
+#define FC_X_EVENT_ID(id, level, text) id,
+  FC_EVENT_LIST(FC_X_EVENT_ID)
+#undef FC_X_EVENT_ID
+  EV_COUNT
+};
+
+typedef void (*EventSink)(void* ctx, uint32_t timeMs, EventId id,
+                          float value);
+
+uint8_t eventLevel(EventId id);
+// Copies the event text into buf (always NUL terminated).
+void eventText(EventId id, char* buf, uint8_t len);
+const char* phaseName(uint8_t phase);  // short, stored in RAM-cheap form
+
+}  // namespace fc
+
+#endif  // FC_EVENTS_H

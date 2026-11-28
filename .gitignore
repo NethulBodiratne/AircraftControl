@@ -1,0 +1,7 @@
+build/
+sim/out/
+sim/native/lib/
+__pycache__/
+*.pyc
+.pio/
+.vscode/

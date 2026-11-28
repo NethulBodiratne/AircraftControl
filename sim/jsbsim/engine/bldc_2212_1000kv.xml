@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<!-- Typical 2212-size 1000 Kv outrunner on a 3S LiPo (edit for your motor). -->
+<brushless_dc_motor name="2212 1000Kv">
+  <velocityconstant> 1000 </velocityconstant>
+  <coilresistance> 0.09 </coilresistance>
+  <noloadcurrent> 0.5 </noloadcurrent>
+  <maxvolts> 10.5 </maxvolts>  <!-- loaded 3S pack -->
+</brushless_dc_motor>

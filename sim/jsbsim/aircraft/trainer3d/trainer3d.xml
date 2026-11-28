@@ -1,0 +1,481 @@
+<?xml version="1.0"?>
+<!--
+  trainer3d - generic 1 m span, ~850 g electric trainer (tricycle gear) used
+  to test the AircraftControl flight software before it flies.
+
+  !! Replace these numbers with your own aircraft's measurements !!
+  (mass, CG, wing area/span/chord, tail volume, control throws, motor/prop).
+  The aerodynamic derivatives are typical textbook values for a high-wing
+  trainer with ~12 % static margin; see docs/simulation.md for how to refine
+  them (e.g. with XFLR5 / OpenVSP / AVL).
+
+  Frames: JSBSim structural frame, metres. X positive AFT from the nose,
+  Y positive right, Z positive UP.
+
+  Control surface convention (standard, matches the firmware):
+    elevator  + = trailing edge down   (nose-down moment)
+    aileron   + = trailing edge down on that surface
+                  da = (right - left) / 2,  da > 0 rolls LEFT
+    rudder    + = trailing edge left   (nose-left moment)
+-->
+<fdm_config name="trainer3d" version="2.0" release="BETA">
+
+  <fileheader>
+    <author>AircraftControl project</author>
+    <description>Small 3D-printed style electric trainer for SIL testing</description>
+  </fileheader>
+
+  <metrics>
+    <wingarea unit="M2"> 0.18 </wingarea>
+    <wingspan unit="M"> 1.0 </wingspan>
+    <chord unit="M"> 0.18 </chord>
+    <htailarea unit="M2"> 0.035 </htailarea>
+    <htailarm unit="M"> 0.50 </htailarm>
+    <vtailarea unit="M2"> 0.018 </vtailarea>
+    <vtailarm unit="M"> 0.50 </vtailarm>
+    <location name="AERORP" unit="M"> <x> 0.25 </x> <y> 0 </y> <z> 0.0 </z> </location>
+    <location name="EYEPOINT" unit="M"> <x> 0.20 </x> <y> 0 </y> <z> 0.03 </z> </location>
+    <location name="VRP" unit="M"> <x> 0.25 </x> <y> 0 </y> <z> 0 </z> </location>
+  </metrics>
+
+  <mass_balance>
+    <ixx unit="KG*M2"> 0.012 </ixx>
+    <iyy unit="KG*M2"> 0.016 </iyy>
+    <izz unit="KG*M2"> 0.026 </izz>
+    <ixz unit="KG*M2"> 0.0 </ixz>
+    <emptywt unit="KG"> 0.85 </emptywt>
+    <location name="CG" unit="M"> <x> 0.25 </x> <y> 0 </y> <z> 0.0 </z> </location>
+  </mass_balance>
+
+  <ground_reactions>
+    <contact type="BOGEY" name="NOSE">
+      <location unit="M"> <x> 0.06 </x> <y> 0.0 </y> <z> -0.12 </z> </location>
+      <static_friction> 0.6 </static_friction>
+      <dynamic_friction> 0.5 </dynamic_friction>
+      <rolling_friction> 0.04 </rolling_friction>
+      <spring_coeff unit="N/M"> 400 </spring_coeff>
+      <damping_coeff unit="N/M/SEC"> 12 </damping_coeff>
+      <max_steer unit="DEG"> 25 </max_steer>
+      <brake_group> NONE </brake_group>
+      <retractable> 0 </retractable>
+    </contact>
+    <contact type="BOGEY" name="LEFT_MAIN">
+      <location unit="M"> <x> 0.29 </x> <y> -0.13 </y> <z> -0.12 </z> </location>
+      <static_friction> 0.6 </static_friction>
+      <dynamic_friction> 0.5 </dynamic_friction>
+      <rolling_friction> 0.04 </rolling_friction>
+      <spring_coeff unit="N/M"> 600 </spring_coeff>
+      <damping_coeff unit="N/M/SEC"> 15 </damping_coeff>
+      <max_steer unit="DEG"> 0 </max_steer>
+      <brake_group> NONE </brake_group>
+      <retractable> 0 </retractable>
+    </contact>
+    <contact type="BOGEY" name="RIGHT_MAIN">
+      <location unit="M"> <x> 0.29 </x> <y> 0.13 </y> <z> -0.12 </z> </location>
+      <static_friction> 0.6 </static_friction>
+      <dynamic_friction> 0.5 </dynamic_friction>
+      <rolling_friction> 0.04 </rolling_friction>
+      <spring_coeff unit="N/M"> 600 </spring_coeff>
+      <damping_coeff unit="N/M/SEC"> 15 </damping_coeff>
+      <max_steer unit="DEG"> 0 </max_steer>
+      <brake_group> NONE </brake_group>
+      <retractable> 0 </retractable>
+    </contact>
+    <!-- Structural points: touching the ground with these = crash -->
+    <contact type="STRUCTURE" name="LEFT_WINGTIP">
+      <location unit="M"> <x> 0.25 </x> <y> -0.5 </y> <z> 0.03 </z> </location>
+      <static_friction> 1.0 </static_friction> <dynamic_friction> 1.0 </dynamic_friction>
+      <spring_coeff unit="N/M"> 2000 </spring_coeff> <damping_coeff unit="N/M/SEC"> 40 </damping_coeff>
+    </contact>
+    <contact type="STRUCTURE" name="RIGHT_WINGTIP">
+      <location unit="M"> <x> 0.25 </x> <y> 0.5 </y> <z> 0.03 </z> </location>
+      <static_friction> 1.0 </static_friction> <dynamic_friction> 1.0 </dynamic_friction>
+      <spring_coeff unit="N/M"> 2000 </spring_coeff> <damping_coeff unit="N/M/SEC"> 40 </damping_coeff>
+    </contact>
+    <contact type="STRUCTURE" name="NOSE_STRUCT">
+      <location unit="M"> <x> 0.0 </x> <y> 0.0 </y> <z> -0.04 </z> </location>
+      <static_friction> 1.0 </static_friction> <dynamic_friction> 1.0 </dynamic_friction>
+      <spring_coeff unit="N/M"> 2000 </spring_coeff> <damping_coeff unit="N/M/SEC"> 40 </damping_coeff>
+    </contact>
+    <contact type="STRUCTURE" name="TAIL">
+      <location unit="M"> <x> 0.78 </x> <y> 0.0 </y> <z> -0.03 </z> </location>
+      <static_friction> 1.0 </static_friction> <dynamic_friction> 1.0 </dynamic_friction>
+      <spring_coeff unit="N/M"> 2000 </spring_coeff> <damping_coeff unit="N/M/SEC"> 40 </damping_coeff>
+    </contact>
+  </ground_reactions>
+
+  <propulsion>
+    <engine file="bldc_2212_1000kv">
+      <feed>0</feed>
+      <thruster file="prop_9x4.5">
+        <location unit="M"> <x> 0.0 </x> <y> 0 </y> <z> 0 </z> </location>
+        <orient unit="DEG"> <roll> 0 </roll> <pitch> 0 </pitch> <yaw> 0 </yaw> </orient>
+        <sense> 1 </sense>
+        <p_factor> 0.0 </p_factor>
+      </thruster>
+    </engine>
+  </propulsion>
+
+  <!-- The simulator writes the flight software's surface commands (deg,
+       standard convention) to fcs/sil/*-deg. Servo speed and lag are
+       modelled here so the controller sees realistic actuator delays. -->
+  <flight_control name="trainer3d FCS">
+    <property value="0">fcs/sil/elevator-deg</property>
+    <property value="0">fcs/sil/aileron-left-deg</property>
+    <property value="0">fcs/sil/aileron-right-deg</property>
+    <property value="0">fcs/sil/rudder-deg</property>
+    <channel name="Pitch">
+      <pure_gain name="fcs/elevator-cmd-rad">
+        <input>fcs/sil/elevator-deg</input>
+        <gain>0.0174533</gain>
+      </pure_gain>
+      <actuator name="fcs/elevator-actuator">
+        <input>fcs/elevator-cmd-rad</input>
+        <lag>40</lag>
+        <rate_limit>8.0</rate_limit>
+        <clipto> <min>-0.61</min> <max>0.61</max> </clipto>
+        <output>fcs/elevator-pos-rad</output>
+      </actuator>
+    </channel>
+    <channel name="Roll">
+      <pure_gain name="fcs/left-aileron-cmd-rad">
+        <input>fcs/sil/aileron-left-deg</input>
+        <gain>0.0174533</gain>
+      </pure_gain>
+      <actuator name="fcs/left-aileron-actuator">
+        <input>fcs/left-aileron-cmd-rad</input>
+        <lag>40</lag>
+        <rate_limit>8.0</rate_limit>
+        <clipto> <min>-0.61</min> <max>0.61</max> </clipto>
+        <output>fcs/left-aileron-pos-rad</output>
+      </actuator>
+      <pure_gain name="fcs/right-aileron-cmd-rad">
+        <input>fcs/sil/aileron-right-deg</input>
+        <gain>0.0174533</gain>
+      </pure_gain>
+      <actuator name="fcs/right-aileron-actuator">
+        <input>fcs/right-aileron-cmd-rad</input>
+        <lag>40</lag>
+        <rate_limit>8.0</rate_limit>
+        <clipto> <min>-0.61</min> <max>0.61</max> </clipto>
+        <output>fcs/right-aileron-pos-rad</output>
+      </actuator>
+      <!-- standard combined aileron: da = (right - left)/2 -->
+      <fcs_function name="fcs/aileron-pos-rad">
+        <function>
+          <product>
+            <value>0.5</value>
+            <difference>
+              <property>fcs/right-aileron-pos-rad</property>
+              <property>fcs/left-aileron-pos-rad</property>
+            </difference>
+          </product>
+        </function>
+      </fcs_function>
+    </channel>
+    <channel name="Yaw">
+      <pure_gain name="fcs/rudder-cmd-rad">
+        <input>fcs/sil/rudder-deg</input>
+        <gain>0.0174533</gain>
+      </pure_gain>
+      <actuator name="fcs/rudder-actuator">
+        <input>fcs/rudder-cmd-rad</input>
+        <lag>40</lag>
+        <rate_limit>8.0</rate_limit>
+        <clipto> <min>-0.70</min> <max>0.70</max> </clipto>
+        <output>fcs/rudder-pos-rad</output>
+      </actuator>
+      <!-- Nose-wheel steering is linked to the rudder servo.
+           Rudder TE left (+) yaws nose LEFT, so steering = -rudder. -->
+      <pure_gain name="fcs/steer-from-rudder">
+        <input>fcs/rudder-pos-rad</input>
+        <gain>-2.29</gain>  <!-- 1 / 0.436 rad (25 deg) -->
+        <clipto> <min>-1</min> <max>1</max> </clipto>
+        <output>fcs/steer-cmd-norm</output>
+      </pure_gain>
+    </channel>
+    <channel name="Throttle">
+      <actuator name="fcs/throttle-actuator">
+        <input>fcs/throttle-cmd-norm</input>
+        <lag>20</lag>
+        <clipto> <min>0</min> <max>1</max> </clipto>
+        <output>fcs/throttle-pos-norm[0]</output>
+      </actuator>
+    </channel>
+  </flight_control>
+
+  <aerodynamics>
+    <!-- ======================= LIFT ======================= -->
+    <axis name="LIFT">
+      <function name="aero/force/Lift_alpha">
+        <description>Lift due to alpha (with stall)</description>
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <table>
+            <independentVar>aero/alpha-rad</independentVar>
+            <tableData>
+              -0.50  -0.60
+              -0.20  -0.67
+               0.00   0.25
+               0.18   1.08
+               0.21   1.12
+               0.24   1.05
+               0.30   0.88
+               0.50   0.75
+               1.00   0.40
+               1.57   0.00
+            </tableData>
+          </table>
+        </product>
+      </function>
+      <function name="aero/force/Lift_elevator">
+        <description>Lift due to elevator (TE down = more lift)</description>
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>fcs/elevator-pos-rad</property>
+          <value>0.40</value>
+        </product>
+      </function>
+      <function name="aero/force/Lift_pitch_rate">
+        <description>Lift due to pitch rate</description>
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>aero/ci2vel</property>
+          <property>velocities/q-aero-rad_sec</property>
+          <value>4.0</value>
+        </product>
+      </function>
+    </axis>
+
+    <!-- ======================= DRAG ======================= -->
+    <axis name="DRAG">
+      <function name="aero/force/Drag_basic">
+        <description>Parasite drag (higher past stall)</description>
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <table>
+            <independentVar>aero/alpha-rad</independentVar>
+            <tableData>
+              -1.57  1.20
+              -0.30  0.12
+               0.00  0.040
+               0.22  0.055
+               0.35  0.20
+               1.57  1.30
+            </tableData>
+          </table>
+        </product>
+      </function>
+      <function name="aero/force/Drag_induced">
+        <description>Induced drag k*CL^2, k = 1/(pi e AR), e=0.75, AR=5.6</description>
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>aero/cl-squared</property>
+          <value>0.0758</value>
+        </product>
+      </function>
+      <function name="aero/force/Drag_beta">
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <abs><property>aero/beta-rad</property></abs>
+          <value>0.15</value>
+        </product>
+      </function>
+      <function name="aero/force/Drag_surfaces">
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <sum>
+            <abs><property>fcs/elevator-pos-rad</property></abs>
+            <abs><property>fcs/rudder-pos-rad</property></abs>
+            <abs><property>fcs/aileron-pos-rad</property></abs>
+          </sum>
+          <value>0.03</value>
+        </product>
+      </function>
+    </axis>
+
+    <!-- ======================= SIDE ======================= -->
+    <axis name="SIDE">
+      <function name="aero/force/Side_beta">
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>aero/beta-rad</property>
+          <value>-0.30</value>
+        </product>
+      </function>
+      <function name="aero/force/Side_rudder">
+        <description>TE left (+) pushes the tail right (+Y)</description>
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>fcs/rudder-pos-rad</property>
+          <value>0.15</value>
+        </product>
+      </function>
+    </axis>
+
+    <!-- ======================= ROLL ======================= -->
+    <axis name="ROLL">
+      <function name="aero/moment/Roll_beta">
+        <description>Dihedral effect</description>
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>metrics/bw-ft</property>
+          <property>aero/beta-rad</property>
+          <value>-0.08</value>
+        </product>
+      </function>
+      <function name="aero/moment/Roll_damp">
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>metrics/bw-ft</property>
+          <property>aero/bi2vel</property>
+          <property>velocities/p-aero-rad_sec</property>
+          <value>-0.45</value>
+        </product>
+      </function>
+      <function name="aero/moment/Roll_yaw_rate">
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>metrics/bw-ft</property>
+          <property>aero/bi2vel</property>
+          <property>velocities/r-aero-rad_sec</property>
+          <value>0.10</value>
+        </product>
+      </function>
+      <function name="aero/moment/Roll_aileron">
+        <description>da > 0 (right TE down) rolls left</description>
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>metrics/bw-ft</property>
+          <property>fcs/aileron-pos-rad</property>
+          <value>-0.17</value>
+        </product>
+      </function>
+      <function name="aero/moment/Roll_rudder">
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>metrics/bw-ft</property>
+          <property>fcs/rudder-pos-rad</property>
+          <value>0.008</value>
+        </product>
+      </function>
+    </axis>
+
+    <!-- ======================= PITCH ======================= -->
+    <axis name="PITCH">
+      <function name="aero/moment/Pitch_basic">
+        <description>Cm0 + Cm_alpha * alpha (static margin ~ 13 %)</description>
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>metrics/cbarw-ft</property>
+          <sum>
+            <value>0.04</value>
+            <product>
+              <value>-0.60</value>
+              <property>aero/alpha-rad</property>
+            </product>
+          </sum>
+        </product>
+      </function>
+      <function name="aero/moment/Pitch_damp">
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>metrics/cbarw-ft</property>
+          <property>aero/ci2vel</property>
+          <property>velocities/q-aero-rad_sec</property>
+          <value>-9.0</value>
+        </product>
+      </function>
+      <function name="aero/moment/Pitch_alphadot">
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>metrics/cbarw-ft</property>
+          <property>aero/ci2vel</property>
+          <property>aero/alphadot-rad_sec</property>
+          <value>-3.0</value>
+        </product>
+      </function>
+      <function name="aero/moment/Pitch_elevator">
+        <description>TE down (+) pitches nose down</description>
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>metrics/cbarw-ft</property>
+          <property>fcs/elevator-pos-rad</property>
+          <value>-1.00</value>
+        </product>
+      </function>
+    </axis>
+
+    <!-- ======================= YAW ======================= -->
+    <axis name="YAW">
+      <function name="aero/moment/Yaw_beta">
+        <description>Weathercock stability</description>
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>metrics/bw-ft</property>
+          <property>aero/beta-rad</property>
+          <value>0.08</value>
+        </product>
+      </function>
+      <function name="aero/moment/Yaw_damp">
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>metrics/bw-ft</property>
+          <property>aero/bi2vel</property>
+          <property>velocities/r-aero-rad_sec</property>
+          <value>-0.12</value>
+        </product>
+      </function>
+      <function name="aero/moment/Yaw_roll_rate">
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>metrics/bw-ft</property>
+          <property>aero/bi2vel</property>
+          <property>velocities/p-aero-rad_sec</property>
+          <value>-0.03</value>
+        </product>
+      </function>
+      <function name="aero/moment/Yaw_rudder">
+        <description>TE left (+) yaws nose left</description>
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>metrics/bw-ft</property>
+          <property>fcs/rudder-pos-rad</property>
+          <value>-0.06</value>
+        </product>
+      </function>
+      <function name="aero/moment/Yaw_aileron">
+        <description>Adverse yaw: da > 0 yaws nose right</description>
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>metrics/bw-ft</property>
+          <property>fcs/aileron-pos-rad</property>
+          <value>0.01</value>
+        </product>
+      </function>
+    </axis>
+  </aerodynamics>
+</fdm_config>

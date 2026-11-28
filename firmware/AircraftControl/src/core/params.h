@@ -1,0 +1,134 @@
+// params.h - Every tunable number in one place.
+//
+// Defaults are tuned for the simulated 1 m-span "trainer3d" airframe in
+// sim/jsbsim. Re-tune gains for the real aircraft in the simulator FIRST
+// (after updating the sim model with your measured mass, wing area and CG),
+// then confirm with careful flight tests.
+//
+// Units: SI (m, s, m/s, V). Angles are in DEGREES here for readability and
+// are converted once inside the controller. "Effort" means a normalised
+// control command in -1..1 (see fc_types.h).
+//
+// The list is an X-macro so the struct, the defaults, the allowed ranges and
+// the name table used by the serial console / simulator can never get out of
+// sync:  X(name, default, min, max, "description")
+#ifndef FC_PARAMS_H
+#define FC_PARAMS_H
+
+#include <stdint.h>
+
+#define FC_PARAM_LIST(X)                                                      \
+  /* ---- Control surface travel and servo calibration ---- */               \
+  X(ail_max_deg, 20.0f, 5.0f, 35.0f, "max deflection of each aileron")        \
+  X(elev_max_deg, 20.0f, 5.0f, 35.0f, "max elevator deflection")              \
+  X(rud_max_deg, 25.0f, 5.0f, 40.0f, "max rudder deflection")                 \
+  X(servo_us_per_deg, 10.0f, 2.0f, 30.0f, "servo pulse per degree")          \
+  X(srv_trim_ail_l_us, 1500.0f, 1200.0f, 1800.0f, "left aileron neutral")    \
+  X(srv_trim_ail_r_us, 1500.0f, 1200.0f, 1800.0f, "right aileron neutral")   \
+  X(srv_trim_elev_us, 1500.0f, 1200.0f, 1800.0f, "elevator neutral")         \
+  X(srv_trim_rud_us, 1500.0f, 1200.0f, 1800.0f, "rudder neutral")            \
+  X(srv_rev_ail_l, 0.0f, 0.0f, 1.0f, "1 = reverse left aileron servo")        \
+  X(srv_rev_ail_r, 0.0f, 0.0f, 1.0f, "1 = reverse right aileron servo")       \
+  X(srv_rev_elev, 0.0f, 0.0f, 1.0f, "1 = reverse elevator servo")             \
+  X(srv_rev_rud, 0.0f, 0.0f, 1.0f, "1 = reverse rudder servo")                \
+  X(esc_min_us, 1000.0f, 800.0f, 1300.0f, "ESC pulse = motor off")            \
+  X(esc_max_us, 2000.0f, 1700.0f, 2200.0f, "ESC pulse = full power")          \
+  /* ---- Attitude limits ---- */                                            \
+  X(roll_max_deg, 35.0f, 10.0f, 50.0f, "bank limit in normal flight")         \
+  X(pitch_max_deg, 20.0f, 5.0f, 35.0f, "nose-up pitch limit")                 \
+  X(pitch_min_deg, -15.0f, -30.0f, -2.0f, "nose-down pitch limit")            \
+  X(upset_roll_deg, 60.0f, 30.0f, 90.0f, "bank that triggers recovery")       \
+  X(upset_pitch_deg, 40.0f, 20.0f, 80.0f, "pitch that triggers recovery")     \
+  /* ---- Inner (attitude) loops ---- */                                     \
+  X(roll_kp, 1.2f, 0.0f, 10.0f, "aileron effort per rad bank error")         \
+  X(roll_ki, 0.15f, 0.0f, 5.0f, "roll integral gain")                         \
+  X(roll_kd, 0.10f, 0.0f, 2.0f, "aileron effort per rad/s roll rate")         \
+  X(pitch_kp, 1.6f, 0.0f, 10.0f, "elevator effort per rad pitch error")      \
+  X(pitch_ki, 0.40f, 0.0f, 5.0f, "pitch integral gain")                       \
+  X(pitch_kd, 0.12f, 0.0f, 2.0f, "elevator effort per rad/s pitch rate")      \
+  X(pitch_trim_deg, 2.0f, -5.0f, 10.0f, "pitch attitude for level cruise")    \
+  X(yaw_kd, 0.80f, 0.0f, 5.0f, "rudder effort per rad/s yaw-rate error")      \
+  X(steer_kp, 1.5f, 0.0f, 10.0f, "ground steering per rad heading error")    \
+  X(hdg_kp, 1.0f, 0.0f, 5.0f, "bank (rad) per rad of heading error")         \
+  /* ---- Outer (altitude / speed) loops ---- */                             \
+  X(alt_kp, 0.8f, 0.05f, 3.0f, "climb-rate demand per m altitude error")      \
+  X(climb_max_mps, 2.0f, 0.3f, 6.0f, "max commanded climb rate")              \
+  X(sink_max_mps, 1.5f, 0.3f, 6.0f, "max commanded sink rate")                \
+  X(vz_kp, 0.15f, 0.0f, 1.0f, "pitch rad per m/s climb-rate error")           \
+  X(vz_ki, 0.04f, 0.0f, 1.0f, "climb-rate integral gain")                     \
+  X(cruise_speed_mps, 12.0f, 5.0f, 30.0f, "cruise airspeed (pitot fitted)")   \
+  X(spd_kp, 0.08f, 0.0f, 1.0f, "throttle per m/s airspeed error")             \
+  X(spd_ki, 0.03f, 0.0f, 1.0f, "airspeed integral gain")                      \
+  X(thr_cruise, 0.50f, 0.1f, 1.0f, "cruise throttle (no pitot)")              \
+  X(thr_climb, 0.85f, 0.2f, 1.0f, "climb throttle")                           \
+  X(thr_approach, 0.25f, 0.0f, 0.8f, "approach throttle")                     \
+  X(thr_taxi, 0.18f, 0.0f, 0.5f, "taxi throttle")                             \
+  X(thr_slew_per_s, 0.8f, 0.1f, 5.0f, "max throttle change per second")       \
+  /* ---- Take-off ---- */                                                   \
+  X(rotate_speed_mps, 9.0f, 4.0f, 25.0f, "rotate airspeed (pitot fitted)")    \
+  X(rotate_time_s, 1.5f, 0.5f, 10.0f, "rotate after this time (no pitot)")   \
+  X(takeoff_pitch_deg, 10.0f, 3.0f, 20.0f, "pitch for rotation/climb-out")    \
+  X(liftoff_agl_m, 0.5f, 0.1f, 3.0f, "height that counts as airborne")        \
+  X(takeoff_abort_s, 10.0f, 2.0f, 30.0f, "abort if not airborne by then")    \
+  /* ---- Mission ---- */                                                    \
+  X(target_alt_m, 8.0f, 2.0f, 60.0f, "cruise/orbit altitude")                 \
+  X(cruise_time_s, 20.0f, 1.0f, 300.0f, "level flight duration")              \
+  X(orbit_bank_deg, 20.0f, 5.0f, 35.0f, "orbit bank angle")                   \
+  X(orbit_time_s, 30.0f, 1.0f, 300.0f, "orbit duration")                      \
+  X(taxi_time_s, 5.0f, 1.0f, 60.0f, "taxi duration")                          \
+  /* ---- Landing ---- */                                                    \
+  X(approach_sink_mps, 0.8f, 0.2f, 3.0f, "descent rate on approach")          \
+  X(approach_pitch_deg, -1.0f, -8.0f, 5.0f, "pitch held while descending")   \
+  X(sink_thr_kp, 0.15f, 0.0f, 1.0f, "throttle per m/s sink-rate error")      \
+  X(sink_thr_ki, 0.08f, 0.0f, 1.0f, "sink-rate throttle integral gain")      \
+  X(flare_agl_m, 0.9f, 0.2f, 3.0f, "flare start height")                      \
+  X(flare_sink_mps, 0.25f, 0.0f, 1.5f, "descent rate during flare")           \
+  X(flare_pitch_deg, 8.0f, 0.0f, 15.0f, "max pitch in flare")                 \
+  X(touchdown_agl_m, 0.12f, 0.02f, 0.5f, "AGL that means wheels down")        \
+  X(range_mount_m, 0.10f, 0.0f, 0.5f, "rangefinder height when on wheels")   \
+  /* ---- Safety ---- */                                                     \
+  X(batt_warn_v, 10.5f, 3.0f, 30.0f, "battery warning (3S ~3.5 V/cell)")      \
+  X(batt_crit_v, 9.9f, 3.0f, 30.0f, "battery critical -> land now")           \
+  X(max_flight_s, 180.0f, 10.0f, 1800.0f, "land after this flight time")      \
+  X(max_alt_m, 30.0f, 3.0f, 120.0f, "altitude ceiling")                       \
+  X(efail_bank_deg, 15.0f, 5.0f, 30.0f, "bank of failsafe descending orbit")  \
+  X(arm_hold_s, 1.0f, 0.2f, 5.0f, "arm input hold time")                      \
+  /* ---- Estimators ---- */                                                 \
+  X(att_kp, 1.0f, 0.0f, 10.0f, "attitude filter accel trust")                 \
+  X(att_ki, 0.02f, 0.0f, 1.0f, "attitude filter gyro-bias learning")          \
+  X(alt_baro_kpos, 1.5f, 0.0f, 10.0f, "altitude filter baro position gain")   \
+  X(alt_baro_kvel, 0.6f, 0.0f, 10.0f, "altitude filter baro velocity gain")
+
+namespace fc {
+
+struct Params {
+#define FC_X_FIELD(name, def, lo, hi, desc) float name;
+  FC_PARAM_LIST(FC_X_FIELD)
+#undef FC_X_FIELD
+};
+
+void loadDefaultParams(Params& p);
+
+// Returns 0 when every parameter is inside its range and the relational
+// checks pass (e.g. crit < warn voltage); otherwise a non-zero code.
+int validateParams(const Params& p);
+
+#ifndef FC_PARAM_TABLE
+#if defined(__AVR__)
+#define FC_PARAM_TABLE 0  // the name table would not fit in 2 KB of RAM
+#else
+#define FC_PARAM_TABLE 1
+#endif
+#endif
+
+#if FC_PARAM_TABLE
+int paramCount();
+const char* paramName(int index);
+const char* paramDescription(int index);
+bool paramSet(Params& p, const char* name, float value);
+bool paramGet(const Params& p, const char* name, float* value);
+#endif
+
+}  // namespace fc
+
+#endif  // FC_PARAMS_H

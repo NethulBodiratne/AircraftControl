@@ -1,0 +1,58 @@
+// attitude_estimator.h - Mahony complementary filter (gyro + accelerometer).
+//
+// The gyro is integrated for fast, smooth attitude; the accelerometer's
+// gravity direction slowly pulls roll/pitch back to remove drift. For a
+// fixed-wing aircraft the accelerometer also sees centripetal acceleration
+// in turns, so when airspeed is known we subtract it (V*r, -V*q) and we
+// trust the accelerometer less whenever |accel| is far from 1 g.
+//
+// Yaw is gyro-only (no magnetometer in v1) and therefore drifts slowly; it is
+// only used for short-term heading hold on the runway and during climb-out.
+#ifndef FC_ATTITUDE_ESTIMATOR_H
+#define FC_ATTITUDE_ESTIMATOR_H
+
+#include "fc_math.h"
+
+namespace fc {
+
+class AttitudeEstimator {
+ public:
+  AttitudeEstimator();
+
+  void reset();
+  // Start from the attitude implied by a (stationary) accelerometer reading.
+  void initFromAccel(const float accel[3]);
+
+  // gyro: rad/s (bias already removed by caller is fine; the filter also
+  // learns residual bias). accel: specific force m/s^2. airspeed < 0 means
+  // unknown.
+  void update(const float gyro[3], const float accel[3], float airspeed,
+              float dt);
+
+  void setGains(float kp, float ki) { kp_ = kp; ki_ = ki; }
+  // Scale (0..1) applied to the accelerometer correction. Lowered during the
+  // take-off roll / roll-out, when forward acceleration would otherwise be
+  // mistaken for a pitch change.
+  void setAccelTrustScale(float s) { trustScale_ = s; }
+
+  float roll() const { return roll_; }    // rad
+  float pitch() const { return pitch_; }  // rad
+  float yaw() const { return yaw_; }      // rad
+  // Body-frame unit vector pointing DOWN (earth z) - used for tilt maths.
+  Vec3 downInBody() const;
+  // Rotate a body vector into the NED frame.
+  Vec3 bodyToNed(const Vec3& v) const;
+
+ private:
+  void updateEuler();
+
+  float q0_, q1_, q2_, q3_;  // body -> NED quaternion
+  float biasX_, biasY_, biasZ_;  // integral feedback (rad/s)
+  float kp_, ki_;
+  float trustScale_;
+  float roll_, pitch_, yaw_;
+};
+
+}  // namespace fc
+
+#endif  // FC_ATTITUDE_ESTIMATOR_H

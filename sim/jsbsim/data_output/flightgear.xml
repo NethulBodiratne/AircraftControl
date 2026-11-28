@@ -1,0 +1,4 @@
+<?xml version="1.0"?>
+<!-- Stream the simulated aircraft to FlightGear:
+     fgfs --fdm=null --native-fdm=socket,in,60,,5550,udp --aircraft=c172p -->
+<output name="localhost" type="FLIGHTGEAR" port="5550" protocol="UDP" rate="60"/>
