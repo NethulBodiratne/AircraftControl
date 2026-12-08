@@ -122,6 +122,7 @@ FC_EXPORT int fc_tlm_frame(void* h, int msg, const FcSensorFrame* f,
       li.batt_crit_v = s->fc.params().batt_crit_v;
       li.gcs_manual = static_cast<uint8_t>(gcs_manual ? 1 : 0);
       li.cpu_pct = NAN;  // PC simulator: not meaningful
+      li.power_save = s->fc.params().power_save > 0.5f ? 1 : 0;
       return static_cast<int>(tlm::encodeSys(buf, c, st, *o, *f, li));
     }
     case tlm::MSG_ATT: return static_cast<int>(tlm::encodeAtt(buf, c, st, *f));
@@ -132,6 +133,10 @@ FC_EXPORT int fc_tlm_frame(void* h, int msg, const FcSensorFrame* f,
     case tlm::MSG_SEN: return static_cast<int>(tlm::encodeSen(buf, c, st, *f));
     case tlm::MSG_CAL:
       return static_cast<int>(tlm::encodeCal(buf, c, st, s->fc.calStatus()));
+    case tlm::MSG_SPD:
+      return static_cast<int>(tlm::encodeSpd(buf, c, st, s->fc.calStatus(),
+                                             s->fc.params().cruise_obj,
+                                             s->fc.params().cruise_speed_mps));
     default: return 0;
   }
 }
@@ -173,6 +178,10 @@ FC_EXPORT int fc_gcs_parse(const char* line, float* vals, uint16_t* rc,
 
 FC_EXPORT int fc_request_avoid(void* h, int kind) {
   return static_cast<Sim*>(h)->fc.requestAvoid(kind) ? 1 : 0;
+}
+
+FC_EXPORT int fc_request_glide(void* h) {
+  return static_cast<Sim*>(h)->fc.requestGlide() ? 1 : 0;
 }
 
 FC_EXPORT void fc_request_disarm(void* h, int force) {

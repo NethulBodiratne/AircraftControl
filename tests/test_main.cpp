@@ -462,7 +462,7 @@ static void testInflightCal() {
   float rate = 0.0f, roll = 0.0f;
   for (int i = 0; i < 200 * 120 && !cal.allDone(); ++i) {
     Efforts e = {0.08f - 2.0f * roll - 0.2f * rate + p.trim_roll * 0.0f, 0.0f, 0.0f, 0.5f};
-    CalInput in = {true, 20.0f, roll, 0.03f, rate, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false, dt};
+    CalInput in = {true, 20.0f, roll, 0.03f, rate, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false, false, -1.0f, 0.0f, false, dt};
     cal.update(in, p, e, rollPid, pitchPid);
     rate += (K * (e.roll - 0.08f + p.trim_roll * 0.0f) - rate) / tau * dt;
     roll += rate * dt;
@@ -480,10 +480,25 @@ static void testInflightCal() {
   c2.reset(CAL_TRIM, p2);
   for (int i = 0; i < 4000; ++i) {
     Efforts e = {0.2f, 0.0f, 0.0f, 0.5f};
-    CalInput in = {false, 20.0f, 0, 0, 0, 0, 0, 0, 0, 0, false, dt};
+    CalInput in = {false, 20.0f, 0, 0, 0, 0, 0, 0, 0, 0, false, false, -1.0f, 0.0f, false, dt};
     c2.update(in, p2, e, rollPid, pitchPid);
   }
   CHECK(!c2.allDone() && p2.trim_roll == 0.0f);
+}
+
+static void testBestCruiseSpeed() {
+  printf("In-flight calibration: best cruise speed from a power sweep\n");
+  // power = 20 + 0.02 v^3 + 400 / v  (parasite + induced): minimum power
+  // near 9.4 m/s, minimum power per distance near 12.4 m/s.
+  float v[5], pw[5];
+  for (int i = 0; i < 5; ++i) {
+    v[i] = 8.0f + 1.5f * i;
+    pw[i] = 20.0f + 0.02f * v[i] * v[i] * v[i] + 400.0f / v[i];
+  }
+  const float vEnd = InflightCal::bestSpeed(v, pw, 5, true);
+  const float vRange = InflightCal::bestSpeed(v, pw, 5, false);
+  CHECK(vEnd > 8.0f && vEnd < 11.0f);
+  CHECK(vRange > vEnd + 1.0f && vRange <= 14.0f);
 }
 
 static void testGcsLinkRules() {
@@ -539,6 +554,7 @@ int main() {
   testInflightCal();
   testTelemetryFrames();
   testTelemetryCommands();
+  testBestCruiseSpeed();
   testGcsLinkRules();
   testTelemetryScheduler();
   testTelemetryEncoders();

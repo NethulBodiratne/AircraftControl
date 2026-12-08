@@ -245,3 +245,5 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
 @media (max-width: 1750px) { #top .brand small { display: none; } #top { gap: 6px; } .pill { padding: 3px 8px; } }
 .legend { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; color:var(--muted); margin-top:6px; }
 .legend i, i.swatch { display:inline-block; width:12px; height:3px; margin-right:6px; vertical-align:middle; border-radius:2px; }
+#btn-psave.on { background: color-mix(in srgb, var(--ok) 20%, var(--panel)); border-color: var(--ok); }
+#psave-pill { border-color: var(--ok); color: var(--ok); }

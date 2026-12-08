@@ -18,7 +18,7 @@ const PHASES = {
   ORBIT: ["Circling", "Constant-bank orbit, holding altitude"],
   APPRCH: ["Approach", "Descending to land"], FLARE: ["Flare", "About to touch down"],
   ROLLOUT: ["Roll-out", "Slowing down after landing"], RECOVER: ["Recovering", "Levelling after an upset"],
-  EMLAND: ["EMERGENCY LANDING", "Descending orbit to the ground"],
+  EMLAND: ["EMERGENCY LANDING", "Gliding down in circles with the motor off (or a powered descending orbit if glide_failsafe = 0)"],
   GLIDEFS: ["IMU FAILED - GLIDING", "Motor off, surfaces at trim"],
   MANUAL: ["Manual control", "A pilot is flying"], LANDED: ["Landed", ""],
   TUNE: ["Calibrating in flight", "Racetrack while learning trims and gains"],
@@ -730,6 +730,10 @@ function renderTop() {
   $("#phase-pill").className = "pill " + (ph === "EMLAND" || ph === "GLIDEFS" || ph === "RECOVER" ? "crit" : ph === "MANUAL" ? "warn" : "");
   const ap = $("#armed-pill");
   ap.textContent = sys && sys.armed ? "ARMED" : "DISARMED"; ap.className = "pill " + (sys && sys.armed ? "armed" : "");
+  const ps = !!(sys && sys.psave);
+  $("#psave-pill").classList.toggle("hidden", !ps);
+  $("#btn-psave").classList.toggle("on", ps);
+  $("#btn-psave").textContent = ps ? "⚡ Power saving ON" : "⚡ Power saving";
   const b = battInfo(), bp = $("#batt-pill");
   if (b) {
     $("#batt-text").textContent = `${b.v.toFixed(2)} V · ${b.pct.toFixed(0)}%`;
@@ -905,7 +909,10 @@ function renderDev() {
     case "battery":
       setText("batt-kv", kv(b ? [["Voltage", b.v.toFixed(2) + " V"], ["Per cell", b.cell.toFixed(3) + ` V (${b.cells}S)`], ["Charge (approx.)", b.pct.toFixed(0) + " %"],
         ["GCS warning / critical", `${b.warnV.toFixed(2)} / ${b.critV.toFixed(2)} V`], ["Flight controller warning / critical", `${fmt(b.fcWarn, 2)} / ${fmt(b.fcCrit, 2)} V`],
-        ["Flight controller flags", (sys.faults & 32 ? "CRITICAL " : "") + (sys.faults & 16 ? "LOW" : "") || "none"], ["Capacity (setting)", S.settings.battery_mah + " mAh"]] : [["Battery", "no data"]]));
+        ["Flight controller flags", (sys.faults & 32 ? "CRITICAL " : "") + (sys.faults & 16 ? "LOW" : "") || "none"], ["Capacity (setting)", S.settings.battery_mah + " mAh"],
+        ["Current", num(sys.batt_a) && sys.batt_a >= 0 ? sys.batt_a.toFixed(2) + " A" : "no current sensor"],
+        ["Power", num(sys.batt_a) && sys.batt_a >= 0 ? (sys.batt_a * b.v).toFixed(1) + " W" : "—"],
+        ["Power saving", sys.psave ? "ON (slow sensors and telemetry)" : "off"]] : [["Battery", "no data"]]));
       break;
     case "motor":
       setText("motor-kv", kv([["Throttle", out ? (out.throttle * 100).toFixed(1) + " %" : "—"], ["ESC pulse", fmt(out && out.us_esc, 0, "µs")],
@@ -1457,6 +1464,10 @@ function setupUI() {
   $("#btn-mission").onclick = () => { sendCmd("mission " + $("#mission-sel").value); delete $("#mission-sel").dataset.touched; };
   $("#btn-calib").onclick = () => sendCmd("calib");
   $("#btn-disarm").onclick = () => sendCmd("disarm");
+  $("#btn-glide").onclick = () => {
+    if (confirm("Glide down now?\n\nThe motor stops and the plane circles down and lands where it is. Use it when something is wrong and you want the plane on the ground.")) sendCmd("glide");
+  };
+  $("#btn-psave").onclick = () => { const on = !(msg("SYS") && msg("SYS").psave); sendCmd("powersave " + (on ? "on" : "off")); };
   // Hold-to-arm
   const arm = $("#btn-arm"), prog = arm.querySelector(".prog");
   let holdT = null, holdRaf = null;

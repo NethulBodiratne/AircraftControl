@@ -45,6 +45,8 @@ class SensorFrame(ctypes.Structure):
         ("airspeed_new", ctypes.c_uint8),
         ("battery_v", ctypes.c_float),
         ("battery_ok", ctypes.c_uint8),
+        ("current_ok", ctypes.c_uint8),
+        ("battery_a", ctypes.c_float),
         ("rc_us", ctypes.c_uint16 * FC_RC_CHANNELS),
         ("rc_ok", ctypes.c_uint8),
         ("mission_select", ctypes.c_uint8),
@@ -126,6 +128,7 @@ class FlightCore:
         lib.fc_request_calibration.argtypes = [ctypes.c_void_p]
         lib.fc_request_disarm.argtypes = [ctypes.c_void_p, ctypes.c_int]
         lib.fc_request_avoid.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.fc_request_glide.argtypes = [ctypes.c_void_p]
         lib.fc_tlm_frame.argtypes = [ctypes.c_void_p, ctypes.c_int,
                                      ctypes.POINTER(SensorFrame),
                                      ctypes.POINTER(Outputs), ctypes.c_int,
@@ -198,6 +201,9 @@ class FlightCore:
 
     def request_avoid(self, kind):
         return bool(self._lib.fc_request_avoid(self._h, kind))
+
+    def request_glide(self):
+        return bool(self._lib.fc_request_glide(self._h))
 
     def request_calibration(self):
         self._lib.fc_request_calibration(self._h)

@@ -256,6 +256,8 @@ size_t encodeSys(char* buf, size_t cap, const FcStatus& s, const FcOutputs& o,
   w.addUInt(f.rc_ok);
   w.addUInt(li.gcs_manual);
   w.addFloat(li.cpu_pct, 0);
+  w.addFloat(f.current_ok ? f.battery_a : -1.0f, 2);
+  w.addUInt(li.power_save);
   return w.finish();
 }
 
@@ -283,6 +285,24 @@ size_t encodeCal(char* buf, size_t cap, const FcStatus& s, const fc::CalStatus& 
   w.addFloat(c.pitch_eff, 2);
   w.addFloat(c.roll_ratio, 2);
   w.addFloat(c.pitch_ratio, 2);
+  w.addUInt(c.progress[4]);
+  w.addFloat(c.speed_best, 1);
+  return w.finish();
+}
+
+size_t encodeSpd(char* buf, size_t cap, const FcStatus& s, const fc::CalStatus& c,
+                 float cruiseObj, float cruiseSpeed) {
+  FrameWriter w(buf, cap);
+  w.begin("SPD");
+  w.addUInt(s.time_ms);
+  w.addUInt(c.speed_n);
+  w.addUInt(c.power_measured);
+  w.addUInt(cruiseObj > 0.5f ? 1 : 0);
+  w.addFloat(cruiseSpeed, 1);
+  for (int i = 0; i < fc::kSpdPts; ++i) {
+    w.addFloat(c.spd_v[i], 1);
+    w.addFloat(c.spd_p[i], 1);
+  }
   return w.finish();
 }
 
@@ -312,10 +332,11 @@ Scheduler::Scheduler() {
 }
 
 void Scheduler::setProfile(Profile p) {
-  //                              SYS  ATT  ALT  OUT  IMU   RC   SEN   CAL
-  static const uint16_t radio[] = {500, 100, 200, 200, 200, 500, 1000, 1000};
-  static const uint16_t usb[]   = {250,  40, 100, 100,  40, 200,  500,  500};
-  const uint16_t* t = (p == PROFILE_USB) ? usb : radio;
+  //                              SYS  ATT  ALT  OUT  IMU   RC   SEN   CAL   SPD
+  static const uint16_t radio[] = {500, 100, 200, 200, 200, 500, 1000, 1000, 2000};
+  static const uint16_t usb[]   = {250,  40, 100, 100,  40, 200,  500,  500, 1000};
+  static const uint16_t save[]  = {1000, 250, 500, 1000, 2000, 2000, 4000, 4000, 4000};
+  const uint16_t* t = (p == PROFILE_USB) ? usb : (p == PROFILE_SAVE) ? save : radio;
   for (int i = 0; i < MSG_COUNT; ++i) interval_[i] = t[i];
 }
 

@@ -25,7 +25,7 @@ const SIMFIELDS = [
     ["wind", "Wind (m/s)", "range", 0, 10, 0.5], ["windDir", "Wind from (°)", "range", 0, 359, 5],
     ["turbulence", "Turbulence (0–3)", "range", 0, 3, 1]]],
   ["Sensors fitted", [
-    ["fitAirspeed", "Airspeed (pitot)", "check"], ["fitRange", "Rangefinder", "check"], ["fitGps", "GPS (not in v1)", "check"],
+    ["fitAirspeed", "Airspeed (pitot)", "check"], ["fitCurrent", "Current sensor", "check"], ["fitRange", "Rangefinder", "check"], ["fitGps", "GPS (not in v1)", "check"],
     ["fitEsc", "ESC telemetry (RPM)", "check"], ["detector", "Camera + obstacle detector", "check"],
     ["obstacles", "Obstacles", "select", ["none", "field", "path"], ["none", "around the field", "+ a tree on the climb-out"]]]],
   ["Failures (inject now)", [
@@ -111,7 +111,8 @@ function renderSimPanel() {
 const CAL_ITEMS = [["trim", 1, "Trims (aileron, elevator)", "moves the steady effort the autopilot needs into the trims"],
   ["thr", 2, "Cruise throttle", "finds the power for level flight at the cruise attitude (skipped with a pitot)"],
   ["roll", 4, "Roll gains", "small aileron doublets measure roll response, then scale the roll gains"],
-  ["pitch", 8, "Pitch gains", "small elevator doublets measure pitch response, then scale the pitch gains"]];
+  ["pitch", 8, "Pitch gains", "small elevator doublets measure pitch response, then scale the pitch gains"],
+  ["speed", 16, "Best cruise speed", "flies level at five airspeeds, measures the power at each and sets the most efficient one (needs an airspeed sensor)"]];
 
 function buildCalibration() {
   const el = $("#cal-body"); if (!el) return;
@@ -152,6 +153,9 @@ function buildCalibration() {
   <div class="card span-all"><h3>3 · In flight (automatic)</h3>
     <p class="note">Mission 5 takes off, flies a racetrack at the cruise altitude and learns what you select in the straight legs, then lands. Tests only run above 5 m, in steady flight, and stop if the attitude goes past 25° bank / 20° pitch. Fly the normal circuit (mission 3) successfully first.</p>
     <div class="row">${CAL_ITEMS.map(([k, bit, label, hint]) => `<label class="chk" title="${hint}"><input type="checkbox" data-calbit="${bit}" checked> ${label}</label>`).join("")}</div>
+    <div class="row" style="margin:6px 0"><span>Best cruise speed for</span>
+      <select id="c-obj"><option value="0">range: the most distance per charge</option><option value="1">endurance: the longest time in the air</option></select>
+      <span class="muted">The plane flies level at five airspeeds, measures the power at each (with the current sensor, or estimated from throttle) and sets the cruise speed automatically.</span></div>
     <div class="row" style="margin:8px 0"><button class="primary" id="c-prep">Prepare calibration flight</button><span class="muted">then <b>Hold to ARM</b></span>
       <button id="c-save">Save results to flash</button><button id="c-discard">Discard (restart the flight controller)</button></div>
     <div id="c-prog"></div>
@@ -195,7 +199,8 @@ function buildCalibration() {
     const mask = $$("[data-calbit]").filter((c) => c.checked).reduce((s, c) => s + +c.dataset.calbit, 0);
     if (!mask) { toast("Select at least one item"); return; }
     sendCmd("set cal_mask " + mask);
-    setTimeout(() => sendCmd("mission 5"), 400);
+    setTimeout(() => sendCmd("set cruise_obj " + $("#c-obj").value), 300);
+    setTimeout(() => sendCmd("mission 5"), 600);
     toast("Ready: mission 5 (calibrate in flight). Hold to ARM when the runway is clear.");
   };
   $("#c-save").onclick = () => sendCmd("save");
@@ -273,16 +278,41 @@ function renderCalibration() {
   const sb = $("#g-vrep"); if (sb) sb.textContent = sys ? sys.batt_v.toFixed(2) + " V" : "—";
   if (!c) { el.innerHTML = `<p class="muted">No calibration data yet.</p>`; return; }
   const bar = (p, on) => `<div class="bar" style="width:160px;display:inline-block;vertical-align:middle;opacity:${on ? 1 : 0.35}"><div style="width:${p}%;background:var(--${p >= 100 ? "ok" : "accent"})"></div></div>`;
-  const prog = [c.p_trim, c.p_thr, c.p_roll, c.p_pitch];
+  const prog = [c.p_trim, c.p_thr, c.p_roll, c.p_pitch, c.p_speed || 0];
+  const spd = msg("SPD");
   const res = [`aileron ${(c.trim_roll * 100).toFixed(1)} %, elevator ${(c.trim_pitch * 100).toFixed(1)} %`, `${(c.thr_cruise * 100).toFixed(0)} %`,
     c.roll_eff ? `${c.roll_eff.toFixed(2)} rad/s per unit → gains ×${c.roll_ratio.toFixed(2)}` : "—",
-    c.pitch_eff ? `${c.pitch_eff.toFixed(2)} rad/s per unit → gains ×${c.pitch_ratio.toFixed(2)}` : "—"];
+    c.pitch_eff ? `${c.pitch_eff.toFixed(2)} rad/s per unit → gains ×${c.pitch_ratio.toFixed(2)}` : "—",
+    c.speed_best ? `${c.speed_best.toFixed(1)} m/s (${spd && spd.objective ? "endurance" : "range"})` : "skipped: needs an airspeed sensor"];
   el.innerHTML = `<table class="t"><tr><th>Item</th><th>Progress</th><th>Result</th></tr>${CAL_ITEMS.map(([k, bit, label], i) => {
     const on = c.mask & bit, done = c.done & bit;
     return `<tr><td>${label}</td><td>${on ? bar(prog[i], on) + ` <span class="mono">${prog[i]}%</span>` : '<span class="muted">not selected</span>'}</td><td class="${done ? "ok" : "muted"}">${done ? res[i] : on ? "learning…" : ""}</td></tr>`;
   }).join("")}</table>
   <p class="note">${sys && sys.phase === "TUNE" ? `Flying the racetrack${c.test ? ` — ${c.test === 1 ? "roll" : "pitch"} doublet now` : ""}.` : c.mask && (c.done & c.mask) === c.mask ? "<b>All selected items finished.</b> Save to flash to keep them." : ""}
-  Gain ×1.00 means the plane responds like the model the gains were tuned on; ×2 means it is half as responsive, so the gains were doubled.</p>`;
+  Gain ×1.00 means the plane responds like the model the gains were tuned on; ×2 means it is half as responsive, so the gains were doubled.</p>
+  ${spd && spd.n ? `<h3 style="margin-top:10px">Cruise-speed sweep</h3><div class="chart" style="position:relative;height:190px" id="c-spd"><canvas class="fill"></canvas></div>
+  <p class="note">Power drawn ${spd.power_measured ? "from the current sensor (W)" : "estimated from throttle (relative units, no current sensor)"} at each airspeed. The plane picks the speed with the least power per metre (range) or the least power (endurance) from the curve through the points, never below 1.2 × the rotate speed. Cruise speed now <b>${spd.cruise_speed.toFixed(1)} m/s</b>.</p>` : ""}`;
+  if (spd && spd.n) drawSpeedSweep(spd);
+}
+
+function drawSpeedSweep(spd) {
+  const c = setupCanvas($("#c-spd canvas")); if (!c) return;
+  const { ctx, w, h } = c; ctx.clearRect(0, 0, w, h);
+  const pts = [1, 2, 3, 4, 5].slice(0, spd.n).map((i) => [spd["v" + i], spd["p" + i]]).filter((p) => p[0] > 0);
+  if (!pts.length) return;
+  const vs = pts.map((p) => p[0]), ps = pts.map((p) => p[1]);
+  const v0 = Math.floor(Math.min(...vs, spd.cruise_speed) - 1), v1 = Math.ceil(Math.max(...vs, spd.cruise_speed) + 1);
+  const p1 = Math.max(...ps) * 1.15;
+  const L = 46, B = 24, X = (v) => L + (v - v0) / (v1 - v0) * (w - L - 12), Y = (p) => h - B - p / p1 * (h - B - 18);
+  ctx.strokeStyle = cssVar("--line"); ctx.fillStyle = cssVar("--muted"); ctx.font = "11px " + cssVar("--mono");
+  ctx.textAlign = "left"; ctx.fillText(spd.power_measured ? "W" : "rel.", 4, 11);
+  for (let i = 0; i <= 4; i++) { const p = p1 * i / 4; ctx.beginPath(); ctx.moveTo(L, Y(p)); ctx.lineTo(w - 12, Y(p)); ctx.stroke(); ctx.textAlign = "right"; ctx.fillText(p.toFixed(0), L - 4, Y(p) + 4); }
+  ctx.textAlign = "center"; for (let v = v0; v <= v1; v += Math.max(1, Math.round((v1 - v0) / 6))) ctx.fillText(v + " m/s", X(v), h - 6);
+  ctx.strokeStyle = COLORS.c; ctx.lineWidth = 2; ctx.beginPath();
+  pts.forEach((p, i) => (i ? ctx.lineTo(X(p[0]), Y(p[1])) : ctx.moveTo(X(p[0]), Y(p[1])))); ctx.stroke();
+  ctx.fillStyle = COLORS.c; pts.forEach((p) => { ctx.beginPath(); ctx.arc(X(p[0]), Y(p[1]), 3.5, 0, 7); ctx.fill(); });
+  ctx.strokeStyle = COLORS.b; ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(X(spd.cruise_speed), 14); ctx.lineTo(X(spd.cruise_speed), h - B); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = COLORS.b; ctx.textAlign = "left"; ctx.fillText("cruise " + spd.cruise_speed.toFixed(1), X(spd.cruise_speed) + 4, 24);
 }
 
 // =============================================================================

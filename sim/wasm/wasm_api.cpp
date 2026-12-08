@@ -117,6 +117,8 @@ void command(char* line) {
     reply("  status | calib | mission N | arm yes | disarm");
     reply("  params | get NAME | set NAME VALUE | save | defaults | aszero");
     reply("  avoid climb|left|right|off");
+  reply("  glide                     motor off, circle down and land");
+  reply("  powersave on|off          minimum sensor and telemetry rates");
   } else if (eq(cmd, "status")) {
     const FcStatus& s = gFc.status();
     Str m;
@@ -198,6 +200,12 @@ void command(char* line) {
       gFc.applyParams();
       reply("defaults restored");
     }
+  } else if (eq(cmd, "glide")) {
+    reply(gFc.requestGlide() ? "gliding down" : "glide refused (not flying)");
+  } else if (eq(cmd, "powersave") && argv[1]) {
+    const bool on = eq(argv[1], "on") || eq(argv[1], "1");
+    fc::paramSet(gFc.params(), "power_save", on ? 1.0f : 0.0f);
+    reply(on ? "power saving on" : "power saving off");
   } else if (eq(cmd, "avoid") && argv[1]) {
     const int k = eq(argv[1], "climb") ? 1 : eq(argv[1], "left") ? 2 : eq(argv[1], "right") ? 3 : 0;
     reply(gFc.requestAvoid(k) ? "avoid ok" : "avoid refused");
@@ -253,6 +261,10 @@ EXPORT void fc_set_airspeed(float dp, int ok, int isNew) {
   gFrame.diff_pressure_pa = dp; gFrame.airspeed_ok = ok ? 1 : 0;
   gFrame.airspeed_new = isNew ? 1 : 0;
 }
+EXPORT void fc_set_current(float a, int ok) {
+  gFrame.battery_a = a;
+  gFrame.current_ok = ok ? 1 : 0;
+}
 EXPORT void fc_set_battery(float v, int ok) {
   gFrame.battery_v = v * gFc.params().batt_scale;
   gFrame.battery_ok = ok ? 1 : 0;
@@ -304,6 +316,7 @@ EXPORT int fc_tlm(int msg, float cpuPct) {
       li.batt_crit_v = gFc.params().batt_crit_v;
       li.gcs_manual = gGcsManual ? 1 : 0;
       li.cpu_pct = cpuPct;
+      li.power_save = gFc.params().power_save > 0.5f ? 1 : 0;
       return static_cast<int>(tlm::encodeSys(gIo, c, st, gOut, gFrame, li));
     }
     case tlm::MSG_ATT: return static_cast<int>(tlm::encodeAtt(gIo, c, st, gFrame));
@@ -313,6 +326,9 @@ EXPORT int fc_tlm(int msg, float cpuPct) {
     case tlm::MSG_RC: return static_cast<int>(tlm::encodeRc(gIo, c, st, gFrame));
     case tlm::MSG_SEN: return static_cast<int>(tlm::encodeSen(gIo, c, st, gFrame));
     case tlm::MSG_CAL: return static_cast<int>(tlm::encodeCal(gIo, c, st, gFc.calStatus()));
+    case tlm::MSG_SPD:
+      return static_cast<int>(tlm::encodeSpd(gIo, c, st, gFc.calStatus(), gFc.params().cruise_obj,
+                                             gFc.params().cruise_speed_mps));
     default: return 0;
   }
 }

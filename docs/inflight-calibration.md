@@ -40,7 +40,7 @@ so this check has to happen on the ground before the first flight.
 ## In flight (mission 5, or during any circuit's straight legs)
 
 Choose the items (parameter `cal_mask`: 1 trims, 2 cruise throttle, 4 roll
-gains, 8 pitch gains), select mission 5 and arm. The plane takes off, flies a
+gains, 8 pitch gains, 16 best cruise speed), select mission 5 and arm. The plane takes off, flies a
 racetrack at the cruise altitude (straight legs of `tune_leg_s`, 180° turns),
 learns in the straight legs and lands when everything is done or after
 `tune_time_s`.
@@ -49,6 +49,7 @@ learns in the straight legs and lands when everything is done or after
 |---|---|
 | Trims | Averages the aileron/elevator effort the controllers need in steady flight and moves it into `trim_roll` / `trim_pitch`, giving the integrators back the same amount so nothing jumps. Compensates warped wings, CG offset, motor torque, servo-horn errors. |
 | Cruise throttle | Without a pitot: adjusts `thr_cruise` until level flight needs the designed cruise attitude (`pitch_trim_deg`). Nose-high means slow, so power goes up. It never takes away more than 0.05, because too slow is closer to the stall than too fast. Skipped when a pitot controls the speed. Runs after the gain tests. |
+| Best cruise speed | Needs an airspeed sensor. After the trims and gain tests, flies level at five airspeeds from `cal_spd_lo` to `cal_spd_hi` × the cruise speed (never below 1.2 × `rotate_speed_mps`), settles 3 s and averages 5 s of power at each: battery V × A from the current sensor, or throttle^1.5 as an estimate without one. Fits power = a + b·v + c·v² and sets `cruise_speed_mps` to the speed of least power per metre (`cruise_obj` 0, range: v = √(a/c)) or of least power (`cruise_obj` 1, endurance: v = −b/2c), limited to the tested range and to at least 1.2 × the rotate speed. The racetrack keeps its size at every speed (legs shortened, bank steepened when faster). Adds about a minute to the calibration flight. Shown with its power curve in Developer → Calibration (SPD message). |
 | Roll / pitch gains | Three small doublets per axis (aileron ±25 % for 0.3 s, elevator ±15 % for 0.25 s) measure the response in rad/s per unit of effort. The attitude gains are scaled by reference ÷ measured, limited to ×0.4…×2.5. The reference values (`ref_roll_eff`, `ref_pitch_eff`) are what the stand-in model measures, which the gains were tuned on. |
 
 Safety limits: learning only in steady, straight, level flight; doublets only

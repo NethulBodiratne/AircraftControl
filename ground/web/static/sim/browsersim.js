@@ -11,8 +11,11 @@
 (function () {
   const D2R = Math.PI / 180, G = 9.80665;
   const FDM_HZ = 400, FC_EVERY = 2;              // physics 400 Hz, flight core 200 Hz
-  const TLM = [["SYS", 0, 0.25], ["ATT", 1, 0.04], ["ALT", 2, 0.1], ["OUT", 3, 0.1], ["IMU", 4, 0.04],
-    ["RC", 5, 0.2], ["SEN", 6, 0.5], ["CAL", 7, 0.5]];   // name, MsgId, interval (USB profile)
+  // name, MsgId, interval s (USB profile), interval s (power saving) - as tlm::Scheduler
+  const TLM = [["SYS", 0, 0.25, 1.0], ["ATT", 1, 0.04, 0.25], ["ALT", 2, 0.1, 0.5], ["OUT", 3, 0.1, 1.0],
+    ["IMU", 4, 0.04, 2.0], ["RC", 5, 0.2, 2.0], ["SEN", 6, 0.5, 4.0], ["CAL", 7, 0.5, 4.0], ["SPD", 8, 1.0, 4.0]];
+  // Sensor periods (s), normal / power saving - as app.cpp kRatesNormal / kRatesSave
+  const RATES = { normal: { baro: 0.02, range: 0.01, aspd: 0.02 }, save: { baro: 0.1, range: 0.1, aspd: 0.1 } };
   const ORIGIN = [45.0, -75.0];                  // simulated field position for the GPS
   // Obstacles: {n, e (m from the take-off point), h height, r radius / half-size, cls}
   // Around the field: west of the runway and beyond the ends of the
@@ -48,6 +51,7 @@
     return {
       X,
       read(n) { return dec.decode(new Uint8Array(X.memory.buffer, X.fc_io(), n)); },
+      cstr(ptr) { const m = new Uint8Array(X.memory.buffer); let e = ptr; while (m[e]) e++; return dec.decode(m.subarray(ptr, e)); },
       write(s) {
         const b = enc.encode(s.slice(0, 250) + "\0");
         new Uint8Array(X.memory.buffer, X.fc_io(), b.length).set(b);
@@ -62,7 +66,7 @@
       this.onSimEvent = onSimEvent;  // crash etc.
       this.opts = {
         timeScale: 1, wind: 0, windDir: 270, turbulence: 0, batteryMah: 1000, cells: 3,
-        fitAirspeed: true, fitRange: true, fitGps: false, fitEsc: false, detector: true, obstacles: "field",
+        fitAirspeed: true, fitCurrent: true, fitRange: true, fitGps: false, fitEsc: false, detector: true, obstacles: "field",
         vibration: 0.15, linkDelayMs: 40, lossPct: 0,
         massScale: 1, cgShift: 0, ailEffect: 1, elevEffect: 1, rollAsym: 0,
         fail: { imu: false, baro: false, range: false, airspeed: false, gps: false, motor: false, link: false },
@@ -74,6 +78,17 @@
       return new BrowserSim(await newFlightComputer(), onLine, onSimEvent);
     }
     // Parameters as numbers, by index.
+    // One parameter by name (index looked up once; the C string is read from memory).
+    _param(name) {
+      const X = this.fc.X;
+      this.pidx = this.pidx || {};
+      if (this.pidx[name] == null) {
+        const n = X.fc_param_count();
+        for (let i = 0; i < n; i++) if (this.fc.cstr(X.fc_param_name_at(i)) === name) { this.pidx[name] = i; break; }
+        if (this.pidx[name] == null) this.pidx[name] = -1;
+      }
+      return this.pidx[name] >= 0 ? X.fc_param_get_at(this.pidx[name]) : 0;
+    }
     _params() {
       const X = this.fc.X, n = X.fc_param_count(), out = [];
       for (let i = 0; i < n; i++) out.push(X.fc_param_get_at(i));
@@ -183,10 +198,13 @@
       const acc = ac.specificForce.map((v, i) => v + this.bias.a[i] + n() * (0.04 + 1.5 * vib));
       this.sens = { gyro: g, accel: acc, dt };
       X.fc_set_imu(g[0], g[1], g[2], acc[0], acc[1], acc[2], f.imu ? 0 : 1);
-      // Barometer 50 Hz
+      // Power saving follows the flight controller's parameter
+      if (t - (this.last.ps || -9) > 0.5) { this.last.ps = t; this.powerSave = this._param("power_save") > 0.5; }
+      const R = this.powerSave ? RATES.save : RATES.normal;
+      // Barometer 50 Hz (10 Hz power saving)
       const alt = -ac.pos[2], hMsl = 70 + alt;
       let baroNew = 0;
-      if (t - this.last.baro >= 0.02) {
+      if (t - this.last.baro >= R.baro) {
         this.last.baro = t; baroNew = 1;
         this.baroDrift += n() * 0.02;
         this.baroP = 101325 * Math.pow(1 - 2.25577e-5 * hMsl, 5.25588) + n() * 1.2 + this.baroDrift - 0.01 * ac.aero.qbar;
@@ -199,16 +217,17 @@
         const slant = hs / Math.max(cosT, 0.05);
         const ok = slant >= 0.2 && slant <= 8 && cosT > Math.cos(40 * D2R);
         let isNew = 0;
-        if (t - this.last.range >= 0.01) { this.last.range = t; isNew = 1; this.rangeM = slant + n() * 0.02; this.rangeOk = ok; }
+        if (t - this.last.range >= R.range) { this.last.range = t; isNew = 1; this.rangeM = slant + n() * 0.02; this.rangeOk = ok; }
         X.fc_set_range(this.rangeM || 0, f.range ? 0 : 1, f.range ? 0 : isNew, this.rangeOk ? 1 : 0);
       } else X.fc_set_range(0, 0, 0, 0);
       // Pitot 50 Hz
       if (o.fitAirspeed) {
         let isNew = 0;
-        if (t - this.last.aspd >= 0.02) { this.last.aspd = t; isNew = 1; this.dp = ac.aero.qbar + n() * 1.0; }
+        if (t - this.last.aspd >= R.aspd) { this.last.aspd = t; isNew = 1; this.dp = ac.aero.qbar + n() * 1.0; }
         X.fc_set_airspeed(this.dp || 0, f.airspeed ? 0 : 1, f.airspeed ? 0 : isNew);
       } else X.fc_set_airspeed(0, 0, 0);
       X.fc_set_battery(ac.battV + n() * 0.01, 1);
+      if (o.fitCurrent) X.fc_set_current(ac.current + n() * 0.05, 1); else X.fc_set_current(0, 0);
       // Flight core
       ac.parked = !X.fc_step(Math.floor(t * 1e6));  // disarmed: held on the ground
       ac.cmd.ail_l = X.fc_out(0) * D2R; ac.cmd.ail_r = X.fc_out(1) * D2R;
@@ -216,9 +235,9 @@
       let len;
       while ((len = X.fc_tx())) this._send(this.fc.read(len));
       // Telemetry (same encoder as the board)
-      for (const [name, id, iv] of TLM) {
+      for (const [name, id, iv, ivSave] of TLM) {
         if (t >= (this.next[name] || 0)) {
-          this.next[name] = t + iv;
+          this.next[name] = t + (this.powerSave ? ivSave : iv);
           const l = X.fc_tlm(id, NaN);
           if (l) this._send(this.fc.read(l));
         }

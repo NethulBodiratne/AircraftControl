@@ -115,6 +115,38 @@ async function fly(mission, cal, opts, seconds) {
     check(acks.length === 2 && acks[0].cmd === "#7 set avoid_time_s 9" && acks[0].text === "done" && acks[1].text === "repeat",
       "repeated command id is re-acknowledged, not re-run: " + JSON.stringify(acks));
   }
+  {
+    // power saving: telemetry and slow sensors drop to their minimum rates
+    const count = {}; let sys = null;
+    const sim = await BrowserSim.create((l) => { const [t, d] = Protocol.parseLine(l); count[t] = (count[t] || 0) + 1; if (t === "SYS") sys = d; }, () => {});
+    let hb = 0; const run = (s) => { for (let i = 0; i < s * 20; i++) { sim.advance(0.05); if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++)); } };
+    run(3); const before = count.IMU || 0; run(5); const normal = (count.IMU || 0) - before;
+    sim.rx(Protocol.command("powersave on")); run(2); const b2 = count.IMU || 0; run(10); const saving = (count.IMU || 0) - b2;
+    check(sys && sys.psave === 1 && normal > 100 && saving < 10, `power saving: IMU telemetry ${normal} msgs/5 s normal, ${saving} msgs/10 s saving, psave=${sys && sys.psave}`);
+  }
+  {
+    // glide down: motor stops, the plane circles down and lands without a crash
+    let crash = null, st = {}, maxThr = 0;
+    const sim = await BrowserSim.create((l) => { const [t, d] = Protocol.parseLine(l); st[t] = d; }, (e) => { crash = e.text; });
+    let hb = 0; const run = (s) => { for (let i = 0; i < s * 20; i++) { sim.advance(0.05); if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++));
+      if (st.SYS && st.SYS.phase === "EMLAND" && st.OUT) maxThr = Math.max(maxThr, st.OUT.throttle); } };
+    run(3); sim.rx(Protocol.command("set target_alt_m 25")); sim.rx(Protocol.command("mission 4")); run(0.5); sim.rx(Protocol.command("arm yes"));
+    run(35); sim.rx(Protocol.command("glide"));
+    for (let i = 0; i < 120 && !(st.SYS && !st.SYS.armed); i++) run(1);
+    check(!crash && maxThr < 0.01 && st.SYS && !st.SYS.armed, `glide down: lands with the motor off (max throttle ${maxThr}, crash ${crash})`);
+  }
+  {
+    // best cruise speed: the sweep finishes and sets a speed inside the tested range
+    let crash = null, st = {};
+    const sim = await BrowserSim.create((l) => { const [t, d] = Protocol.parseLine(l); st[t] = d; }, (e) => { crash = e.text; });
+    let hb = 0; const run = (s) => { for (let i = 0; i < s * 20; i++) { sim.advance(0.05); if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++)); } };
+    run(3); sim.rx(Protocol.command("set cal_mask 16")); sim.rx(Protocol.command("set cruise_obj 1")); run(0.5);
+    sim.rx(Protocol.command("mission 5")); run(0.5); sim.rx(Protocol.command("arm yes"));
+    for (let i = 0; i < 260 && !(st.SYS && !st.SYS.armed && i > 30); i++) run(1);
+    const s = st.SPD;
+    check(!crash && s && s.n === 5 && s.cruise_speed >= s.v1 - 0.5 && s.cruise_speed <= s.v5 + 0.5 && st.CAL.speed_best > 0,
+      "best cruise speed sweep: " + JSON.stringify(s) + " crash " + crash);
+  }
   const noAvoid = await treeOnClimbOut(false);
   check(noAvoid.crash && /tree/.test(noAvoid.crash), "tree on the climb-out is hit without avoidance: " + noAvoid.crash);
   const avoid = await treeOnClimbOut(true);

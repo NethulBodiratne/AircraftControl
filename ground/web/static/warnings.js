@@ -231,7 +231,11 @@ function collectAlerts() {
     7: ["warning", "ATTITUDE UPSET — recovering", "Upset"], 8: ["warning", "TAKE-OFF ABORTED", "Take off aborted"],
     9: ["caution", "Maximum flight time — landing", "Flight time. Landing."], 10: ["warning", "PARAMETER SET INVALID", "Configuration"], 11: ["caution", "Not level enough to calibrate/arm", "Not level"] };
   for (const [bit, [lvl, text, voice]] of Object.entries(map)) if (f & (1 << bit)) add("f" + bit, lvl, text, voice ? { say: voice, every: 10 } : {});
-  if (phase === "EMLAND") add("emland", "warning", "EMERGENCY LANDING in progress", { say: "Emergency landing", every: 15 });
+  if (phase === "EMLAND") {
+    const out = msg("OUT"), gliding = out && out.throttle < 0.02;
+    add("emland", "warning", gliding ? "GLIDING DOWN - motor off, circling down to land" : "EMERGENCY LANDING in progress",
+      { say: gliding ? "Gliding down" : "Emergency landing", every: 15 });
+  }
   if (phase === "GLIDEFS") add("glide", "warning", "IMU FAILED — motor off, gliding down", { say: "Gliding", every: 15 });
   if (sys.calibrated === 0 && armed) add("nocal", "warning", "ARMED BUT NOT CALIBRATED", { say: "Not calibrated", every: 10 });
 

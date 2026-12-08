@@ -21,6 +21,7 @@
     <span id="batt-text" class="mono">— V</span>
   </span>
   <span class="pill mono" id="flight-time" title="Time since arming">⏱ 00:00</span>
+  <span class="pill hidden" id="psave-pill" title="Power saving is on: slow sensors and telemetry are at their minimum rates">⚡ SAVING</span>
   <div class="spacer"></div>
   <button class="annun warn-a" id="master-warning" title="Master WARNING - click to silence">MASTER<br>WARNING</button>
   <button class="annun caut-a" id="master-caution" title="Master CAUTION - click to silence">MASTER<br>CAUTION</button>
@@ -109,6 +110,10 @@
       <div class="group">
         <button class="primary hold" id="btn-arm" title="Hold for 1.5 s. The propeller will spin.">Hold to ARM<span class="prog"></span></button>
         <button class="danger" id="btn-disarm">DISARM</button>
+        <button class="warnbtn" id="btn-glide" title="Motor off, circle down and land where it is. The failsafe does the same by itself when something breaks.">Glide down</button>
+      </div>
+      <div class="group">
+        <button id="btn-psave" title="Power saving: the IMU and control loop stay at full rate; barometer, rangefinder, airspeed, battery and telemetry drop to their minimum rates.">⚡ Power saving</button>
       </div>
       <div class="group">
         <button id="btn-photo2">📷 Photo</button>

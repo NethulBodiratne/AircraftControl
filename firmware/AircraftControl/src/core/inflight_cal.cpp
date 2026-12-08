@@ -22,6 +22,8 @@ const float kPitchAmp = 0.15f, kPitchPulseS = 0.25f;
 const float kSettleS = 1.0f;
 const float kAbortRollDeg = 25.0f, kAbortPitchDeg = 20.0f;
 const float kRatioMin = 0.4f, kRatioMax = 2.5f;
+const float kSpdSettleS = 3.0f;           // after a speed change, before averaging
+const float kSpdAvgS = 5.0f;              // averaging time per sweep point
 
 uint8_t pct(float a, float b) {
   const float v = b > 0.0f ? 100.0f * a / b : 0.0f;
@@ -55,6 +57,45 @@ void InflightCal::reset(uint8_t mask, const Params& p) {
   nK_[0] = nK_[1] = 0;
   effLp_[0] = effLp_[1] = 0.0f;
   sinceTestS_ = 0.0f;
+  spdIdx_ = 0;
+  spdBase_ = p.cruise_speed_mps;
+  spdLo_ = p.cruise_speed_mps * p.cal_spd_lo;
+  spdHi_ = p.cruise_speed_mps * p.cal_spd_hi;
+  // never sweep below 1.15 x the rotate speed (close to the stall)
+  if (spdLo_ < p.rotate_speed_mps * 1.2f) spdLo_ = p.rotate_speed_mps * 1.2f;
+  if (spdHi_ < spdLo_ + 1.0f) spdHi_ = spdLo_ + 1.0f;
+  spdSettleS_ = spdT_ = spdSumV_ = spdSumP_ = 0.0f;
+  speedTarget_ = 0.0f;
+}
+
+float InflightCal::bestSpeed(const float* v, const float* pw, int n, bool endurance) {
+  // Least-squares parabola through the points.
+  double s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, t0 = 0, t1 = 0, t2 = 0;
+  float vmin = 1e9f, vmax = -1e9f;
+  int best = 0;
+  float bestObj = 1e30f;
+  for (int i = 0; i < n; ++i) {
+    const double x = v[i], y = pw[i];
+    s0 += 1; s1 += x; s2 += x * x; s3 += x * x * x; s4 += x * x * x * x;
+    t0 += y; t1 += x * y; t2 += x * x * y;
+    vmin = minf(vmin, v[i]);
+    vmax = maxf(vmax, v[i]);
+    const float obj = endurance ? pw[i] : pw[i] / maxf(v[i], 0.1f);
+    if (obj < bestObj) { bestObj = obj; best = i; }
+  }
+  if (n < 3) return n ? v[best] : 0.0f;
+  // Solve [s0 s1 s2; s1 s2 s3; s2 s3 s4] [a b c] = [t0 t1 t2] (Cramer).
+  const double d = s0 * (s2 * s4 - s3 * s3) - s1 * (s1 * s4 - s3 * s2) + s2 * (s1 * s3 - s2 * s2);
+  if ((d < 0.0 ? -d : d) < 1e-9) return v[best];
+  const double a = (t0 * (s2 * s4 - s3 * s3) - s1 * (t1 * s4 - s3 * t2) + s2 * (t1 * s3 - s2 * t2)) / d;
+  const double b = (s0 * (t1 * s4 - t2 * s3) - t0 * (s1 * s4 - s3 * s2) + s2 * (s1 * t2 - t1 * s2)) / d;
+  const double c = (s0 * (s2 * t2 - s3 * t1) - s1 * (s1 * t2 - s2 * t1) + t0 * (s1 * s3 - s2 * s2)) / d;
+  double vs;
+  if (c <= 0.0) return v[best];          // no minimum inside: take the best point
+  if (endurance) vs = -b / (2.0 * c);      // d(P)/dv = 0
+  else if (a > 0.0) vs = sqrtf(static_cast<float>(a / c));  // d(P/v)/dv = 0
+  else return v[best];
+  return clampf(static_cast<float>(vs), vmin, vmax);
 }
 
 void InflightCal::finishGain(bool roll, Params& p) {
@@ -204,6 +245,50 @@ uint8_t InflightCal::update(const CalInput& in, Params& p, Efforts& e,
           st_.progress[1] = 100;
         }
       }
+    }
+  }
+
+  // ---- best cruise speed: level flight at five airspeeds ----
+  // After the trims and gain tests (so the doublets do not disturb the
+  // averages), on straight legs of the calibration racetrack only.
+  const bool trimWaiting = (st_.mask & CAL_TRIM) && !(st_.done & CAL_TRIM);
+  if ((st_.mask & CAL_SPEED) && !(st_.done & CAL_SPEED) && !gainsPending &&
+      !trimWaiting) {
+    if (!in.speedLoop) {
+      // No airspeed: the sweep is impossible; cruise throttle (item 2) is
+      // what can be learned instead.
+      st_.done |= CAL_SPEED;
+      st_.progress[4] = 100;
+      speedTarget_ = 0.0f;
+    } else if (in.sweepOk) {
+      speedTarget_ = spdLo_ + (spdHi_ - spdLo_) * spdIdx_ / (kSpdPts - 1);
+      spdSettleS_ += dt;
+      if (spdSettleS_ >= kSpdSettleS && absf(in.airspeed - speedTarget_) < 1.5f) {
+        spdT_ += dt;
+        spdSumV_ += in.airspeed * dt;
+        spdSumP_ += in.power * dt;
+        if (spdT_ >= kSpdAvgS) {
+          st_.spd_v[spdIdx_] = spdSumV_ / spdT_;
+          st_.spd_p[spdIdx_] = spdSumP_ / spdT_;
+          st_.power_measured = in.powerMeasured ? 1 : 0;
+          ++spdIdx_;
+          st_.speed_n = spdIdx_;
+          spdT_ = spdSumV_ = spdSumP_ = spdSettleS_ = 0.0f;
+          if (spdIdx_ >= kSpdPts) {
+            const float vs = bestSpeed(st_.spd_v, st_.spd_p, kSpdPts, p.cruise_obj > 0.5f);
+            // Never cruise closer to the stall than 1.2 x the rotate speed:
+            // when the best point is the slowest one tested, the true
+            // optimum may be slower still, but the margin matters more.
+            p.cruise_speed_mps = clampf(maxf(vs, p.rotate_speed_mps * 1.2f), 5.0f, 30.0f);
+            st_.speed_best = p.cruise_speed_mps;
+            st_.done |= CAL_SPEED;
+            speedTarget_ = 0.0f;
+          }
+        }
+      }
+      st_.progress[4] = static_cast<uint8_t>(clampf(
+          100.0f * (spdIdx_ + spdT_ / kSpdAvgS) / kSpdPts, 0.0f, 100.0f));
+      if (st_.done & CAL_SPEED) st_.progress[4] = 100;
     }
   }
 

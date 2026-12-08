@@ -34,17 +34,23 @@ $TYPE,field1,field2,...*HH\r\n
 Rate profiles (one frame per control cycle at most, so a slow port can never
 stall the 200 Hz loop):
 
-| Message | Radio | USB |
-|---|---|---|
-| SYS | 2 Hz | 4 Hz |
-| ATT | 10 Hz | 25 Hz |
-| ALT, OUT | 5 Hz | 10 Hz |
-| IMU | 5 Hz | 25 Hz |
-| RC | 2 Hz | 5 Hz |
-| SEN, CAL | 1 Hz | 2 Hz |
+| Message | Radio | USB / Wi-Fi | Power saving |
+|---|---|---|---|
+| SYS | 2 Hz | 4 Hz | 1 Hz |
+| ATT | 10 Hz | 25 Hz | 4 Hz |
+| ALT | 5 Hz | 10 Hz | 2 Hz |
+| OUT | 5 Hz | 10 Hz | 1 Hz |
+| IMU | 5 Hz | 25 Hz | 0.5 Hz |
+| RC | 2 Hz | 5 Hz | 0.5 Hz |
+| SEN, CAL | 1 Hz | 2 Hz | 0.25 Hz |
+| SPD | 0.5 Hz | 1 Hz | 0.25 Hz |
 
 The radio profile uses about 2 kB/s of the ~5.7 kB/s a 57600-baud radio
-carries. Console command: `tlm usb` / `tlm radio` / `tlm on|off|auto`.
+carries; power saving about 0.6 kB/s. Console commands: `tlm usb` /
+`tlm radio` / `tlm on|off|auto`; `powersave on|off` (parameter `power_save`)
+switches to the power-saving profile and also slows the barometer,
+rangefinder and airspeed reads to 10 Hz and the battery reads to 5 Hz. The
+IMU and the control loop always run at full rate.
 
 ## Aircraft → ground station
 
@@ -59,8 +65,9 @@ Angles are in degrees with the aerospace sign conventions from
 | `ALT` | t_ms, alt, alt_sp, agl (m), vz (m/s, up +), airspeed (m/s, −1 = no sensor), range_m, range_valid |
 | `SEN` | t_ms, baro_pa, baro_temp_c, baro_ok, range_ok, diff_pa, airspeed_ok, battery_ok, imu_ok |
 | `OUT` | t_ms, armed, throttle (0..1), ail_l, ail_r, elev, rud (deg), us_ail_l, us_ail_r, us_elev, us_rud, us_esc |
-| `SYS` | t_ms, phase, mission (latched), mission_select, armed, airborne, calibrated, faults (hex), batt_v, batt_warn_v, batt_crit_v, loop_ms, rc_ok, gcs_manual, cpu_pct (share of each control period spent working; `nan` in simulators) |
-| `CAL` | t_ms, mask, done (bits: 1 trim, 2 throttle, 4 roll, 8 pitch), p_trim, p_thr, p_roll, p_pitch (progress %), test (0, 1 roll doublet, 2 pitch doublet), trim_roll, trim_pitch, thr_cruise, roll_eff, pitch_eff (rad/s per unit effort), roll_ratio, pitch_ratio (gain scale applied) — see [inflight-calibration.md](inflight-calibration.md) |
+| `SYS` | t_ms, phase, mission (latched), mission_select, armed, airborne, calibrated, faults (hex), batt_v, batt_warn_v, batt_crit_v, loop_ms, rc_ok, gcs_manual, cpu_pct (share of each control period spent working; `nan` in simulators), batt_a (A from the current sensor, −1 = none), psave (1 = power saving) |
+| `CAL` | t_ms, mask, done (bits: 1 trim, 2 throttle, 4 roll, 8 pitch), p_trim, p_thr, p_roll, p_pitch (progress %), test (0, 1 roll doublet, 2 pitch doublet), trim_roll, trim_pitch, thr_cruise, roll_eff, pitch_eff (rad/s per unit effort), roll_ratio, pitch_ratio (gain scale applied), p_speed (progress %), speed_best (m/s, 0 = not yet / no airspeed) — see [inflight-calibration.md](inflight-calibration.md) |
+| `SPD` | t_ms, n (points measured), power_measured (1 = current sensor, 0 = throttle estimate), objective (0 range, 1 endurance), cruise_speed (m/s, the current parameter), v1, p1 … v5, p5 (airspeed m/s, power W or relative) |
 | `RC` | t_ms, rc_ok, ch1..ch6 (µs) |
 | `EVT` | t_ms, level (0 info, 1 warn, 2 error), text |
 | `ACK` | cmd, ok, text (reply to a `CMD`) |
@@ -87,7 +94,7 @@ itself when recovered).
 |---|---|
 | `$HB,seq*HH` | Heartbeat, 2 Hz. Any valid frame counts as "link alive". |
 | `$MAN,enable,roll,pitch,yaw,throttle*HH` | Manual sticks, 20 Hz while flying from the screen. roll/pitch/yaw −1000..1000 (roll right, nose up, nose right are positive), throttle 0..1000. |
-| `$CMD,text*HH` | Any console command (`mission 3`, `arm yes`, `disarm`, `calib`, `set roll_kp 1.2`, `avoid climb`, `save`, …). Answered with `ACK`. The text may start with an id, `#17 arm yes`: the ground station re-sends it until the ACK (which echoes `#17 arm yes`) arrives, and the aircraft executes each of the last 16 ids only once (a repeat is answered with ACK text `repeat`). |
+| `$CMD,text*HH` | Any console command (`mission 3`, `arm yes`, `disarm`, `calib`, `set roll_kp 1.2`, `avoid climb`, `glide`, `powersave on`, `save`, …). Answered with `ACK`. The text may start with an id, `#17 arm yes`: the ground station re-sends it until the ACK (which echoes `#17 arm yes`) arrives, and the aircraft executes each of the last 16 ids only once (a repeat is answered with ACK text `repeat`). |
 
 ### Manual control safety rules
 

@@ -145,6 +145,8 @@ class GcsBridge:
                     self.console("ok (simulator only)")
                 except (KeyError, ValueError) as exc:
                     self.console(f"rejected: {exc}")
+        elif cmd == "glide":
+            self.console("gliding down" if core.request_glide() else "glide refused (not flying)")
         elif cmd == "avoid" and args:
             k = {"climb": 1, "left": 2, "right": 3}.get(args[0], 0)
             self.console("avoid ok" if core.request_avoid(k) else "avoid refused")

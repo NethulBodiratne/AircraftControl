@@ -79,7 +79,10 @@
   X(tune_time_s, 100.0f, 20.0f, 300.0f, "max time of the in-flight calibration") \
   X(tune_leg_s, 12.0f, 4.0f, 30.0f, "straight leg length while calibrating")   \
   /* ---- In-flight calibration (see inflight_cal.h) ---- */                 \
-  X(cal_mask, 0.0f, 0.0f, 15.0f, "learn in flight: 1 trim 2 throttle 4 roll 8 pitch") \
+  X(cal_mask, 0.0f, 0.0f, 31.0f, "learn in flight: 1 trim 2 throttle 4 roll 8 pitch 16 cruise speed") \
+  X(cruise_obj, 0.0f, 0.0f, 1.0f, "best cruise speed for: 0 range (distance), 1 endurance (time)") \
+  X(cal_spd_lo, 0.8f, 0.5f, 1.0f, "cruise-speed sweep: lowest speed / cruise speed") \
+  X(cal_spd_hi, 1.35f, 1.0f, 2.0f, "cruise-speed sweep: highest speed / cruise speed") \
   X(trim_roll, 0.0f, -0.3f, 0.3f, "aileron trim (effort, learned)")          \
   X(trim_pitch, 0.0f, -0.3f, 0.3f, "elevator trim (effort, learned)")        \
   X(ref_roll_eff, 2.4f, 0.1f, 50.0f, "roll rate per effort the gains suit")   \
@@ -108,6 +111,12 @@
   X(max_flight_s, 180.0f, 10.0f, 1800.0f, "land after this flight time")      \
   X(max_alt_m, 30.0f, 3.0f, 120.0f, "altitude ceiling")                       \
   X(efail_bank_deg, 15.0f, 5.0f, 30.0f, "bank of failsafe descending orbit")  \
+  X(glide_failsafe, 1.0f, 0.0f, 1.0f, "failsafe landing: 1 glide with the motor off, 0 powered descent") \
+  X(glide_speed_mps, 11.0f, 5.0f, 30.0f, "airspeed held by pitch while gliding (pitot fitted)") \
+  X(glide_pitch_deg, -3.0f, -12.0f, 5.0f, "pitch held while gliding without a pitot") \
+  X(power_save, 0.0f, 0.0f, 1.0f, "1 = poll slow sensors and send telemetry at minimum rates") \
+  X(curr_scale, 40.0f, 1.0f, 500.0f, "current sensor: A per volt at the pin") \
+  X(curr_offset_v, 0.33f, 0.0f, 3.3f, "current sensor: pin voltage at 0 A") \
   X(arm_hold_s, 1.0f, 0.2f, 5.0f, "arm input hold time")                      \
   /* ---- Estimators ---- */                                                 \
   X(att_kp, 1.0f, 0.0f, 10.0f, "attitude filter accel trust")                 \

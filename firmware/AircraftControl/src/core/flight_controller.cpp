@@ -46,6 +46,8 @@ void FlightController::begin() {
   imuHealthy_ = baroHealthy_ = rangeHealthy_ = airspeedHealthy_ = false;
   rcHealthy_ = rcEverSeen_ = false;
   batteryV_ = 0.0f;
+  batteryA_ = -1.0f;
+  glideForced_ = false;
   battLowSinceMs_ = battCritSinceMs_ = 0;
   faults_ = 0;
   calibrated_ = false;
@@ -186,6 +188,22 @@ void FlightController::applyAvoidance() {
   }
 }
 
+bool FlightController::requestGlide() {
+  if (!armed_ || !airborne_) {
+    emit(EV_GLIDE_REFUSED);
+    return false;
+  }
+  if (manual_) return false;  // the pilot is flying
+  glideForced_ = true;
+  avoidKind_ = 0;
+  if (phase_ != FC_PHASE_EMERGENCY_LAND && phase_ != FC_PHASE_FLARE &&
+      phase_ != FC_PHASE_GLIDE_FAILSAFE)
+    enterEmergencyLand();
+  else
+    emit(EV_GLIDE_DOWN);
+  return true;
+}
+
 void FlightController::requestDisarm(bool force) {
   if (armed_ && (!airborne_ || force)) disarm();
 }
@@ -307,6 +325,11 @@ void FlightController::updateHealth(const FcSensorFrame& s) {
   }
   rcHealthy_ = rcEverSeen_ && (nowMs_ - lastRcMs_) < kRcTimeoutMs;
 
+  if (s.current_ok && s.battery_a > -5.0f && s.battery_a < 200.0f) {
+    batteryA_ = batteryA_ < 0.0f ? s.battery_a : batteryA_ + (s.battery_a - batteryA_) * 0.05f;
+  } else {
+    batteryA_ = -1.0f;
+  }
   // Battery: 1 Hz low-pass, thresholds must persist before acting.
   if (s.battery_ok) {
     if (batteryV_ <= 0.0f) batteryV_ = s.battery_v;
@@ -609,6 +632,7 @@ void FlightController::enterEmergencyLand() {
   landingStarted_ = true;
   resetControllers();
   setPhase(FC_PHASE_EMERGENCY_LAND);
+  if (p_.glide_failsafe > 0.5f || glideForced_) emit(EV_GLIDE_DOWN);
 }
 
 void FlightController::startLandingCircuit() {
@@ -620,6 +644,7 @@ void FlightController::startLandingCircuit() {
 }
 
 void FlightController::disarm() {
+  glideForced_ = false;
   lowEnergy_ = false;
   lowEnergySinceMs_ = lowEnergyOkSinceMs_ = 0;
   faults_ &= ~static_cast<uint32_t>(FC_FAULT_LOW_ENERGY);
@@ -687,7 +712,14 @@ void FlightController::runInflightCal(float dt, Efforts& e) {
   in.vz = alt_.climbRate();
   in.vzSp = vzSp_;
   in.altErr = altSp_ - alt_.altitude();
-  in.speedLoop = useSpeed_ && airspeedHealthy_;
+  in.speedLoop = airspeedHealthy_;
+  in.sweepOk = phase_ == FC_PHASE_TUNE && !tuneTurning_ && tuneT > 2.0f;
+  in.airspeed = airspeed_;
+  in.powerMeasured = batteryA_ >= 0.0f && batteryV_ > 0.0f;
+  // Without a current sensor: electrical power grows roughly with
+  // throttle^1.5 for a fixed propeller (relative units, 100 = full).
+  in.power = in.powerMeasured ? batteryV_ * batteryA_
+                              : 100.0f * thrCur_ * sqrtf(maxf(thrCur_, 0.0f));
   in.dt = dt;
   const bool wasDone = cal_.allDone();
   const uint8_t fin = cal_.update(in, p_, e, rollPid_, pitchPid_);
@@ -696,6 +728,10 @@ void FlightController::runInflightCal(float dt, Efforts& e) {
   if (fin & CAL_THROTTLE) emit(EV_CAL_THR_DONE, cs.thr_cruise);
   if (fin & CAL_ROLL_GAIN) emit(EV_CAL_ROLL_DONE, cs.roll_ratio);
   if (fin & CAL_PITCH_GAIN) emit(EV_CAL_PITCH_DONE, cs.pitch_ratio);
+  if (fin & CAL_SPEED) {
+    if (cs.speed_best > 0.0f) emit(EV_CAL_SPEED_DONE, cs.speed_best);
+    else emit(EV_CAL_SPEED_NA);
+  }
   if (!wasDone && cal_.allDone()) emit(EV_CAL_COMPLETE);
 }
 
@@ -994,22 +1030,35 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       hdgSp_ = tuneHdg_;
       const float legT = static_cast<float>(nowMs_ - tuneLegMs_) * 0.001f;
       const float err = wrapPi(tuneHdg_ - att_.yaw());
+      // The cruise-speed sweep flies faster and slower than cruise: keep the
+      // racetrack the same size (legs as long in metres, turns as tight).
+      const float vk = cal_.speedTarget() > 0.0f
+                           ? clampf(cal_.speedTarget() / p_.cruise_speed_mps, 0.6f, 1.6f)
+                           : 1.0f;
+      const float legS = p_.tune_leg_s / vk;
       if (tuneTurning_) {
         if (absf(err) > 30.0f * kDegToRad) {
           useHeading_ = false;
-          rollSp_ = p_.orbit_bank_deg * kDegToRad;
+          rollSp_ = minf(atan2f(tanf(p_.orbit_bank_deg * kDegToRad) * vk * vk, 1.0f),
+                         p_.roll_max_deg * kDegToRad);
         }
         if (absf(err) < 10.0f * kDegToRad) {
           tuneTurning_ = false;
           tuneLegMs_ = nowMs_;
         }
-      } else if (legT >= p_.tune_leg_s && !cal_.testRunning()) {
+      } else if (legT >= legS && !cal_.testRunning()) {
         tuneTurning_ = true;
         tuneHdg_ = wrapPi(tuneHdg_ + kPi);
         tuneLegMs_ = nowMs_;
       }
-      if (tp >= p_.tune_time_s || cal_.allDone() || p_.cal_mask < 0.5f)
-        missionTimeUp_ = true;
+      if (cal_.speedTarget() > 0.0f) speedSp_ = cal_.speedTarget();
+      {
+        // The cruise-speed sweep needs about a minute more.
+        const float limit = p_.tune_time_s +
+            ((static_cast<int>(p_.cal_mask) & CAL_SPEED) ? 60.0f : 0.0f);
+        if (tp >= limit || cal_.allDone() || p_.cal_mask < 0.5f)
+          missionTimeUp_ = true;
+      }
       // Finished: join the landing circuit when heading downwind.
       if (missionTimeUp_ && !tuneTurning_ &&
           absf(wrapPi(headingRef_ + kPi - att_.yaw())) < 10.0f * kDegToRad) {
@@ -1161,7 +1210,21 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       yawMode_ = YAW_DAMPER;
       rollSp_ = p_.efail_bank_deg * kDegToRad;
       thrTarget_ = p_.thr_approach + 0.05f;  // a little extra for the bank
-      if (baroHealthy_ || aglFromRange_) {
+      if (p_.glide_failsafe > 0.5f || glideForced_) {
+        // Glide down: motor off, wide circle, pitch holds the glide speed
+        // (or a fixed glide attitude without a pitot). Needs no power, no
+        // receiver and no ground station; the flare uses whatever height
+        // source is left.
+        thrTarget_ = 0.0f;
+        thrCur_ = 0.0f;
+        if (airspeedHealthy_) {
+          pitchSp_ = clampf(p_.glide_pitch_deg * kDegToRad +
+                                0.03f * (airspeed_ - p_.glide_speed_mps),
+                            p_.pitch_min_deg * kDegToRad, 4.0f * kDegToRad);
+        } else {
+          pitchSp_ = p_.glide_pitch_deg * kDegToRad;
+        }
+      } else if (baroHealthy_ || aglFromRange_) {
         useVz_ = true;
         powerForSink_ = true;
         vzSp_ = -p_.approach_sink_mps;
@@ -1224,9 +1287,14 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
                                       Efforts& e) {
   (void)s;
   // Throttle: slew toward the target (cuts to zero are immediate).
+  // Throttle that a loop below sets (sink rate, low energy, airspeed) is not
+  // also slewed toward the phase's base value here: the two slews would
+  // cancel each other and freeze the throttle.
+  const bool loopThrottle = (powerForSink_ && useVz_) || lowEnergy_ ||
+                            (useSpeed_ && airspeedHealthy_);
   if (!armed_ || thrTarget_ <= 0.0f) {
     thrCur_ = 0.0f;
-  } else {
+  } else if (!loopThrottle) {
     thrCur_ = slew(thrCur_, thrTarget_, p_.thr_slew_per_s * dt);
   }
 

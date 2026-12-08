@@ -64,9 +64,11 @@ typedef struct FcSensorFrame {
   uint8_t airspeed_ok;
   uint8_t airspeed_new;
 
-  // Battery
+  // Battery (current is optional: a Hall or shunt sensor on the main lead)
   float battery_v;
   uint8_t battery_ok;
+  uint8_t current_ok;     // battery_a is measured
+  float battery_a;        // A drawn from the pack (motor + avionics)
 
   // RC receiver (optional, PPM). Values in microseconds (1000..2000).
   uint16_t rc_us[FC_RC_CHANNELS];

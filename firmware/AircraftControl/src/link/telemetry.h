@@ -55,6 +55,7 @@ struct LinkInfo {
   float batt_crit_v;
   uint8_t gcs_manual;  // 1 while the ground station is flying manually
   float cpu_pct;       // control-loop work time / period (NaN = unknown)
+  uint8_t power_save;  // 1 = power-saving rates in use
 };
 
 // One encoder per message type. Each returns the frame length (0 = error).
@@ -67,17 +68,22 @@ size_t encodeSys(char* buf, size_t cap, const FcStatus& s, const FcOutputs& o,
                  const FcSensorFrame& f, const LinkInfo& li);
 size_t encodeRc(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f);
 size_t encodeCal(char* buf, size_t cap, const FcStatus& s, const fc::CalStatus& c);
+// Cruise-speed sweep: measured airspeed / power points and the result.
+size_t encodeSpd(char* buf, size_t cap, const FcStatus& s, const fc::CalStatus& c,
+                 float cruiseObj, float cruiseSpeed);
 size_t encodeEvt(char* buf, size_t cap, uint32_t timeMs, uint8_t level,
                  const char* text);
 size_t encodeAck(char* buf, size_t cap, const char* cmd, bool ok, const char* text);
 
 // Telemetry messages in priority order (the scheduler favours earlier ones
 // when several are due at once).
-enum MsgId { MSG_SYS = 0, MSG_ATT, MSG_ALT, MSG_OUT, MSG_IMU, MSG_RC, MSG_SEN, MSG_CAL, MSG_COUNT };
+enum MsgId { MSG_SYS = 0, MSG_ATT, MSG_ALT, MSG_OUT, MSG_IMU, MSG_RC, MSG_SEN, MSG_CAL, MSG_SPD, MSG_COUNT };
 
 // Rate profiles: a 57600-baud telemetry radio carries ~5.7 kB/s, USB much
 // more. "Radio" uses about 2 kB/s so commands and events always fit.
-enum Profile { PROFILE_RADIO = 0, PROFILE_USB = 1 };
+// "Save" is the power-saving profile: every message at its slowest useful
+// rate (about 0.6 kB/s), so the radio transmits as little as possible.
+enum Profile { PROFILE_RADIO = 0, PROFILE_USB = 1, PROFILE_SAVE = 2 };
 
 // Picks at most one message per call so a slow port never stalls the
 // control loop.

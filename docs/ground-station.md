@@ -119,6 +119,32 @@ The flight controller never waits for the ground station. It has its own
 battery thresholds and low-energy protection, and lands by itself when the
 battery is critical.
 
+## Glide down and power saving
+
+**Glide down** (command bar, or the console command `glide`) stops the motor
+and makes the plane circle down gently and land where it is: pitch holds
+`glide_speed_mps` when airspeed is known, otherwise `glide_pitch_deg`; it
+flares with the rangefinder or barometer and disarms after touchdown. The
+flight controller does the same by itself when it has no better option:
+battery critical, barometer lost, flight time exceeded, a failed upset
+recovery, or the ground station's link lost while you are flying manually.
+Without an RC receiver this is the last line of defence. `glide_failsafe 0`
+restores the older powered descending orbit for those automatic cases.
+
+**⚡ Power saving** (command bar, or `powersave on|off`, parameter
+`power_save`) keeps the IMU and the 200 Hz control loop at full rate and
+drops everything else to its minimum: barometer, rangefinder and airspeed
+reads 10 Hz, battery 5 Hz, telemetry about 0.6 kB/s, ESP32 clock 160 MHz,
+status LED off in flight. A green ⚡ SAVING pill shows it is on. Graphs in
+the ground station update more slowly. The motor dominates the power budget,
+so expect a fraction of a watt; the camera computer (about 2 W) is the
+bigger saving when vision is not needed.
+
+**Best cruise speed** is a calibration item (Developer → Calibration):
+with an airspeed sensor, the plane measures the power at five airspeeds and
+sets the cruise speed for the longest range or the longest flight time. See
+[inflight-calibration.md](inflight-calibration.md).
+
 ## Manual control
 
 Click **🎮 Manual**, then **Take control** (the plane must be armed). Input

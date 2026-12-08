@@ -73,6 +73,7 @@
 #define PIN_SERVO_RUD    D9
 #define IMU_CS_PIN       D10  // SPI: D11 MOSI, D12 MISO, D13 SCK
 #define PIN_BATTERY      A0
+#define PIN_CURRENT      A6   // current sensor output (optional), <= 3.3 V
 #define PIN_MISSION_0    A1   // DIP switches to GND, bit 0..2
 #define PIN_MISSION_1    A2
 #define PIN_MISSION_2    A3
@@ -91,6 +92,7 @@
 #undef IMU_USE_SPI
 #define IMU_USE_SPI 0
 #define PIN_BATTERY      D0
+#define PIN_CURRENT      -1
 #define PIN_ARM_SWITCH   D1
 #define PIN_PPM          D2
 #define PIN_SERVO_AIL_L  D3
@@ -121,6 +123,7 @@
 #define PIN_ERROR_LED    4
 #define IMU_CS_PIN       5    // SPI: 23 MOSI, 19 MISO, 18 SCK
 #define PIN_BATTERY      35   // ADC1 (ADC2 does not work with Wi-Fi on)
+#define PIN_CURRENT      39   // ADC1, optional current sensor
 #define PIN_MISSION_0    16
 #define PIN_MISSION_1    17
 #define PIN_MISSION_2    33

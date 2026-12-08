@@ -19,6 +19,7 @@ All recommended sensors are **3.3 V** parts and the ESP32 boards are
 | D11 / D12 / D13 | ICM‑42688‑P SDI / SDO / SCLK | SPI MOSI / MISO / SCK |
 | A0 | Battery divider midpoint | 47 kΩ from battery +, 10 kΩ to GND |
 | A1 / A2 / A3 | Mission DIP switches → GND | bit 0 / 1 / 2 |
+| A6 | Current sensor (optional) | ≤ 3.3 V |
 | A4 / A5 | I2C SDA / SCL | BMP581, TF‑Luna, MS4525DO |
 | 3V3, GND | Sensor power | |
 | on‑board RGB (red) | Error LED | |
@@ -56,8 +57,16 @@ The mission is picked with the console (`mission 3`) and saved in flash.
   (address 0x10). It needs a 5 V supply; its I/O is 3.3 V.
 * **BMP581**: address 0x47 (the driver also tries 0x46).
 * **ICM‑42688‑P on I2C** (XIAO): address 0x68 (AP_AD0 low).
-* **Power**: servos and ESC run from the ESC's BEC (5 V). Join all grounds.
-  Feed the board from the BEC 5 V into VIN/5V, never into 3V3.
+* **Power**: the Arduino Nano ESP32 takes **6–21 V on VIN**, so feed it
+  straight from the 3S pack (through the avionics fuse); 5 V on VIN is below
+  its range. The XIAO ESP32-S3 and DevKit boards take 5 V on their 5V pin.
+  Servos run from a separate 5 V switching BEC; never feed anything into 3V3.
+  Join all grounds at one point.
+* **Current sensor (optional)**: a Hall or shunt module whose output is
+  divided down to ≤ 3.3 V, on A6 (Nano ESP32) or GPIO 39 (DevKit). Set
+  `curr_scale` (A per volt at the pin) and `curr_offset_v` (pin voltage at
+  0 A). It feeds the power reading in the ground station and the
+  best-cruise-speed calibration.
 * Add a 470–1000 µF capacitor across the servo power rail. Servo current
   spikes are the most common cause of brown‑out resets in flight.
 

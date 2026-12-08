@@ -57,6 +57,8 @@ class FlightController {
   // 3 turn right, 0 cancel. Bounded by avoid_* parameters and time-limited.
   // Returns false (and emits EV_AVOID_REFUSED) if not allowed now.
   bool requestAvoid(int kind);
+  // Ground-station "glide": motor off, circle down and land, now.
+  bool requestGlide();
   int avoidActive() const { return avoidKind_; }
 
  private:
@@ -110,6 +112,8 @@ class FlightController {
   bool imuHealthy_, baroHealthy_, rangeHealthy_, airspeedHealthy_, rcHealthy_;
   bool rcEverSeen_;
   float batteryV_;
+  float batteryA_;      // A from the current sensor, < 0 if none
+  bool glideForced_;    // "glide" command: glide down even if glide_failsafe = 0
   uint32_t battLowSinceMs_, battCritSinceMs_;
   uint32_t faults_;
 

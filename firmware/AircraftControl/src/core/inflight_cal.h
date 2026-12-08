@@ -14,6 +14,14 @@
 //   CAL_PITCH_GAIN  measure how fast the aircraft responds (rad/s per unit of
 //                   effort). The attitude gains are then scaled so the loop
 //                   behaves like the reference model they were tuned on.
+//   CAL_SPEED       best cruise speed (needs airspeed): level flight at five
+//                   airspeeds from cal_spd_lo to cal_spd_hi x cruise speed,
+//                   averaging the power drawn at each (battery V x A when a
+//                   current sensor is fitted, otherwise a throttle-based
+//                   estimate). A parabola through power(speed) gives the speed
+//                   of least power per distance (cruise_obj 0, range) or of
+//                   least power (cruise_obj 1, endurance); it becomes
+//                   cruise_speed_mps.
 //
 // Learning only happens in steady, straight flight (the flight controller
 // decides when that is), high enough above the ground, and each test is
@@ -35,18 +43,25 @@ enum CalBits {
   CAL_THROTTLE = 2,
   CAL_ROLL_GAIN = 4,
   CAL_PITCH_GAIN = 8,
-  CAL_ALL = 15
+  CAL_SPEED = 16,
+  CAL_ALL = 31
 };
+const int kCalItems = 5;
+const int kSpdPts = 5;
 
 struct CalStatus {
   uint8_t mask;          // requested items (CalBits)
   uint8_t done;          // finished items (CalBits)
-  uint8_t progress[4];   // 0..100 per item: trim, throttle, roll, pitch
+  uint8_t progress[kCalItems];  // 0..100 per item: trim, throttle, roll, pitch, speed
   uint8_t test;          // 0 none, 1 roll doublet, 2 pitch doublet running
   float trim_roll, trim_pitch;   // learned trims (effort units)
   float thr_cruise;              // learned cruise throttle
   float roll_eff, pitch_eff;     // measured rad/s per unit effort (0 = n/a)
   float roll_ratio, pitch_ratio; // gain scale applied (1 = unchanged)
+  float speed_best;              // learned cruise speed, m/s (0 = not yet / n/a)
+  uint8_t speed_n;               // sweep points measured
+  uint8_t power_measured;        // 1 = power from the current sensor
+  float spd_v[kSpdPts], spd_p[kSpdPts];  // sweep: airspeed (m/s), power (W or estimate)
 };
 
 struct CalInput {
@@ -57,6 +72,10 @@ struct CalInput {
   float vz, vzSp;     // m/s
   float altErr;       // m (setpoint - altitude)
   bool speedLoop;     // throttle is controlled by airspeed (pitot fitted)
+  bool sweepOk;       // the phase lets the speed sweep run (calibration racetrack)
+  float airspeed;     // m/s
+  float power;        // W drawn from the battery, or an estimate
+  bool powerMeasured; // power comes from a current sensor
   float dt;
 };
 
@@ -72,6 +91,10 @@ class InflightCal {
   const CalStatus& status() const { return st_; }
   bool allDone() const { return st_.mask && (st_.done & st_.mask) == st_.mask; }
   bool testRunning() const { return test_ != TEST_NONE; }
+  // Airspeed the controller should hold for the cruise-speed sweep (0 = none).
+  float speedTarget() const { return speedTarget_; }
+  // Best speed from a measured sweep: fits power = a + b v + c v^2.
+  static float bestSpeed(const float* v, const float* pw, int n, bool endurance);
 
  private:
   enum Test { TEST_NONE = 0, TEST_ROLL, TEST_PITCH };
@@ -96,6 +119,10 @@ class InflightCal {
   uint8_t nK_[2];
   float effLp_[2];      // low-passed roll / pitch effort
   float sinceTestS_;
+  // cruise-speed sweep
+  uint8_t spdIdx_;
+  float spdBase_, spdLo_, spdHi_, spdSettleS_, spdT_, spdSumV_, spdSumP_;
+  float speedTarget_;
 };
 
 }  // namespace fc
