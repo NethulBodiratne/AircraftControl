@@ -603,7 +603,7 @@ void handleCommand(char* line) {
     Serial.println(gFc.requestGlide() ? F("gliding down") : F("glide refused (not flying)"));
   } else if (!strcmp(cmd, "powersave") && a1) {
     const bool on = !strcmp(a1, "on") || !strcmp(a1, "1");
-    fc::paramSet(gFc.params(), "power_save", on ? 1.0f : 0.0f);
+    gFc.params().power_save = on ? 1.0f : 0.0f;
     Serial.println(on ? F("power saving on") : F("power saving off"));
   } else if (!strcmp(cmd, "avoid") && a1) {
     const int k = !strcmp(a1, "climb") ? 1 : !strcmp(a1, "left") ? 2 : !strcmp(a1, "right") ? 3 : 0;
