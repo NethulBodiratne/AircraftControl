@@ -51,3 +51,9 @@ jobs:
           arduino-cli core install "$(echo '${{ matrix.fqbn }}' | cut -d: -f1-2)"
       - name: Compile
         run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} firmware/AircraftControl
+      - name: Compile with the telemetry radio link (TELEM_UART 1)
+        if: matrix.fqbn != 'esp32:esp32:XIAO_ESP32S3'
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DTELEM_UART=1" firmware/AircraftControl
+      - name: Compile with Wi-Fi telemetry (TELEM_UART 2, ESP32 only)
+        if: startsWith(matrix.fqbn, 'esp32:')
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DTELEM_UART=2" firmware/AircraftControl
