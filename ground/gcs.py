@@ -729,7 +729,14 @@ def make_app(gcs):
     app = web.Application()
 
     async def index(_req):
-        return web.FileResponse(os.path.join(WEB_DIR, "index.html"))
+        # Tell the page a backend is here (opened elsewhere it runs the
+        # in-browser simulator instead).
+        with open(os.path.join(WEB_DIR, "index.html"), encoding="utf-8") as f:
+            html = f.read()
+        html = html.replace("<script src=\"static/sim/fc_wasm.js\">",
+                            "<script>window.GCS_BACKEND = true;</script>\n"
+                            "<script src=\"static/sim/fc_wasm.js\">", 1)
+        return web.Response(text=html, content_type="text/html")
 
     async def ws_handler(req):
         ws = web.WebSocketResponse(heartbeat=10)

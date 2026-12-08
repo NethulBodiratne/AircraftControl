@@ -239,7 +239,9 @@ function toast(text) {
 // Transport: backend WebSocket or the in-browser simulator
 // ===========================================================================
 function connectBackend() {
-  if (location.protocol === "file:") { noBackend(); return; }
+  // Only ground/gcs.py sets this flag; anywhere else (opened from disk, the
+  // published page) there is no backend to talk to.
+  if (!window.GCS_BACKEND || location.protocol === "file:") { noBackend(); return; }
   let ws;
   try { ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws"); }
   catch (e) { noBackend(); return; }
@@ -273,7 +275,9 @@ function connectBackend() {
 
 function noBackend() {
   S.backend = false;
-  if (!S.demo) openConnection();
+  // No ground-station program: start the in-browser simulator straight away
+  // so everything can be tried at once (Connection… explains the live set-up).
+  if (!S.demo) startSim();
 }
 
 function wsSend(o) {
@@ -993,9 +997,12 @@ const detections = [];
 function updateDetections() {
   const o = fresh("OBS", 1.5) ? msg("OBS") : null;
   const t = now();
-  if (o && !detections.some((d) => d.t_ms === o.t_ms)) detections.push({ ...o, seen: t });
-  while (detections.length && detections[0].seen < t - 1.5) detections.shift();
-  if (detections.length > 20) detections.splice(0, detections.length - 20);
+  if (o && !detections.some((d) => d.t_ms === o.t_ms && d.cls === o.cls && d.bearing === o.bearing)) detections.push({ ...o, seen: t });
+  // keep only the latest batch (one detection per object), dropping old frames
+  const newest = detections.reduce((m, d) => Math.max(m, d.t_ms), 0);
+  for (let i = detections.length - 1; i >= 0; i--) {
+    if (detections[i].t_ms < newest - 250 || detections[i].seen < t - 1.5) detections.splice(i, 1);
+  }
 }
 function renderObs() {
   const list = detections.slice(-8).reverse();
@@ -1054,13 +1061,17 @@ function drawDemoCamera(cv) {
 }
 function drawDetections(ctx, w, h) {
   if (!ctx.canvas.classList.contains("demo")) ctx.clearRect(0, 0, w, h);
-  for (const d of detections) {
+  const list = detections.slice().sort((p, q) => p.dist_m - q.dist_m);
+  list.forEach((d, i) => {
     const x = w / 2 + (d.bearing / 31) * (w / 2), y = h / 2 - (d.elev / 24) * (h / 2);
     const s = clamp(2400 / Math.max(d.dist_m, 5), 14, 120);
     ctx.strokeStyle = "#ffd33d"; ctx.lineWidth = 2; ctx.strokeRect(x - s / 2, y - s, s, s * 1.3);
-    ctx.fillStyle = "#ffd33d"; ctx.font = "bold 11px monospace";
-    ctx.fillText(`${d.cls} ${(d.conf * 100).toFixed(0)}% ${d.dist_m.toFixed(0)}m`, x - s / 2, y - s - 4);
-  }
+    // labels stacked in the top-left corner so they never overlap
+    const lab = `${d.cls} ${(d.conf * 100).toFixed(0)}% ${d.dist_m.toFixed(0)} m ${d.bearing > 0 ? "R" : "L"}${Math.abs(d.bearing).toFixed(0)}°`;
+    ctx.font = "bold 11px monospace";
+    ctx.fillStyle = "rgba(0,0,0,.6)"; ctx.fillRect(4, 4 + i * 15, ctx.measureText(lab).width + 8, 14);
+    ctx.fillStyle = "#ffd33d"; ctx.fillText(lab, 8, 15 + i * 15);
+  });
 }
 function cameraAction(action) {
   if (S.demo) {
