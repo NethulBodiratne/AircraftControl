@@ -8,8 +8,36 @@
 globalThis.window = globalThis;
 const fs = require("fs"), vm = require("vm"), path = require("path"), cp = require("child_process");
 const ROOT = path.join(__dirname, "..");
-for (const f of ["fc_wasm.js", "aircraft.js", "protocol.js", "fdm.js", "browsersim.js"])
+for (const f of ["fc_wasm.js", "aircraft.js", "protocol.js", "fdm.js", "deadreckon.js", "browsersim.js"])
   vm.runInThisContext(fs.readFileSync(path.join(ROOT, "ground/web/static/sim", f), "utf8"), { filename: f });
+globalThis.S = { settings: {} };   // the planner reads ground-station settings
+vm.runInThisContext(fs.readFileSync(path.join(ROOT, "ground/web/static/planner.js"), "utf8"), { filename: "planner.js" });
+
+// Circuit with a tree on the climb-out: crashes without avoidance, and the
+// planner + flight-controller "avoid" command must get it round safely.
+async function treeOnClimbOut(auto) {
+  let crash = null, sys = null, alt = null, obs = [], sent = 0;
+  const sim = await BrowserSim.create((l) => {
+    const [t, d] = Protocol.parseLine(l);
+    if (t === "SYS") sys = d; if (t === "ALT") alt = d; if (t === "OBS") obs.push(d);
+  }, (e) => { crash = e.text; });
+  sim.setOptions({ obstacles: "path" });
+  let hb = 0, lastSent = -99;
+  for (let i = 0; i < 20 * 120 && !crash; i++) {
+    sim.advance(0.05);
+    if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++));
+    if (i === 80) sim.rx(Protocol.command("mission 3"));
+    if (i === 90) sim.rx(Protocol.command("arm yes"));
+    if (obs.length) { const nw = Math.max(...obs.map((o) => o.t_ms)); obs = obs.filter((o) => o.t_ms >= nw - 250); }
+    if (auto && sys && sys.airborne && alt) {
+      const p = obs.map((d) => planAvoidance(d, { speed: alt.airspeed > 0 ? alt.airspeed : 12, agl: alt.agl }, planCaps(), obs))
+        .filter((q) => q.onCourse && q.best).sort((a, b) => a.tHit - b.tHit)[0];
+      if (p && p.best.margin < 2 && sim.t - lastSent > 4) { lastSent = sim.t; sent++; sim.rx(Protocol.command("avoid " + p.best.kind)); }
+    }
+    if (i > 400 && sys && !sys.armed) break;
+  }
+  return { crash, sent, landed: sys && !sys.armed };
+}
 
 let fails = 0;
 const check = (c, what) => { if (!c) { fails++; console.log("  FAIL", what); } };
@@ -67,6 +95,30 @@ async function fly(mission, cal, opts, seconds) {
     if (i === 590) check(sys && sys.phase === "MANUAL" && sys.gcs_manual === 1, "manual take-over: " + JSON.stringify(sys && sys.phase));
   }
   check(sys && sys.phase !== "MANUAL", "hand-back to the autopilot: " + (sys && sys.phase));
+  {
+    // dead reckoning: air data + heading must beat the IMU-only solution
+    const sim = await BrowserSim.create(() => {}, () => {});
+    sim.setOptions({ wind: 3, windDir: 250 });
+    let hb = 0; const run = (s) => { for (let i = 0; i < s * 20; i++) { sim.advance(0.05); if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++)); } };
+    run(4); sim.rx(Protocol.command("mission 4")); run(0.5); sim.rx(Protocol.command("arm yes")); run(14);
+    sim.startDeadReckoning(false); run(60);
+    const l = sim.dr.hist[sim.dr.hist.length - 1];
+    check(l.air_mag.err < l.imu.err && l.air_wifi.err < 600 && l.headingErr < 20,
+      `dead reckoning after 60 s: imu ${l.imu.err.toFixed(0)} m, air+mag ${l.air_mag.err.toFixed(0)} m, +wifi ${l.air_wifi.err.toFixed(0)} m, heading err ${l.headingErr.toFixed(1)} deg`);
+  }
+  {
+    // command ids: a re-sent command (lost ACK) is acknowledged again but not executed twice
+    const acks = [];
+    const sim = await BrowserSim.create((l) => { const [t, d] = Protocol.parseLine(l); if (t === "ACK") acks.push(d); }, () => {});
+    sim.rx(Protocol.command("#7 set avoid_time_s 9")); sim.advance(0.3);
+    sim.rx(Protocol.command("#7 set avoid_time_s 9")); sim.advance(0.3);
+    check(acks.length === 2 && acks[0].cmd === "#7 set avoid_time_s 9" && acks[0].text === "done" && acks[1].text === "repeat",
+      "repeated command id is re-acknowledged, not re-run: " + JSON.stringify(acks));
+  }
+  const noAvoid = await treeOnClimbOut(false);
+  check(noAvoid.crash && /tree/.test(noAvoid.crash), "tree on the climb-out is hit without avoidance: " + noAvoid.crash);
+  const avoid = await treeOnClimbOut(true);
+  check(!avoid.crash && avoid.sent >= 1 && avoid.landed, "automatic avoidance gets round the tree and lands: " + JSON.stringify(avoid));
   console.log("browser simulator:", fails ? `${fails} failures` : "OK");
   process.exit(fails ? 1 : 0);
 })();

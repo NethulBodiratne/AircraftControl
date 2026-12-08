@@ -26,7 +26,8 @@ const SIMFIELDS = [
     ["turbulence", "Turbulence (0–3)", "range", 0, 3, 1]]],
   ["Sensors fitted", [
     ["fitAirspeed", "Airspeed (pitot)", "check"], ["fitRange", "Rangefinder", "check"], ["fitGps", "GPS (not in v1)", "check"],
-    ["fitEsc", "ESC telemetry (RPM)", "check"], ["detector", "Camera + obstacle detector", "check"]]],
+    ["fitEsc", "ESC telemetry (RPM)", "check"], ["detector", "Camera + obstacle detector", "check"],
+    ["obstacles", "Obstacles", "select", ["none", "field", "path"], ["none", "around the field", "+ a tree on the climb-out"]]]],
   ["Failures (inject now)", [
     ["fail.imu", "IMU", "check"], ["fail.baro", "Barometer", "check"], ["fail.range", "Rangefinder", "check"],
     ["fail.airspeed", "Airspeed", "check"], ["fail.gps", "GPS", "check"], ["fail.motor", "Motor", "check"],
@@ -36,7 +37,7 @@ const SIMFIELDS = [
     ["ailEffect", "Aileron effect ×", "range", 0.3, 1.6, 0.05], ["elevEffect", "Elevator effect ×", "range", 0.3, 1.6, 0.05],
     ["rollAsym", "Warped wing (roll moment)", "range", -0.01, 0.01, 0.001]]],
   ["Battery & link", [
-    ["batteryMah", "Battery (mAh)", "range", 150, 2200, 50], ["linkDelayMs", "Link delay (ms)", "range", 0, 400, 10]]],
+    ["batteryMah", "Battery (mAh)", "range", 150, 2200, 50], ["linkDelayMs", "Link delay (ms)", "range", 0, 400, 10], ["lossPct", "Packet loss (%)", "range", 0, 50, 1]]],
 ];
 function simGet(path) { const o = sim.opts; return path.startsWith("fail.") ? o.fail[path.slice(5)] : path === "cgShift" ? o.cgShift * 100 : o[path]; }
 function simSet(path, v) {
@@ -50,8 +51,8 @@ function buildSimPanel() {
   el.innerHTML = `<h3>Simulator <span class="tag est">real flight code + stand-in plane</span><button class="small" id="sp-close" style="margin-left:6px">✕</button></h3>
     <div class="kv" id="sp-truth" style="margin-bottom:6px"></div>
     <div class="row" style="margin-bottom:6px">
-      <button id="sp-reset" title="Put the plane back on the runway (only while disarmed)">Reset plane</button>
-      <button id="sp-power" title="Restart the flight computer: unsaved parameters are lost">Power-cycle FC</button>
+      <button id="sp-reset" title="Plane back on the runway and the flight computer restarted; parameters kept">Reset plane</button>
+      <button id="sp-power" title="Like switching the plane off and on: unsaved parameters are lost">Power-cycle</button>
       <span class="muted">Speed</span>
       <div class="seg">${[1, 2, 4].map((s) => `<button data-ts="${s}" class="${sim.opts.timeScale === s ? "on" : ""}">${s}×</button>`).join("")}</div>
     </div>
@@ -59,35 +60,38 @@ function buildSimPanel() {
       <span class="muted" style="font-size:12px">Try:</span>
       <button class="small" data-sc="lowbatt">low battery</button><button class="small" data-sc="motor">motor failure</button>
       <button class="small" data-sc="gusty">gusty day</button><button class="small" data-sc="tailheavy">tail-heavy plane</button>
-      <button class="small" data-sc="weird">weak controls + warped wing</button><button class="small" data-sc="normal">back to normal</button>
+      <button class="small" data-sc="weird">weak controls + warped wing</button><button class="small" data-sc="tree">tree on the climb-out</button>
+      <button class="small" data-sc="normal">back to normal</button>
     </div>
     ${SIMFIELDS.map(([title, fields]) => `<details ${title === "Failures (inject now)" ? "open" : ""}><summary>${title}</summary><div class="simgrid">${fields.map(([k, label, type, lo, hi, st]) =>
       type === "check" ? `<label class="chk"><input type="checkbox" data-sim="${k}"> ${label}</label>`
+        : type === "select" ? `<label>${label}<select data-sim="${k}">${lo.map((v, i) => `<option value="${v}">${hi[i]}</option>`).join("")}</select></label>`
         : `<label>${label} <span class="mono" data-simv="${k}"></span><input type="range" data-sim="${k}" min="${lo}" max="${hi}" step="${st}"></label>`).join("")}</div></details>`).join("")}
     <p class="note">Wind, gusts and sensor noise are simulated; the flight software is the real firmware code compiled for the browser. The plane is a stand-in until your XFLR5 model replaces it.</p>`;
   const sync = () => {
     $$("[data-sim]", el).forEach((inp) => {
       const v = simGet(inp.dataset.sim);
       if (inp.type === "checkbox") inp.checked = !!v; else inp.value = v;
-      const lab = $(`[data-simv="${inp.dataset.sim}"]`, el); if (lab) lab.textContent = (+v).toFixed(inp.step < 0.01 ? 3 : inp.step < 1 ? 2 : 0);
+      const lab = $(`[data-simv="${inp.dataset.sim}"]`, el); if (lab && inp.type === "range") lab.textContent = (+v).toFixed(inp.step < 0.01 ? 3 : inp.step < 1 ? 2 : 0);
     });
   };
   sync();
   el.oninput = (e) => {
     const inp = e.target.closest("[data-sim]"); if (!inp) return;
-    simSet(inp.dataset.sim, inp.type === "checkbox" ? inp.checked : +inp.value); sync();
+    simSet(inp.dataset.sim, inp.type === "checkbox" ? inp.checked : inp.tagName === "SELECT" ? inp.value : +inp.value); sync();
   };
   $("#sp-close").onclick = () => el.classList.add("hidden");
-  $("#sp-reset").onclick = () => {
-    if (msg("SYS") && msg("SYS").armed && !S.simCrash) { toast("Disarm first (or wait for the landing)"); return; }
-    sim.resetAircraft(); S.simCrash = null; mapTrack.length = 0; toast("Plane back on the runway");
+  $("#sp-reset").onclick = async () => {
+    await sim.resetPlane(); S.simCrash = null; mapTrack.length = 0; detections.length = 0;
+    toast("Plane back on the runway, flight computer restarted (your parameters kept). Wait for calibration, then arm.");
   };
-  $("#sp-power").onclick = async () => { await sim.powerCycle(); S.simCrash = null; S.params = {}; renderParams(); toast("Flight computer restarted (parameters back to defaults)"); };
+  $("#sp-power").onclick = async () => { await sim.powerCycle(); S.simCrash = null; S.params = {}; renderParams(); toast("Flight computer power-cycled: only saved parameters kept"); };
   $$("[data-ts]", el).forEach((b) => (b.onclick = () => { sim.setOptions({ timeScale: +b.dataset.ts }); buildSimPanel(); }));
   $$("[data-sc]", el).forEach((b) => (b.onclick = () => {
     const sc = { lowbatt: { batteryMah: 220 }, motor: { fail: { motor: true } }, gusty: { wind: 6, windDir: 240, turbulence: 2 },
       tailheavy: { cgShift: 0.035 }, weird: { ailEffect: 0.5, elevEffect: 0.6, rollAsym: 0.004 },
-      normal: { wind: 0, turbulence: 0, batteryMah: 1000, cgShift: 0, massScale: 1, ailEffect: 1, elevEffect: 1, rollAsym: 0,
+      tree: { obstacles: "path", detector: true },
+      normal: { wind: 0, turbulence: 0, batteryMah: 1000, cgShift: 0, massScale: 1, ailEffect: 1, elevEffect: 1, rollAsym: 0, obstacles: "field",
         fail: { imu: false, baro: false, range: false, airspeed: false, gps: false, motor: false, link: false } } }[b.dataset.sc];
     sim.setOptions(sc); sync(); toast("Simulator: " + b.textContent);
   }));
@@ -97,8 +101,8 @@ function renderSimPanel() {
   if (!sim || el.classList.contains("hidden")) return;
   const t = sim.truth();
   setText("sp-truth", kv([["sim time", t.t.toFixed(1) + " s"], ["true airspeed", t.V.toFixed(1) + " m/s"], ["true height", t.agl.toFixed(1) + " m"],
-    ["angle of attack", t.alpha.toFixed(1) + "°"], ["thrust", (t.thrust / 9.81 * 1000).toFixed(0) + " g"], ["current", t.current.toFixed(1) + " A"],
-    ["load factor", t.load.toFixed(2) + " g"], ["state", t.crashed ? `<span class="crit">CRASHED</span>` : t.onGround ? "on the ground" : "flying"]]));
+    ["angle of attack", t.alpha.toFixed(1) + "°"], ["thrust", `${t.thrust.toFixed(2)} N (${(t.thrust / 9.81 * 1000).toFixed(0)} gram-force)`], ["current", t.current.toFixed(1) + " A"],
+    ["load factor", `${t.load.toFixed(2)} × gravity`], ["state", t.crashed ? `<span class="crit">CRASHED</span>` : t.onGround ? "on the ground" : "flying"]]));
 }
 
 // =============================================================================
@@ -282,21 +286,30 @@ function renderCalibration() {
 }
 
 // =============================================================================
-// IMU dead reckoning experiment (simulator only)
+// Dead reckoning experiment (simulator only): four estimators side by side
 // =============================================================================
+const DR_EST = [
+  ["imu", "IMU only (6-DOF)", "#e8833a"],
+  ["imu_mag", "IMU + magnetometer (9-DOF AHRS)", "#c45ab3"],
+  ["air_mag", "Airspeed + magnetometer heading", "#3a8fe8"],
+  ["air_wifi", "Airspeed + heading + Wi-Fi signal strength", "#e8c43a"],
+];
 function buildDeadReckoning() {
   const el = $("#dr-body"); if (!el) return;
   el.innerHTML = `
-  <div class="card span-all"><h3>Can speed and position come from the IMU alone?</h3>
-  <p class="note">An accelerometer measures <b>specific force</b> in the plane's own axes, which are tilted and turning. To get position you have to:
-  (1) integrate the gyro to keep track of the attitude, (2) <b>rotate</b> each accelerometer reading from body axes into north-east-down with that attitude (this is how directions that are not aligned with the IMU axes are handled), (3) add gravity back, then (4) integrate once for velocity and again for position.
-  Every error grows: an accelerometer bias <i>b</i> gives a position error of ½·<i>b</i>·t², and an attitude error of just 1° leaks 0.17 m/s² of gravity sideways — about 300 m after a minute. This experiment runs exactly that calculation on the simulated sensors (the same noise and bias the flight controller sees) and compares it with the simulator's true position.</p>
+  <div class="card span-all"><h3>Position without GPS — four ways compared</h3>
+  <p class="note">Each method runs on the simulated sensors (same noise and bias the flight controller sees) and is compared with the simulator's true position.
+  <b>IMU only</b>: integrate the gyro for attitude, rotate the accelerometer into north-east-down, add gravity, integrate twice — errors grow with time².
+  <b>+ magnetometer</b>: a 9-DOF filter corrects tilt with gravity and heading with the magnetometer, so the attitude stays right, but accelerometer bias still integrates twice.
+  <b>Airspeed + heading</b>: the pitot gives speed through the air, the magnetometer gives the direction — errors grow only linearly, mostly from the wind, which it cannot see.
+  <b>+ Wi-Fi</b>: the signal strength of the ground station's link and of known nearby networks (yellow squares) is turned into rough distances; a particle filter combines them with the air data and also estimates the wind.</p>
   <div class="row"><button class="primary" id="dr-real">Start with realistic sensors</button><button id="dr-perfect">Start with perfect sensors</button><button id="dr-stop">Stop</button>
-  <span class="muted">Start it while the plane is flying (or on the ground) and watch the error grow.</span></div></div>
-  <div class="card"><h3>Position error (m)</h3><div class="chart tall" id="dr-chart" style="position:relative"><canvas class="fill"></canvas></div></div>
-  <div class="card"><h3>Track: true (green) vs IMU-only (orange)</h3><div class="chart tall" id="dr-map" style="position:relative"><canvas class="fill"></canvas></div></div>
+  <span class="muted">Start it while the plane is flying. Try Wind in the simulator panel: that is where the methods differ.</span></div></div>
+  <div class="card"><h3>Horizontal position error (log scale)</h3><div class="chart tall" id="dr-chart" style="position:relative"><canvas class="fill"></canvas></div><div class="legend" id="dr-legend"></div></div>
+  <div class="card"><h3>Tracks (true track white)</h3><div class="chart tall" id="dr-map" style="position:relative"><canvas class="fill"></canvas></div></div>
   <div class="card span-all"><table class="t" id="dr-table"></table>
-  <p class="note">This is why real autopilots fuse the IMU with other sensors: the barometer fixes the vertical channel (the flight controller already does this), an airspeed sensor or a GPS fixes speed, and GPS (or optical flow near the ground) fixes position. Over a few seconds the IMU is excellent — that is what it is used for.</p></div>`;
+  <p class="note">Wi-Fi signal strength is a poor ruler: walls, trees, the plane's own attitude and antenna pattern move it by ±5 dB or more, which is ±40 % in distance. It cannot give a precise position, but it stops the drift. On the real plane, scanning for other networks takes the ESP32's radio off the ground-station channel for ~100 ms per channel, so scans must be rare (every few seconds, one channel at a time), and the positions of those networks must be surveyed beforehand. The ground-station link's own signal strength comes free with every packet.</p></div>`;
+  $("#dr-legend").innerHTML = DR_EST.map(([, n, c]) => `<span><i style="background:${c}"></i>${n}</span>`).join("");
   $("#dr-real").onclick = () => sim && sim.startDeadReckoning(false);
   $("#dr-perfect").onclick = () => sim && sim.startDeadReckoning(true);
   $("#dr-stop").onclick = () => { if (sim) sim.dr = null; };
@@ -304,39 +317,43 @@ function buildDeadReckoning() {
 function renderDeadReckoning() {
   const tb = $("#dr-table"); if (!tb) return;
   if (!S.demo || !sim) { tb.innerHTML = `<tr><td class="muted">The experiment needs the simulator (it compares against the true position, which the real plane cannot know). Open Connection… → Simulator.</td></tr>`; return; }
-  const d = sim.dr;
-  const h = d ? d.hist : [];
-  // error chart
+  const d = sim.dr, h = d ? d.hist : [];
+  const fmt = (e) => (e < 10 ? e.toFixed(1) : e < 10000 ? e.toFixed(0) : (e / 1000).toFixed(0) + "k");
   const c1 = setupCanvas($("#dr-chart canvas"));
   if (c1) {
     const { ctx, w, h: hh } = c1; ctx.clearRect(0, 0, w, hh);
-    const tmax = Math.max(10, h.length ? h[h.length - 1].t : 10), emax = Math.max(1, ...h.map((x) => x.pe));
-    const L = 50, B = 20, X = (t) => L + t / tmax * (w - L - 10), Y = (e) => hh - B - e / emax * (hh - B - 10);
+    const tmax = Math.max(10, h.length ? h[h.length - 1].t : 10);
+    const emax = Math.max(10, ...h.flatMap((x) => DR_EST.map(([k]) => x[k].err)));
+    const lmin = 0, lmax = Math.ceil(Math.log10(emax));
+    const L = 50, B = 20, X = (t) => L + t / tmax * (w - L - 10), Y = (e) => hh - B - (Math.log10(Math.max(1, e)) - lmin) / (lmax - lmin) * (hh - B - 18);
     ctx.strokeStyle = cssVar("--line"); ctx.fillStyle = cssVar("--muted"); ctx.font = "11px " + cssVar("--mono");
-    for (let i = 0; i <= 4; i++) { const e = emax * i / 4; ctx.beginPath(); ctx.moveTo(L, Y(e)); ctx.lineTo(w - 10, Y(e)); ctx.stroke(); ctx.textAlign = "right"; ctx.fillText(e < 10 ? e.toFixed(1) : e.toFixed(0), L - 4, Y(e) + 4); }
-    ctx.textAlign = "center"; for (let i = 0; i <= 4; i++) ctx.fillText((tmax * i / 4).toFixed(0) + " s", X(tmax * i / 4), hh - 4);
-    ctx.strokeStyle = COLORS.b; ctx.lineWidth = 2; ctx.beginPath(); h.forEach((x, i) => (i ? ctx.lineTo(X(x.t), Y(x.pe)) : ctx.moveTo(X(x.t), Y(x.pe)))); ctx.stroke();
+    ctx.textAlign = "left"; ctx.fillText("m", 4, 11);
+    for (let l = lmin; l <= lmax; l++) { const e = 10 ** l; ctx.beginPath(); ctx.moveTo(L, Y(e)); ctx.lineTo(w - 10, Y(e)); ctx.stroke(); ctx.textAlign = "right"; ctx.fillText(fmt(e), L - 4, Y(e) + 4); }
+    for (let i = 0; i <= 4; i++) { ctx.textAlign = i === 4 ? "right" : "center"; ctx.fillText((tmax * i / 4).toFixed(0) + " s", X(tmax * i / 4), hh - 4); }
+    for (const [k, , col] of DR_EST) { ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath(); h.forEach((x, i) => (i ? ctx.lineTo(X(x.t), Y(x[k].err)) : ctx.moveTo(X(x.t), Y(x[k].err)))); ctx.stroke(); }
     if (!h.length) { ctx.fillStyle = cssVar("--muted"); ctx.fillText("not running", w / 2, hh / 2); }
   }
-  // tracks
   const c2 = setupCanvas($("#dr-map canvas"));
   if (c2) {
     const { ctx, w, h: hh } = c2; ctx.clearRect(0, 0, w, hh);
     if (h.length) {
-      const pts = h.flatMap((x) => [x.pdr, x.ptrue]);
+      // frame the true track and the better estimators (the IMU-only one flies off to kilometres)
+      const pts = h.flatMap((x) => [x.truth, x.air_mag.p, x.air_wifi.p]);
       const cn = pts.reduce((s, p) => s + p[0], 0) / pts.length, ce = pts.reduce((s, p) => s + p[1], 0) / pts.length;
-      let r = 20; pts.forEach((p) => { r = Math.max(r, Math.abs(p[0] - cn) * 1.1, Math.abs(p[1] - ce) * 1.1); });
+      let r = 60; pts.forEach((p) => { r = Math.max(r, Math.abs(p[0] - cn) * 1.1, Math.abs(p[1] - ce) * 1.1); });
       const sc = Math.min(w, hh) / 2 / r, X = (e) => w / 2 + (e - ce) * sc, Y = (n) => hh / 2 - (n - cn) * sc;
-      for (const [key, col] of [["ptrue", COLORS.c], ["pdr", COLORS.b]]) {
-        ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath();
-        h.forEach((x, i) => (i ? ctx.lineTo(X(x[key][1]), Y(x[key][0])) : ctx.moveTo(X(x[key][1]), Y(x[key][0])))); ctx.stroke();
-      }
-      ctx.fillStyle = cssVar("--muted"); ctx.font = "11px " + cssVar("--mono"); ctx.fillText(`view ±${r.toFixed(0)} m, north up`, 8, 14);
+      ctx.save(); ctx.beginPath(); ctx.rect(0, 0, w, hh); ctx.clip();
+      for (const ap of window.DR_APS || []) { ctx.fillStyle = "#e8c43a"; ctx.fillRect(X(ap.e) - 4, Y(ap.n) - 4, 8, 8); ctx.fillStyle = cssVar("--muted"); ctx.font = "10px " + cssVar("--mono"); ctx.fillText(ap.name, X(ap.e) + 6, Y(ap.n) + 3); }
+      const line = (get, col, wd) => { ctx.strokeStyle = col; ctx.lineWidth = wd; ctx.beginPath(); h.forEach((x, i) => { const p = get(x); i ? ctx.lineTo(X(p[1]), Y(p[0])) : ctx.moveTo(X(p[1]), Y(p[0])); }); ctx.stroke(); };
+      for (const [k, , col] of DR_EST) line((x) => x[k].p, col, 1.5);
+      line((x) => x.truth, cssVar("--fg"), 2.5);
+      ctx.restore();
+      ctx.fillStyle = cssVar("--muted"); ctx.font = "11px " + cssVar("--mono"); ctx.textAlign = "left"; ctx.fillText(`view ±${r.toFixed(0)} m, north up`, 8, 14);
     }
   }
-  const at = (s) => { const x = h.find((y) => y.t >= s); return x ? x.pe.toFixed(x.pe < 10 ? 2 : 0) + " m" : "—"; };
+  const at = (k, s) => { const x = h.find((y) => y.t >= s); return x ? fmt(x[k].err) + " m" : "—"; };
   const last = h[h.length - 1];
-  tb.innerHTML = `<tr><th>Mode</th><th>after 5 s</th><th>10 s</th><th>30 s</th><th>60 s</th><th>now: position / velocity / heading / tilt error</th></tr>
-    <tr><td>${d ? (d.perfect ? "perfect sensors" : "realistic sensors") : "—"}</td><td class="num">${at(5)}</td><td class="num">${at(10)}</td><td class="num">${at(30)}</td><td class="num">${at(60)}</td>
-    <td class="num">${last ? `${last.pe.toFixed(1)} m / ${last.ve.toFixed(2)} m/s / ${last.he.toFixed(1)}° / ${last.tiltErr.toFixed(2)}°` : "—"}</td></tr>`;
+  tb.innerHTML = `<tr><th>Method</th><th class="num">10 s</th><th class="num">30 s</th><th class="num">60 s</th><th class="num">120 s</th><th class="num">300 s</th><th class="num">now</th></tr>` +
+    DR_EST.map(([k, n, c]) => `<tr><td><i class="swatch" style="background:${c}"></i>${n}</td>${[10, 30, 60, 120, 300].map((s) => `<td class="num">${at(k, s)}</td>`).join("")}<td class="num">${last ? fmt(last[k].err) + " m" : "—"}</td></tr>`).join("") +
+    `<tr><td class="muted" colspan="7">${d ? (d.perfect ? "Perfect sensors. " : "Realistic sensors. ") : ""}${last ? `Heading error (magnetometer filter) ${last.headingErr.toFixed(1)}°, wind estimated by the Wi-Fi filter ${last.windEst.toFixed(1)} m/s.` : ""}</td></tr>`;
 }

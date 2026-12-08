@@ -116,6 +116,7 @@ void command(char* line) {
     reply("commands (simulator):");
     reply("  status | calib | mission N | arm yes | disarm");
     reply("  params | get NAME | set NAME VALUE | save | defaults | aszero");
+    reply("  avoid climb|left|right|off");
   } else if (eq(cmd, "status")) {
     const FcStatus& s = gFc.status();
     Str m;
@@ -197,6 +198,9 @@ void command(char* line) {
       gFc.applyParams();
       reply("defaults restored");
     }
+  } else if (eq(cmd, "avoid") && argv[1]) {
+    const int k = eq(argv[1], "climb") ? 1 : eq(argv[1], "left") ? 2 : eq(argv[1], "right") ? 3 : 0;
+    reply(gFc.requestAvoid(k) ? "avoid ok" : "avoid refused");
   } else if (eq(cmd, "aszero")) {
     reply("airspeed zeroed");
   } else if (eq(cmd, "tlm") || eq(cmd, "wifi") || eq(cmd, "servotest") || eq(cmd, "sensors")) {
@@ -209,6 +213,19 @@ void command(char* line) {
 }  // namespace
 
 EXPORT char* fc_io() { return gIo; }
+
+// Parameters by index, so the simulator can keep them across a restart.
+EXPORT int fc_param_count() { return fc::paramCount(); }
+EXPORT const char* fc_param_name_at(int i) { return fc::paramName(i); }
+EXPORT float fc_param_get_at(int i) {
+  float v = 0;
+  fc::paramGet(gFc.params(), fc::paramName(i), &v);
+  return v;
+}
+EXPORT int fc_param_set_at(int i, float v) {
+  if (!fc::paramSet(gFc.params(), fc::paramName(i), v)) return 0;
+  return gFc.applyParams() ? 1 : 0;
+}
 
 EXPORT void fc_init() {
   gFc.setEventSink(onEvent, nullptr);
@@ -309,12 +326,14 @@ EXPORT int fc_rx(uint32_t nowMs) {
   }
   char cmd[64];
   const int kind = gLink.onLine(gIo, nowMs, cmd, sizeof(cmd));
-  if (kind == tlm::GCS_COMMAND) {
-    char copy[64];
-    for (int i = 0; i < 64; ++i) copy[i] = cmd[i];
-    command(copy);
+  if (kind == tlm::GCS_COMMAND || kind == tlm::GCS_COMMAND_REPEAT) {
+    if (kind == tlm::GCS_COMMAND) {
+      char copy[64];
+      for (int i = 0; i < 64; ++i) copy[i] = cmd[i];
+      command(copy);
+    }
     char ack[tlm::kMaxLine];
-    if (tlm::encodeAck(ack, sizeof(ack), cmd, true, "done")) push(ack);
+    if (tlm::encodeAck(ack, sizeof(ack), gLink.ackCmd(), true, kind == tlm::GCS_COMMAND ? "done" : "repeat")) push(ack);
   }
   return kind;
 }

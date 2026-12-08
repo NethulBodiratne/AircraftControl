@@ -42,6 +42,10 @@
   X(EV_MISSION_DONE, 0, "mission complete")                              \
   X(EV_LOW_ENERGY, 2, "LOW ENERGY - stall risk, wings level + power")    \
   X(EV_LOW_ENERGY_CLEARED, 0, "low energy cleared")                     \
+  X(EV_CRASH_DISARM, 2, "CRASH detected - motionless on the ground, disarmed") \
+  X(EV_AVOID, 1, "AVOIDING obstacle (1 climb, 2 left, 3 right)")         \
+  X(EV_AVOID_REFUSED, 1, "avoid refused: only in autonomous climb/cruise/orbit") \
+  X(EV_AVOID_DONE, 0, "avoidance finished, back on course")              \
   X(EV_CAL_TRIM_DONE, 0, "in-flight cal: trims learned, roll")          \
   X(EV_CAL_THR_DONE, 0, "in-flight cal: cruise throttle")               \
   X(EV_CAL_ROLL_DONE, 0, "in-flight cal: roll gains scaled x")          \

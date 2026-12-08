@@ -45,6 +45,7 @@ const DEFAULT_SETTINGS = {
   motor_kv: 1000, prop_diameter_in: 9.0, prop_pitch_in: 4.5,
   camera_stream_url: "", camera_snapshot_url: "", speech: true,
   stall_speed: 8.2, vne: 25, bank_limit: 45, g_limit: 3.0, max_alt_m: 120, sink_limit: 3.0, callouts: true,
+  camera_hfov: 90, plan_latency_s: 0.35, plan_climb_rate: 2.4, plan_margin_h: 6, plan_margin_v: 4,
 };
 const SETTING_INFO = {
   battery_cells: ["Battery cells (S)", "3 for a 3S LiPo (11.1 V nominal)"],
@@ -64,6 +65,11 @@ const SETTING_INFO = {
   max_alt_m: ["Maximum altitude (m)", "120 m (400 ft) is the legal limit in many countries"],
   sink_limit: ["Sink-rate caution (m/s)", "below 50 m above ground"],
   callouts: ["Altitude callouts on landing", "ten, five, three, two, one"],
+  camera_hfov: ["Camera field of view (°, horizontal)", "for drawing detections on the video"],
+  plan_latency_s: ["Vision + link delay (s)", "camera, detection and command delay used by the avoidance planner"],
+  plan_climb_rate: ["Avoidance climb rate (m/s)", "what the plane achieves; measure it with 'avoid climb' in the simulator or in flight"],
+  plan_margin_h: ["Side clearance (m)", "how far beside an obstacle counts as clear"],
+  plan_margin_v: ["Top clearance (m)", "how far above an obstacle counts as clear"],
 };
 // Resting LiPo voltage per cell vs. charge (%), approximate.
 const LIPO = [[3.27, 0], [3.61, 5], [3.69, 10], [3.71, 15], [3.73, 20], [3.75, 25], [3.77, 30],
@@ -285,9 +291,26 @@ function wsSend(o) {
   return false;
 }
 
+// Commands carry an id ("#17 arm yes") and are re-sent until the aircraft
+// acknowledges them; the aircraft executes each id once. (With the Python
+// ground station, gcs.py does this; here it is for the in-browser simulator.)
+const CMDQ = { id: 0, pending: new Map(), RETRY_S: 0.8, TRIES: 4 };
+function cmdRetry() {
+  const t = now();
+  for (const [id, p] of CMDQ.pending) {
+    if (t - p.sent < CMDQ.RETRY_S) continue;
+    if (p.tries >= CMDQ.TRIES) { CMDQ.pending.delete(id); onEvent({ t_ms: 0, level: 2, text: "command not acknowledged: " + p.text }); continue; }
+    p.tries++; p.sent = t; simSend(p.line);
+  }
+}
 function sendCmd(text) {
   consoleLine("> " + text, "tx");
-  if (S.demo) { simSend(Protocol.command(text)); flashFeedback("Sent: " + text); return true; }
+  if (S.demo) {
+    CMDQ.id = CMDQ.id % 9999 + 1;
+    const line = Protocol.command(`#${CMDQ.id} ${text}`);
+    CMDQ.pending.set(CMDQ.id, { text, line, sent: now(), tries: 1 });
+    simSend(line); flashFeedback("Sent: " + text); return true;
+  }
   if (!wsSend({ type: "cmd", text })) { flashFeedback("Not connected", "warn"); return false; }
   if (!S.link.connected) { flashFeedback("No telemetry link - open Connection…", "warn"); return false; }
   flashFeedback("Sent: " + text);
@@ -316,7 +339,11 @@ function simLine(line) {
   local.rxT[type] = local.lastRx;
   local.rateCnt[type] = (local.rateCnt[type] || 0) + 1;
   if (type === "EVT") onEvent(data);
-  else if (type === "ACK") flashFeedback(`✓ ${data.cmd}`, "ok");
+  else if (type === "ACK") {
+    const m = /^#(\d+)\s+(.*)$/.exec(data.cmd || "");
+    if (m) { if (!CMDQ.pending.delete(+m[1])) return; data.cmd = m[2]; }
+    flashFeedback(`✓ ${data.cmd}`, "ok");
+  }
 }
 function simSend(line) {
   if (!sim) return;
@@ -432,8 +459,10 @@ function drawChart(el, def) {
     ctx.strokeStyle = col; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(L, Y(v)); ctx.lineTo(w - R, Y(v)); ctx.stroke(); ctx.setLineDash([]);
     ctx.fillStyle = col; ctx.textAlign = "left"; ctx.fillText(label, L + 4, Y(v) - 3);
   }
-  // series
-  let lx = L;
+  // unit above the y-axis labels, then the legend
+  ctx.fillStyle = text; ctx.textAlign = "right"; ctx.font = "11px " + cssVar("--sans");
+  ctx.fillText(def.unit || "", L - 5, 12);
+  let lx = L + 4;
   ctx.textAlign = "left"; ctx.font = "12px " + cssVar("--sans");
   for (const [k, label, col, dash] of def.s) {
     const data = H[k] || [];
@@ -447,12 +476,11 @@ function drawChart(el, def) {
     }
     ctx.stroke(); ctx.setLineDash([]);
     const last = data.length ? data[data.length - 1][1] : NaN;
-    const lab = `${label} ${num(last) ? (+last.toFixed(Math.abs(last) >= 100 ? 0 : 2)) : "—"}`;
+    const lab = `${label} ${num(last) ? (+last.toFixed(Math.abs(last) >= 100 ? 0 : 2)) + (def.unit === "°" ? "°" : " " + (def.unit || "")) : "—"}`;
     ctx.fillStyle = col; ctx.fillRect(lx, 6, 10, 3);
     ctx.fillStyle = fg; ctx.fillText(lab, lx + 14, 12);
     lx += ctx.measureText(lab).width + 30;
   }
-  ctx.fillStyle = text; ctx.textAlign = "right"; ctx.font = "11px " + cssVar("--sans"); ctx.fillText(def.unit || "", w - R, 12);
 }
 function niceStep(x) {
   const p = Math.pow(10, Math.floor(Math.log10(Math.max(x, 1e-9)))), f = x / p;
@@ -778,7 +806,7 @@ const TABS = [
   ["sep", "Flight"], ["overview", "Overview"], ["attitude", "Attitude"],
   ["sep", "Sensors"], ["imu", "IMU"], ["altitude", "Altitude & baro"], ["range", "Rangefinder"], ["airspeed", "Airspeed"], ["battery", "Battery"], ["gps", "GPS & map"], ["camera", "Camera & vision"],
   ["sep", "Outputs"], ["motor", "Motor & ESC"], ["surfaces", "Control surfaces"], ["rc", "RC & manual input"],
-  ["sep", "System"], ["calibration", "Calibration"], ["deadreckon", "IMU dead reckoning"], ["health", "Health & faults"], ["events", "Events"], ["console", "Console"], ["params", "Parameters"], ["link", "Link"], ["settings", "Settings"],
+  ["sep", "System"], ["calibration", "Calibration"], ["deadreckon", "Dead reckoning"], ["health", "Health & faults"], ["events", "Events"], ["console", "Console"], ["params", "Parameters"], ["link", "Link"], ["settings", "Settings"],
 ];
 let curTab = load("tab", "overview");
 function buildTabs() {
@@ -974,7 +1002,7 @@ function drawTruthMap(ctx, w, h) {
   for (let v = -Math.floor(r / st) * st; v <= r; v += st) { ctx.beginPath(); ctx.moveTo(X(v), 0); ctx.lineTo(X(v), h); ctx.moveTo(0, Y(v)); ctx.lineTo(w, Y(v)); ctx.stroke(); }
   ctx.fillStyle = cssVar("--muted"); ctx.font = "11px " + cssVar("--mono");
   ctx.fillText(`SIMULATOR TRUTH (no GPS on the plane) · grid ${st} m · north up`, 6, 14);
-  for (const [n, e, , cls] of obs) { ctx.fillStyle = cls === "tree" ? "#3fb950" : "#8b98a8"; ctx.beginPath(); ctx.arc(X(e), Y(n), 6, 0, 7); ctx.fill(); }
+  for (const o of obs) { ctx.fillStyle = o.cls === "tree" ? "#3fb950" : "#8b98a8"; ctx.beginPath(); ctx.arc(X(o.e), Y(o.n), Math.max(4, o.r * sc), 0, 7); ctx.fill(); }
   ctx.strokeStyle = COLORS.a; ctx.lineWidth = 2; ctx.setLineDash([4, 3]); ctx.beginPath();
   tr.forEach(([n, e], i) => (i ? ctx.lineTo(X(e), Y(n)) : ctx.moveTo(X(e), Y(n)))); ctx.stroke(); ctx.setLineDash([]);
   ctx.fillStyle = "#ffd33d"; ctx.save(); ctx.translate(X(t.pos[1]), Y(t.pos[0])); ctx.rotate(t.yaw * Math.PI / 180);
@@ -1005,11 +1033,75 @@ function updateDetections() {
   }
 }
 function renderObs() {
-  const list = detections.slice(-8).reverse();
+  const plans = currentPlans();
+  S.plans = plans;
   setTag("obs-tag", fresh("OBS", 5) ? "detector active" : "no detector", fresh("OBS", 5) ? "ok" : "");
-  setText("obs-table", `<tr><th>Object</th><th>Confidence</th><th>Bearing</th><th>Distance</th></tr>` + (list.length ? list.map((d) => `<tr><td>${esc(d.cls)}</td><td class="num">${(d.conf * 100).toFixed(0)}%</td><td class="num">${d.bearing > 0 ? "right " : "left "}${Math.abs(d.bearing).toFixed(0)}°</td><td class="num">${fmt(d.dist_m, 0, "m")}</td></tr>`).join("") : `<tr><td colspan="4" class="muted">nothing detected</td></tr>`));
-  const s = list[0];
-  setText("cam-detect-s", s ? `<span class="tag warn">⚠ ${esc(s.cls)} ${s.bearing > 0 ? "right" : "left"} ${Math.abs(s.bearing).toFixed(0)}°, ${s.dist_m.toFixed(0)} m</span>` : "");
+  setText("obs-table", `<tr><th>Object</th><th>Distance</th><th>Bearing</th><th>Top vs plane</th><th>Impact in</th><th>Plan</th></tr>` + (plans.length ? plans.map((p) => {
+    const d = p.det, cls = p.urgency === "critical" || p.urgency === "now" ? "crit" : p.onCourse ? "warn" : "muted";
+    return `<tr><td>${esc(d.cls)} <span class="muted">${(d.conf * 100).toFixed(0)}%</span></td><td class="num">${d.dist_m.toFixed(0)} m</td>
+      <td class="num">${d.bearing > 0 ? "R" : "L"} ${Math.abs(d.bearing).toFixed(0)}°</td><td class="num">${p.topRel >= 0 ? "+" : ""}${p.topRel.toFixed(0)} m</td>
+      <td class="num">${p.onCourse ? p.tHit.toFixed(1) + " s" : "—"}</td><td class="${cls}">${esc(planText(p))}</td></tr>`;
+  }).join("") : `<tr><td colspan="6" class="muted">nothing detected</td></tr>`));
+  const top = plans[0];
+  setText("cam-detect-s", top ? `<span class="tag ${top.onCourse ? "warn" : ""}">${top.onCourse ? "⚠ " : ""}${esc(top.det.cls)} ${top.det.dist_m.toFixed(0)} m: ${esc(planText(top))}</span>` : "");
+  const autoBox = $("#av-auto"); if (autoBox && autoBox.checked !== AUTO.on) autoBox.checked = AUTO.on;
+  drawPlanView(top);
+  autoAvoid(plans);
+}
+
+// Side and top views of the most urgent plan: the obstacle and the three manoeuvres.
+function drawPlanView(p) {
+  const cv = $("#plan-view"); if (!cv || cv.offsetParent === null) return;
+  const c = setupCanvas(cv); if (!c) return;
+  const { ctx, w, h } = c; ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = cssVar("--muted"); ctx.font = "12px " + cssVar("--sans");
+  if (!p || !p.onCourse) { ctx.fillText(p ? "Nearest obstacle is not on the flight path." : "No obstacle ahead.", 10, 20); setText("plan-note", ""); return; }
+  const caps = planCaps(), D2R = Math.PI / 180, g = 9.81, V = p.V;
+  const range = Math.max(30, p.x + 25), sx = (w / 2 - 20) / range;
+  // top view (left half): plane at the bottom, going up
+  const T = (x, y) => [w / 4 + y * sx, h - 14 - x * sx * (h - 30) / (w / 2 - 20)];
+  const yScale = (h - 30) / range;
+  const TV = (x, y) => [w / 4 + y * yScale, h - 14 - x * yScale];
+  ctx.strokeStyle = cssVar("--line"); ctx.strokeRect(4, 4, w / 2 - 8, h - 8);
+  ctx.fillText("top view", 10, 18);
+  const [ox, oy] = TV(p.x, p.y); ctx.fillStyle = "#3fb950"; ctx.beginPath(); ctx.arc(ox, oy, Math.max(3, p.r * yScale), 0, 7); ctx.fill();
+  const cols = { climb: COLORS.c, left: COLORS.a, right: COLORS.b };
+  for (const kind of ["left", "right", "none"]) {
+    let x = 0, y = 0, psi = 0, phi = 0, t = 0; const side = kind === "left" ? -1 : kind === "right" ? 1 : 0;
+    ctx.strokeStyle = kind === "none" ? "#e5484d" : cols[kind]; ctx.setLineDash(kind === "none" ? [4, 3] : []); ctx.lineWidth = 2; ctx.beginPath();
+    let pt = TV(0, 0); ctx.moveTo(pt[0], pt[1]);
+    while (x < p.x + 15 && t < 20) {
+      if (side && t > caps.latency_s) {
+        const want = Math.abs(psi) < caps.turn_deg * D2R ? caps.bank_deg * D2R : 0;
+        phi += Math.max(-caps.roll_rate * D2R * 0.05, Math.min(caps.roll_rate * D2R * 0.05, want - phi));
+        psi += side * g * Math.tan(phi) / V * 0.05;
+      }
+      x += V * Math.cos(psi) * 0.05; y += V * Math.sin(psi) * 0.05; t += 0.05;
+      pt = TV(x, y); ctx.lineTo(pt[0], pt[1]);
+    }
+    ctx.stroke(); ctx.setLineDash([]);
+  }
+  // side view (right half): height vs distance
+  ctx.strokeStyle = cssVar("--line"); ctx.strokeRect(w / 2 + 4, 4, w / 2 - 8, h - 8);
+  ctx.fillStyle = cssVar("--muted"); ctx.fillText("side view", w / 2 + 10, 18);
+  const hMax = Math.max(15, p.topRel + caps.climb_m + 5), groundRel = -(msg("ALT") ? msg("ALT").agl : 8);
+  const SV = (x, z) => [w / 2 + 14 + x / range * (w / 2 - 28), h - 14 - (z - groundRel) / (hMax - groundRel) * (h - 34)];
+  ctx.strokeStyle = "#7a4f2a"; ctx.beginPath(); let a = SV(0, groundRel), b = SV(range, groundRel); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+  a = SV(p.x, groundRel); b = SV(p.x, p.topRel); ctx.strokeStyle = "#3fb950"; ctx.lineWidth = Math.max(4, p.r * 2 / range * (w / 2 - 28)); ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+  ctx.lineWidth = 2;
+  for (const kind of ["climb", "none"]) {
+    let x = 0, z = 0, vz = 0, t = 0; ctx.strokeStyle = kind === "none" ? "#e5484d" : cols.climb; ctx.setLineDash(kind === "none" ? [4, 3] : []); ctx.beginPath();
+    let pt = SV(0, 0); ctx.moveTo(pt[0], pt[1]);
+    while (x < range && t < 20) {
+      if (kind === "climb" && t > caps.latency_s) vz += ((z < caps.climb_m ? caps.climb_rate : 0) - vz) * Math.min(1, 0.05 / caps.pitch_lag);
+      x += V * 0.05; z += vz * 0.05; t += 0.05; pt = SV(x, z); ctx.lineTo(pt[0], pt[1]);
+    }
+    ctx.stroke(); ctx.setLineDash([]);
+  }
+  ctx.font = "11px " + cssVar("--sans");
+  [["climb", cols.climb], ["left", cols.left], ["right", cols.right], ["no action", "#e5484d"]].forEach(([n, c2], i) => { ctx.fillStyle = c2; ctx.fillText(n, w / 2 + 14 + i * 62, h - 2); });
+  setText("plan-note", p.options.map((o) => `<b>${o.kind}</b>: ${o.ok ? `clears, ${o.margin.toFixed(1)} s to spare` : "does not clear"}`).join(" · ") +
+    ` — speed ${V.toFixed(1)} m/s, delay ${caps.latency_s} s, climb ${caps.climb_rate} m/s up to +${caps.climb_m} m, turns at ${caps.bank_deg}° bank.`);
 }
 
 // ===========================================================================
@@ -1021,10 +1113,10 @@ function renderCamera() {
   for (const box of $$("[data-camview]")) {
     if (S.demo) {
       let cv = box.querySelector("canvas.demo");
-      if (!cv) { box.innerHTML = ""; cv = document.createElement("canvas"); cv.className = "demo"; cv.width = 320; cv.height = 240; box.appendChild(cv); }
+      if (!cv) { box.innerHTML = ""; cv = document.createElement("canvas"); cv.className = "demo"; cv.width = 640; cv.height = 360; box.appendChild(cv); }
       drawDemoCamera(cv);
     } else if (S.backend && streaming) {
-      if (!box.querySelector("img")) box.innerHTML = `<img src="camera/stream" alt="camera"><canvas class="overlay" width="320" height="240"></canvas>`;
+      if (!box.querySelector("img")) box.innerHTML = `<img src="camera/stream" alt="camera"><canvas class="overlay" width="640" height="360"></canvas>`;
     } else {
       const txt = !S.backend ? "Camera needs the ground-station program." : cam.status && cam.status !== "off" ? esc(cam.status) : "Camera off. Set its address in Settings, then Start camera (Developer → Camera).";
       if (!box.querySelector(".camnone") || box.querySelector(".camnone").innerHTML !== txt) box.innerHTML = `<div class="camnone">${txt}</div>`;
@@ -1041,37 +1133,106 @@ function renderCamera() {
   for (const id of ["btn-rec", "btn-rec2"]) { const b = document.getElementById(id); if (b) { b.textContent = rec ? "⏹ Stop recording" : "⏺ Record"; b.className = rec ? "danger" : ""; } }
   setText("cam-info", S.demo ? "Demo: synthetic picture drawn from the simulated attitude." : `Status: ${esc(cam.status || "off")} · photos this session: ${cam.photos ?? 0}${cam.ffmpeg === false ? " · ffmpeg not found: videos stay as .mjpeg (VLC plays them)" : ""}`);
 }
-function drawDemoCamera(cv) {
-  const ctx = cv.getContext("2d"), w = cv.width, h = cv.height, a = msg("ATT"), al = msg("ALT");
-  const roll = a ? a.roll : 0, pitch = a ? a.pitch : 0, alt = al ? al.alt : 0;
-  ctx.save(); ctx.translate(w / 2, h / 2); ctx.rotate(-roll * Math.PI / 180); ctx.translate(0, pitch * 5);
-  const g = ctx.createLinearGradient(0, -h, 0, 0); g.addColorStop(0, "#5b8fd6"); g.addColorStop(1, "#bcd6f2");
-  ctx.fillStyle = g; ctx.fillRect(-w * 2, -h * 2, w * 4, h * 2);
-  ctx.fillStyle = "#4f7a3a"; ctx.fillRect(-w * 2, 0, w * 4, h * 2);
-  const yaw = a ? a.yaw : 0;
-  for (let i = -8; i < 8; i++) { // field stripes move with yaw/altitude
-    ctx.fillStyle = i % 2 ? "#5c8a44" : "#4a7536";
-    const x = ((i * 60 - yaw * 4) % 960 + 960) % 960 - 480;
-    ctx.fillRect(x, 4 + 40 / Math.max(1, alt * 0.2), 30, h * 2);
-  }
-  ctx.restore();
-  drawDetections(ctx, w, h);
-  ctx.fillStyle = "rgba(0,0,0,.5)"; ctx.fillRect(0, h - 18, w, 18);
-  ctx.fillStyle = "#fff"; ctx.font = "11px monospace"; ctx.fillText(`DEMO CAM  alt ${alt.toFixed(1)} m`, 6, h - 5);
+// Detection box on the picture: bearing / angles -> pixels, accounting for
+// the plane's bank and pitch (camera fixed along the nose, wide angle).
+function projectAngles(bearingDeg, elevDeg, rollDeg, pitchDeg, w, h, hfov) {
+  const D2R = Math.PI / 180, f = (w / 2) / Math.tan(hfov / 2 * D2R);
+  const b = bearingDeg * D2R, e = elevDeg * D2R;
+  let v = [Math.cos(e) * Math.cos(b), Math.cos(e) * Math.sin(b), -Math.sin(e)];   // heading-horizon frame
+  const th = pitchDeg * D2R, ph = rollDeg * D2R;
+  v = [v[0] * Math.cos(th) - v[2] * Math.sin(th), v[1], v[0] * Math.sin(th) + v[2] * Math.cos(th)];  // undo pitch
+  v = [v[0], v[1] * Math.cos(ph) + v[2] * Math.sin(ph), -v[1] * Math.sin(ph) + v[2] * Math.cos(ph)]; // undo roll
+  if (v[0] < 0.05) return null;
+  return [w / 2 + f * v[1] / v[0], h / 2 + f * v[2] / v[0], f / v[0]];
 }
 function drawDetections(ctx, w, h) {
+  const att = msg("ATT"), hfov = +S.settings.camera_hfov || 90;
+  const roll = att ? att.roll : 0, pitch = att ? att.pitch : 0;
   if (!ctx.canvas.classList.contains("demo")) ctx.clearRect(0, 0, w, h);
   const list = detections.slice().sort((p, q) => p.dist_m - q.dist_m);
   list.forEach((d, i) => {
-    const x = w / 2 + (d.bearing / 31) * (w / 2), y = h / 2 - (d.elev / 24) * (h / 2);
-    const s = clamp(2400 / Math.max(d.dist_m, 5), 14, 120);
-    ctx.strokeStyle = "#ffd33d"; ctx.lineWidth = 2; ctx.strokeRect(x - s / 2, y - s, s, s * 1.3);
-    // labels stacked in the top-left corner so they never overlap
+    const c = projectAngles(d.bearing, d.elev, roll, pitch, w, h, hfov);
+    if (c) {
+      const half = Math.tan((d.width || 4) / 2 * Math.PI / 180) * c[2];
+      const top = projectAngles(d.bearing, d.top != null ? d.top : d.elev + 5, roll, pitch, w, h, hfov);
+      const hh = top ? Math.max(8, Math.abs(c[1] - top[1]) * 2) : 20;
+      ctx.strokeStyle = "#ffd33d"; ctx.lineWidth = 2;
+      ctx.strokeRect(c[0] - Math.max(4, half), c[1] - hh / 2, Math.max(8, 2 * half), hh);
+    }
     const lab = `${d.cls} ${(d.conf * 100).toFixed(0)}% ${d.dist_m.toFixed(0)} m ${d.bearing > 0 ? "R" : "L"}${Math.abs(d.bearing).toFixed(0)}°`;
     ctx.font = "bold 11px monospace";
     ctx.fillStyle = "rgba(0,0,0,.6)"; ctx.fillRect(4, 4 + i * 15, ctx.measureText(lab).width + 8, 14);
     ctx.fillStyle = "#ffd33d"; ctx.fillText(lab, 8, 15 + i * 15);
   });
+}
+
+// Simulated camera (simulator only): what a forward camera on the plane would
+// see, drawn from the simulator's true position: sky, ground grid, runway,
+// trees and buildings, in perspective.
+function hull(pts) {
+  pts = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo = [], up = [];
+  for (const p of pts) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+  for (const p of pts.reverse()) { while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
+  return lo.slice(0, -1).concat(up.slice(0, -1));
+}
+function drawDemoCamera(cv) {
+  const ctx = cv.getContext("2d"), w = cv.width, h = cv.height;
+  if (!sim) return;
+  const D2R = Math.PI / 180, tr = sim.truth(), cam = sim.camera(), q = sim.ac.q, pos = sim.ac.pos;
+  const f = (w / 2) / Math.tan(cam.hfov / 2 * D2R);
+  const P = (n, e, d) => {
+    const b = FDM.qRotT(q, [n - pos[0], e - pos[1], d - pos[2]]);
+    return b[0] < 0.3 ? null : [w / 2 + f * b[1] / b[0], h / 2 + f * b[2] / b[0], b[0]];
+  };
+  // sky and ground: the horizon follows bank and pitch
+  ctx.save(); ctx.translate(w / 2, h / 2); ctx.rotate(-tr.roll * D2R); ctx.translate(0, Math.tan(tr.pitch * D2R) * f);
+  const sky = ctx.createLinearGradient(0, -h * 1.2, 0, 0); sky.addColorStop(0, "#4f86cf"); sky.addColorStop(1, "#cfe2f7");
+  ctx.fillStyle = sky; ctx.fillRect(-w * 2, -h * 3, w * 4, h * 3);
+  const gr = ctx.createLinearGradient(0, 0, 0, h * 1.5); gr.addColorStop(0, "#8aa36f"); gr.addColorStop(1, "#4d7a35");
+  ctx.fillStyle = gr; ctx.fillRect(-w * 2, 0, w * 4, h * 3);
+  ctx.restore();
+  // ground grid every 25 m around the plane
+  ctx.strokeStyle = "rgba(40,70,25,.35)"; ctx.lineWidth = 1;
+  const gn = Math.round(pos[0] / 25) * 25, ge = Math.round(pos[1] / 25) * 25;
+  for (let k = -12; k <= 12; k++) for (const along of [0, 1]) {
+    ctx.beginPath(); let pen = false;
+    for (let m = -300; m <= 300; m += 10) {
+      const n = along ? gn + k * 25 : gn + m, e = along ? ge + m : ge + k * 25;
+      const p = P(n, e, 0);
+      if (!p) { pen = false; continue; }
+      if (pen) ctx.lineTo(p[0], p[1]); else { ctx.moveTo(p[0], p[1]); pen = true; }
+    }
+    ctx.stroke();
+  }
+  // runway (take-off point, heading north)
+  const rw = [[-10, -4], [70, -4], [70, 4], [-10, 4]].map(([n, e]) => P(n, e, 0));
+  if (rw.every(Boolean)) { ctx.fillStyle = "#6e6e6e"; ctx.beginPath(); rw.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); ctx.fill(); }
+  // obstacles, far to near
+  const obs = sim.obstacles().map((o) => ({ ...o, d: Math.hypot(o.n - pos[0], o.e - pos[1]) })).sort((a, b) => b.d - a.d);
+  for (const o of obs) {
+    if (o.cls === "tree") {
+      const base = P(o.n, o.e, 0), topT = P(o.n, o.e, -o.h * 0.45), crown = P(o.n, o.e, -o.h * 0.68);
+      if (!base || !topT || !crown) continue;
+      ctx.strokeStyle = "#5b3a1e"; ctx.lineWidth = Math.max(1, f * 0.4 / base[2]);
+      ctx.beginPath(); ctx.moveTo(base[0], base[1]); ctx.lineTo(topT[0], topT[1]); ctx.stroke();
+      const rad = f * o.r / crown[2], ry = f * o.h * 0.33 / crown[2];
+      ctx.fillStyle = "#2f6b2a"; ctx.beginPath(); ctx.ellipse(crown[0], crown[1], Math.max(1, rad), Math.max(1, ry), 0, 0, 7); ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.08)"; ctx.beginPath(); ctx.ellipse(crown[0] - rad * 0.3, crown[1] - ry * 0.3, Math.max(1, rad * 0.5), Math.max(1, ry * 0.5), 0, 0, 7); ctx.fill();
+    } else {
+      const pts = [];
+      for (const dn of [-o.r, o.r]) for (const de of [-o.r * 0.8, o.r * 0.8]) for (const dd of [0, -o.h]) { const p = P(o.n + dn, o.e + de, dd); if (p) pts.push(p); }
+      if (pts.length < 8) continue;
+      const hl = hull(pts.map((p) => [p[0], p[1]]));
+      ctx.fillStyle = "#9a8f84"; ctx.beginPath(); hl.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = "#6b625a"; ctx.stroke();
+    }
+  }
+  drawDetections(ctx, w, h);
+  ctx.fillStyle = "rgba(0,0,0,.5)"; ctx.fillRect(0, h - 18, w, 18);
+  ctx.fillStyle = "#fff"; ctx.font = "11px monospace";
+  ctx.fillText(`SIM CAMERA ${cam.hfov}° wide  alt ${tr.agl.toFixed(1)} m  ${tr.V.toFixed(1)} m/s`, 6, h - 5);
 }
 function cameraAction(action) {
   if (S.demo) {
@@ -1286,7 +1447,7 @@ function setupUI() {
   $("#mode-simple").onclick = () => setMode("simple");
   $("#mode-dev").onclick = () => setMode("dev");
   $("#btn-theme").onclick = () => { document.body.classList.toggle("sun"); store("theme", document.body.classList.contains("sun") ? "sun" : "dark"); };
-  $("#btn-mute").onclick = () => { S.muted = !S.muted; $("#btn-mute").textContent = S.muted ? "🔕" : "🔔"; if (S.muted) try { speechSynthesis.cancel(); } catch (e) { /* none */ } };
+  $("#btn-mute").onclick = () => { S.muted = !S.muted; $("#btn-mute").textContent = S.muted ? "🔕" : "🔔"; if (S.muted) try { speechSynthesis.cancel(); } catch (e) { /* none */ } else unlockSpeech(); };
   $("#btn-connect").onclick = openConnection;
   $("#btn-manual").onclick = () => { $("#manual").classList.toggle("hidden"); renderManualPanel(); };
   $("#btn-man-close").onclick = () => { manualRelease(manual.engaged ? "panel closed" : ""); $("#manual").classList.add("hidden"); };
@@ -1312,6 +1473,10 @@ function setupUI() {
   $("#btn-photo").onclick = $("#btn-photo2").onclick = () => cameraAction("photo");
   $("#btn-rec").onclick = $("#btn-rec2").onclick = () => cameraAction(S.camera && S.camera.recording ? "rec_stop" : "rec_start");
   $("#btn-cam-start").onclick = () => cameraAction("start");
+  $("#av-climb").onclick = () => sendCmd("avoid climb");
+  $("#av-left").onclick = () => sendCmd("avoid left");
+  $("#av-right").onclick = () => sendCmd("avoid right");
+  $("#av-auto").onchange = (e) => { AUTO.on = e.target.checked; toast(AUTO.on ? "Automatic avoidance ON: the ground station sends avoid commands" : "Automatic avoidance off"); };
   $("#btn-cam-stop").onclick = () => cameraAction("stop");
   // console
   $("#con-form").onsubmit = (e) => {
@@ -1350,17 +1515,35 @@ function setupUI() {
   window.addEventListener("blur", () => { manual.keys.clear(); manualRelease("window lost focus"); });
   document.addEventListener("visibilitychange", () => { if (document.hidden) manualRelease("window hidden"); });
   // first click unlocks audio
-  window.addEventListener("pointerdown", () => { S.gesture = true; try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch (e) { /* none */ } }, { once: true });
+  window.addEventListener("pointerdown", () => {
+    S.gesture = true;
+    try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch (e) { /* none */ }
+    unlockSpeech();
+  }, { once: true });
+  $("#btn-test-alerts").onclick = () => { S.gesture = true; testAlerts(); };
+}
+
+// Every number column's header takes the same alignment as its numbers.
+function alignTables() {
+  for (const t of document.querySelectorAll("table.t")) {
+    const rows = t.rows; if (rows.length < 2) continue;
+    const head = Array.from(rows).find((r) => r.querySelector("th")); if (!head) continue;
+    const data = Array.from(rows).find((r) => r.querySelector("td"));
+    if (!data) continue;
+    Array.from(data.cells).forEach((c, i) => { const h = head.cells[i]; if (h) h.classList.toggle("num", c.classList.contains("num")); });
+  }
 }
 
 function frame() {
+  if (S.demo) cmdRetry();
   try {
     updateTrack(); updateDetections();
     renderTop(); renderWarnings(); renderCamera(); renderSimPanel();
     if (S.mode === "dev" && curTab === "calibration") renderCalibration();
     if (S.mode === "dev" && curTab === "deadreckon") renderDeadReckoning();
     if (S.mode === "simple") renderSimple(); else renderDev();
-    if (S.mode === "simple") renderObs();
+    if (S.mode === "simple" || curTab !== "camera") renderObs();
+    alignTables();
   } catch (e) { console.error(e); }
 }
 

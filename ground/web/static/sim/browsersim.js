@@ -14,9 +14,19 @@
   const TLM = [["SYS", 0, 0.25], ["ATT", 1, 0.04], ["ALT", 2, 0.1], ["OUT", 3, 0.1], ["IMU", 4, 0.04],
     ["RC", 5, 0.2], ["SEN", 6, 0.5], ["CAL", 7, 0.5]];   // name, MsgId, interval (USB profile)
   const ORIGIN = [45.0, -75.0];                  // simulated field position for the GPS
-  // Obstacles around the field: [north m, east m, height m, class]
-  const OBSTACLES = [[140, 30, 14, "tree"], [120, -60, 18, "tree"], [-90, 110, 12, "building"],
-    [60, 160, 16, "tree"], [-150, -40, 20, "tree"], [200, 90, 9, "building"]];
+  // Obstacles: {n, e (m from the take-off point), h height, r radius / half-size, cls}
+  // Around the field: west of the runway and beyond the ends of the
+  // circuit (the circuit flies east of the runway, north -230..+320 m).
+  const FIELD = [
+    { n: 40, e: -45, h: 14, r: 4, cls: "tree" }, { n: 110, e: -60, h: 18, r: 5, cls: "tree" },
+    { n: 190, e: -50, h: 15, r: 4, cls: "tree" }, { n: -60, e: -70, h: 16, r: 5, cls: "tree" },
+    { n: -20, e: -110, h: 12, r: 9, cls: "building" }, { n: 420, e: 40, h: 18, r: 5, cls: "tree" },
+    { n: -330, e: 50, h: 10, r: 10, cls: "building" }, { n: 250, e: -90, h: 13, r: 4, cls: "tree" },
+  ];
+
+  // "On the flight path": a tall tree straight ahead on the climb-out.
+  const PATH = [{ n: 105, e: 0, h: 17, r: 4, cls: "tree" }];
+  const CAM = { hfov: 90, aspect: 16 / 9, range: 150 };  // wide-angle camera, 640x360
 
   let wasmModule = null;
   function b64ToBytes(b64) {
@@ -52,8 +62,8 @@
       this.onSimEvent = onSimEvent;  // crash etc.
       this.opts = {
         timeScale: 1, wind: 0, windDir: 270, turbulence: 0, batteryMah: 1000, cells: 3,
-        fitAirspeed: true, fitRange: true, fitGps: false, fitEsc: false, detector: true,
-        vibration: 0.15, linkDelayMs: 40,
+        fitAirspeed: true, fitRange: true, fitGps: false, fitEsc: false, detector: true, obstacles: "field",
+        vibration: 0.15, linkDelayMs: 40, lossPct: 0,
         massScale: 1, cgShift: 0, ailEffect: 1, elevEffect: 1, rollAsym: 0,
         fail: { imu: false, baro: false, range: false, airspeed: false, gps: false, motor: false, link: false },
       };
@@ -63,8 +73,32 @@
     static async create(onLine, onSimEvent) {
       return new BrowserSim(await newFlightComputer(), onLine, onSimEvent);
     }
+    // Parameters as numbers, by index.
+    _params() {
+      const X = this.fc.X, n = X.fc_param_count(), out = [];
+      for (let i = 0; i < n; i++) out.push(X.fc_param_get_at(i));
+      return out;
+    }
+    _restore(values) {
+      if (!values) return;
+      const X = this.fc.X;
+      values.forEach((v, i) => X.fc_param_set_at(i, v));
+    }
+    // Like switching the real plane off and on: unsaved parameters are lost,
+    // saved ones come back.
     async powerCycle() {
       this.fc = await newFlightComputer();
+      this._restore(this.saved);
+      this.queueIn = []; this.queueOut = [];
+      this.resetAircraft();
+    }
+    // Carry the plane back to the runway and restart the flight computer,
+    // keeping the parameters exactly as they are now (saved or not).
+    async resetPlane() {
+      const keep = this._params();
+      this.fc = await newFlightComputer();
+      this._restore(keep);
+      this.queueIn = []; this.queueOut = [];
       this.resetAircraft();
     }
     resetAircraft() {
@@ -94,7 +128,8 @@
 
     // ---- ground station -> aircraft --------------------------------------
     rx(line) {
-      if (this.opts.fail.link) return;
+      if (/^(\$CMD,)?save\b/.test(line.trim())) this.saved = this._params();
+      if (this.opts.fail.link || Math.random() * 100 < this.opts.lossPct) return;
       this.queueIn.push([this.t + this.opts.linkDelayMs / 1000, line]);
     }
     _deliverIn() {
@@ -105,7 +140,7 @@
       }
     }
     _send(line) {
-      if (this.opts.fail.link) return;
+      if (this.opts.fail.link || Math.random() * 100 < this.opts.lossPct) return;
       this.queueOut.push([this.t + this.opts.linkDelayMs / 1000, line]);
     }
     _deliverOut() {
@@ -122,6 +157,16 @@
       this.ac.step(dt);
       this.t += dt;
       this.k++;
+      // collision with an obstacle
+      if (!this.ac.crashed) {
+        const ac = this.ac, hgt = -ac.pos[2];
+        for (const o of this.obstacles()) {
+          if (Math.hypot(ac.pos[0] - o.n, ac.pos[1] - o.e) < o.r + 0.4 && hgt < o.h) {
+            ac.crashed = `flew into a ${o.cls} (${o.h} m tall)`;
+            break;
+          }
+        }
+      }
       if (this.ac.crashed && !this.crashSent) {
         this.crashSent = true;
         this.onSimEvent({ type: "crash", text: this.ac.crashed });
@@ -165,7 +210,7 @@
       } else X.fc_set_airspeed(0, 0, 0);
       X.fc_set_battery(ac.battV + n() * 0.01, 1);
       // Flight core
-      X.fc_step(Math.floor(t * 1e6));
+      ac.parked = !X.fc_step(Math.floor(t * 1e6));  // disarmed: held on the ground
       ac.cmd.ail_l = X.fc_out(0) * D2R; ac.cmd.ail_r = X.fc_out(1) * D2R;
       ac.cmd.elev = X.fc_out(2) * D2R; ac.cmd.rud = X.fc_out(3) * D2R; ac.cmd.thr = X.fc_out(4);
       let len;
@@ -198,45 +243,31 @@
         this.last.esc = t;
         this._send(P.frame("ESC", T, Math.round(ac.aero.rpm), ac.current.toFixed(1), (25 + ac.current * 1.5).toFixed(0), ac.battV.toFixed(2)));
       }
+      // Simulated detector on the camera picture: what a vision model would
+      // report (angles are exact; distance has the error a single camera has).
       if (o.detector && t - this.last.obs >= 0.2) {
         this.last.obs = t;
-        const [, pitch, yaw] = ac.euler();
-        for (const [on, oe, h, cls] of OBSTACLES) {
-          const dn = on - ac.pos[0], de = oe - ac.pos[1], d = Math.hypot(dn, de);
+        const [, pitch, yaw] = ac.euler(), hgt = -ac.pos[2];
+        const vfov = 2 * Math.atan(Math.tan(CAM.hfov / 2 * D2R) / CAM.aspect) / D2R;
+        for (const ob of this.obstacles()) {
+          const dn = ob.n - ac.pos[0], de = ob.e - ac.pos[1], d = Math.hypot(dn, de);
+          if (d < 3 || d > CAM.range) continue;
           const brg = ((Math.atan2(de, dn) - yaw) / D2R + 540) % 360 - 180;
-          const elev = Math.atan2(h * 0.6 + ac.pos[2], d) / D2R - pitch / D2R;
-          if (Math.abs(brg) < 31 && Math.abs(elev) < 24 && d < 120)
-            this._send(P.frame("OBS", T, cls, Math.min(0.97, 1.1 - d / 140).toFixed(2), brg.toFixed(1), elev.toFixed(1), d.toFixed(1)));
+          const elev = Math.atan2(ob.h / 2 - hgt, d) / D2R, top = Math.atan2(ob.h - hgt, d) / D2R;
+          const width = 2 * Math.atan(ob.r / d) / D2R;
+          // in the picture? (relative to where the camera points)
+          if (Math.abs(brg) - width / 2 > CAM.hfov / 2 || Math.abs(elev - pitch / D2R) > vfov / 2 + 10) continue;
+          if (width * 640 / CAM.hfov < 6) continue;           // too small to detect
+          const dEst = d * (1 + FDM.gauss() * 0.08);
+          this._send(P.frame("OBS", T, ob.cls, Math.min(0.97, 1.05 - d / 200).toFixed(2), brg.toFixed(1), elev.toFixed(1),
+            dEst.toFixed(1), top.toFixed(1), width.toFixed(1)));
         }
       }
     }
 
-    // ---- IMU dead reckoning experiment ------------------------------------
-    startDeadReckoning(perfect) {
-      const ac = this.ac;
-      this.dr = { perfect, t0: this.t, q: ac.q.slice(), v: ac.vel.slice(), p: ac.pos.slice(), hist: [] };
-    }
-    _deadReckoning(dt) {
-      const d = this.dr; if (!d) return;
-      const ac = this.ac;
-      const w = d.perfect ? ac.w : this.sens.gyro, f = d.perfect ? ac.specificForce : this.sens.accel;
-      // attitude: integrate the body rates
-      const [w0, x0, y0, z0] = d.q, h = 0.5 * dt, [p, q, r] = w;
-      const qn = [w0 - h * (x0 * p + y0 * q + z0 * r), x0 + h * (w0 * p + y0 * r - z0 * q),
-        y0 + h * (w0 * q - x0 * r + z0 * p), z0 + h * (w0 * r + x0 * q - y0 * p)];
-      const nq = Math.hypot(...qn); d.q = qn.map((v) => v / nq);
-      // specific force -> NED, add gravity back, integrate twice
-      const aN = FDM.qRot(d.q, f); aN[2] += G;
-      for (let i = 0; i < 3; i++) { d.v[i] += aN[i] * dt; d.p[i] += d.v[i] * dt; }
-      if (this.k % 20 === 0) {
-        const pe = Math.hypot(d.p[0] - ac.pos[0], d.p[1] - ac.pos[1], d.p[2] - ac.pos[2]);
-        const ve = Math.hypot(d.v[0] - ac.vel[0], d.v[1] - ac.vel[1], d.v[2] - ac.vel[2]);
-        const att = FDM.qEuler(d.q), tru = ac.euler();
-        d.hist.push({ t: this.t - d.t0, pe, ve, he: Math.abs(((att[2] - tru[2]) / D2R + 540) % 360 - 180),
-          tiltErr: Math.hypot(att[0] - tru[0], att[1] - tru[1]) / D2R, pdr: [d.p[0], d.p[1]], ptrue: [ac.pos[0], ac.pos[1]] });
-        if (d.hist.length > 2000) d.hist.shift();
-      }
-    }
+    // ---- dead reckoning experiment (deadreckon.js) ----------------------------
+    startDeadReckoning(perfect) { this.dr = new DeadReckoning(this.ac, perfect); }
+    _deadReckoning(dt) { if (this.dr) this.dr.step(this.ac, this.sens, dt); }
 
     truth() {
       const ac = this.ac, [roll, pitch, yaw] = ac.euler();
@@ -244,7 +275,11 @@
         V: ac.aero.V, alpha: ac.aero.alpha / D2R, agl: ac.agl(), thrust: ac.aero.thrust, rpm: ac.aero.rpm, current: ac.current,
         battV: ac.battV, soc: ac.soc(), crashed: ac.crashed, onGround: ac.onGround, load: Math.hypot(...ac.specificForce) / G };
     }
-    obstacles() { return OBSTACLES; }
+    obstacles() {
+      const o = this.opts.obstacles;
+      return o === "none" ? [] : o === "path" ? FIELD.concat(PATH) : FIELD;
+    }
+    camera() { return CAM; }
   }
 
   window.BrowserSim = BrowserSim;

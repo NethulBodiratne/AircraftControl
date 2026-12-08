@@ -99,7 +99,10 @@ class Scheduler {
 // ----------------------------------------------------------------------------
 // Ground station -> aircraft
 // ----------------------------------------------------------------------------
-enum GcsKind { GCS_NONE = 0, GCS_HEARTBEAT, GCS_MANUAL, GCS_COMMAND };
+// GCS_COMMAND_REPEAT: a command whose "#id" was already executed (the ground
+// station re-sent it because the ACK was lost): answer with ACK again, but
+// do not execute it twice.
+enum GcsKind { GCS_NONE = 0, GCS_HEARTBEAT, GCS_MANUAL, GCS_COMMAND, GCS_COMMAND_REPEAT };
 
 struct GcsMessage {
   GcsKind kind;
@@ -140,15 +143,21 @@ const uint32_t kGcsManTimeoutMs = 500;    // no stick frames -> back to auto
 
 class GcsLink {
  public:
-  GcsLink() : lastRxMs_(0), lastManMs_(0), seen_(false), active_(false) {
+  GcsLink() : lastRxMs_(0), lastManMs_(0), seen_(false), active_(false), idPos_(0) {
+    for (int i = 0; i < kIds; ++i) ids_[i] = -1;
+    ackCmd_[0] = '\0';
     man_.kind = GCS_NONE;
     man_.manual_enable = 0;
     man_.roll = man_.pitch = man_.yaw = man_.throttle = 0.0f;
     man_.command[0] = '\0';
   }
   // Feeds one "$..." line. Returns its kind (GCS_NONE = invalid); for a
-  // command, copies its text into cmd.
+  // command, copies its text into cmd without the optional "#id " prefix.
+  // A command whose id was seen among the last 16 returns GCS_COMMAND_REPEAT.
   GcsKind onLine(const char* line, uint32_t nowMs, char* cmd, size_t cmdCap);
+  // The command text to put in the ACK, with its "#id " prefix, so the
+  // ground station can match the ACK to what it sent.
+  const char* ackCmd() const { return ackCmd_; }
   // Manual control enters through the RC fields:
   //  * a real RC receiver with signal (f.rc_ok already 1) has priority;
   //  * nothing is injected until the ground station first takes control;
@@ -165,6 +174,10 @@ class GcsLink {
   uint32_t lastRxMs_, lastManMs_;
   GcsMessage man_;
   bool seen_, active_;
+  static const int kIds = 16;
+  long ids_[kIds];
+  int idPos_;
+  char ackCmd_[64];
 };
 
 }  // namespace tlm

@@ -424,12 +424,16 @@ void handleCommand(char* line);
 void handleGcsLine(const char* line) {
   char cmd[64];
   // Corrupted frames return GCS_NONE and are ignored silently.
-  if (gLink.onLine(line, millis(), cmd, sizeof(cmd)) == tlm::GCS_COMMAND) {
-    char copy[sizeof(cmd)];
-    memcpy(copy, cmd, sizeof(cmd));
-    handleCommand(copy);  // replies on the USB console as usual
+  const tlm::GcsKind kind = gLink.onLine(line, millis(), cmd, sizeof(cmd));
+  if (kind == tlm::GCS_COMMAND || kind == tlm::GCS_COMMAND_REPEAT) {
+    if (kind == tlm::GCS_COMMAND) {  // a repeat (lost ACK) is only acknowledged again
+      char copy[sizeof(cmd)];
+      memcpy(copy, cmd, sizeof(cmd));
+      handleCommand(copy);  // replies on the USB console as usual
+    }
     char buf[tlm::kMaxLine];
-    sendTelemetryFrame(buf, tlm::encodeAck(buf, sizeof(buf), cmd, true, "done"), true);
+    sendTelemetryFrame(buf, tlm::encodeAck(buf, sizeof(buf), gLink.ackCmd(), true,
+                                           kind == tlm::GCS_COMMAND ? "done" : "repeat"), true);
   }
 }
 
@@ -493,6 +497,7 @@ void printHelp() {
   Serial.println(F("  arm yes | disarm bench arming (MOTOR WILL RUN!)"));
   Serial.println(F("  tlm on|off|auto | tlm usb|radio   ground-station link"));
   Serial.println(F("  aszero           re-zero the airspeed sensor (no wind on it)"));
+  Serial.println(F("  avoid climb|left|right|off   obstacle avoidance (in flight)"));
 #if TELEM_UART == 2
   Serial.println(F("  wifi | wifi ap [PASSWORD] | wifi join SSID PASSWORD"));
 #endif
@@ -556,6 +561,9 @@ void handleCommand(char* line) {
     else if (!strcmp(a1, "radio")) gTlmSched.setProfile(tlm::PROFILE_RADIO);
     Serial.print(F("telemetry ")); Serial.print(telemetryActive() ? F("on") : F("off"));
     Serial.print(F(", dropped frames ")); Serial.println(gTlmDropped);
+  } else if (!strcmp(cmd, "avoid") && a1) {
+    const int k = !strcmp(a1, "climb") ? 1 : !strcmp(a1, "left") ? 2 : !strcmp(a1, "right") ? 3 : 0;
+    Serial.println(gFc.requestAvoid(k) ? F("avoid ok") : F("avoid refused"));
   } else if (!strcmp(cmd, "aszero")) {
     if (!gAirspeedPresent) Serial.println(F("no airspeed sensor"));
     else if (armed) Serial.println(F("refused while armed"));

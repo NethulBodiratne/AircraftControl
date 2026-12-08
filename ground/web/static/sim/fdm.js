@@ -74,7 +74,7 @@
       this.usedAs = 0; this.battV = o.cells * 4.18; this.current = 0;
       this.gust = [0, 0, 0];
       this.specificForce = [0, 0, -G];
-      this.crashed = null; this.onGround = true; this.maxSinkAtTouch = 0;
+      this.crashed = null; this.onGround = true; this.maxSinkAtTouch = 0; this.parked = true;
       this.t = 0;
       this.aero = { V: 0, alpha: 0, beta: 0, qbar: 0, CL: 0, thrust: 0, rpm: 0 };
     }
@@ -87,7 +87,7 @@
     soc() { return Math.max(0, 1 - this.usedAs / (this.opts.batteryMah * 3.6)); }
 
     step(dt) {
-      if (this.crashed) return;
+      if (this.crashed) { this.restAfterCrash(dt); return; }
       const m = this.m, a = m.aero, o = this.opts;
       this.t += dt;
       // ---- actuators: first-order lag + rate limit + travel limit ----
@@ -105,7 +105,9 @@
 
       // ---- turbulence: Gauss-Markov gusts ----
       if (o.turbulence > 0) {
-        const sigma = 0.5 * o.turbulence * Math.max(1, Math.sqrt(Math.max(o.wind, 2))), tau = 1.5;
+        // gusts are weaker close to the ground (surface boundary layer)
+        const near = Math.max(0.25, Math.min(1, (-this.pos[2] + 0.5) / 15));
+        const sigma = 0.5 * o.turbulence * Math.max(1, Math.sqrt(Math.max(o.wind, 2))) * near, tau = 1.5;
         for (let i = 0; i < 3; i++) {
           const s = i === 2 ? sigma * 0.5 : sigma;
           this.gust[i] += (-this.gust[i] / tau) * dt + s * Math.sqrt(2 * dt / tau) * gauss();
@@ -128,12 +130,19 @@
         this.alphaDot += (Math.max(-20, Math.min(20, adRaw)) - this.alphaDot) * Math.min(1, dt * 30);
         qbar = 0.5 * rho * V * V;
         const b2v = m.b / (2 * V), c2v = m.c / (2 * V);
-        CL = interp(a.CL_alpha_table, alpha) + a.CL_de * de + a.CL_q * c2v * q;
-        const CD = interp(a.CD_alpha_table, alpha) + a.CD_k * CL * CL + a.CD_beta * Math.abs(beta) +
+        // Inside the tables: the model's own coefficients. Beyond them (deep
+        // stall, or the wind blowing from behind a parked plane): flat-plate
+        // values, so nothing explodes when the air comes from an odd angle.
+        const aLo = a.CL_alpha_table[0][0], aHi = a.CL_alpha_table[a.CL_alpha_table.length - 1][0];
+        const inside = alpha >= aLo && alpha <= aHi;
+        const s2 = Math.sin(2 * alpha), sa2 = Math.sin(alpha) ** 2;
+        CL = (inside ? interp(a.CL_alpha_table, alpha) : 0.9 * s2) + a.CL_de * de + a.CL_q * c2v * q;
+        const CD = (inside ? interp(a.CD_alpha_table, alpha) + a.CD_k * CL * CL : 1.2 * sa2 + 0.05) + a.CD_beta * Math.abs(beta) +
           a.CD_surf * (Math.abs(de) + Math.abs(dr) + Math.abs(da));
         const CY = a.CY_beta * beta + a.CY_dr * dr;
         const Cl = a.Cl_beta * beta + a.Cl_p * b2v * p + a.Cl_r * b2v * r + a.Cl_da * da * o.ailEffect + a.Cl_dr * dr + o.rollAsym;
-        const Cm = a.Cm_0 + a.Cm_alpha * alpha + a.Cm_q * c2v * q + a.Cm_adot * c2v * this.alphaDot + a.Cm_de * de * o.elevEffect;
+        const aM = Math.max(-0.5, Math.min(0.5, alpha));  // linear pitch stiffness only near normal flight
+        const Cm = a.Cm_0 + a.Cm_alpha * aM + a.Cm_q * c2v * q + a.Cm_adot * c2v * this.alphaDot + a.Cm_de * de * o.elevEffect;
         const Cn = a.Cn_beta * beta + a.Cn_r * b2v * r + a.Cn_p * b2v * p + a.Cn_dr * dr + a.Cn_da * da;
         const S = m.S, ca = Math.cos(alpha), sa = Math.sin(alpha);
         const Fa = [qbar * S * (-CD * ca + CL * sa), qbar * S * CY, qbar * S * (-CD * sa - CL * ca)];
@@ -184,12 +193,17 @@
           let fh = [fwd[0], fwd[1]]; const L = Math.hypot(fh[0], fh[1]) || 1; fh = [fh[0] / L, fh[1] / L];
           const sh = [-fh[1], fh[0]];
           const vf = vc[0] * fh[0] + vc[1] * fh[1], vs = vc[0] * sh[0] + vc[1] * sh[1];
-          const ff = -c.roll * Fn * Math.tanh(vf / 0.2), fs = -0.6 * Fn * Math.tanh(vs / 0.05);
+          // Disarmed = someone is holding the plane (or it is chocked).
+          const mu = this.parked ? 0.8 : c.roll;
+          const ff = -mu * Fn * Math.tanh(vf / (this.parked ? 0.02 : 0.2)), fs = -0.6 * Fn * Math.tanh(vs / 0.05);
           Fh = [ff * fh[0] + fs * sh[0], ff * fh[1] + fs * sh[1]];
         } else {
           const vh = Math.hypot(vc[0], vc[1]);
           if (vh > 1e-3) Fh = [-c.mu * Fn * Math.tanh(vh / 0.1) * vc[0] / vh, -c.mu * Fn * Math.tanh(vh / 0.1) * vc[1] / vh];
-          if (!this.crashed && (Math.hypot(this.vel[0], this.vel[1]) > 1.5 || thr > 0.05)) this.crashed = `${c.name.toLowerCase().replace("_", " ")} hit the ground`;
+          // A gentle scrape (tail strike at rotation, wingtip touch while
+          // taxiing) is not a crash; hitting the ground at speed is.
+          const impact = Math.hypot(vc[0], vc[1], vc[2]);
+          if (!this.crashed && impact > 3.0) this.crashed = `${c.name.toLowerCase().replace("_", " ")} hit the ground at ${impact.toFixed(1)} m/s`;
         }
         const Fb = qRotT(this.q, [Fh[0], Fh[1], -Fn]);
         F = add(F, Fb);
@@ -216,6 +230,19 @@
       const qnorm = Math.hypot(...qn);
       this.q = qn.map((v) => v / qnorm);
       this.aero = { V, alpha, beta, qbar, CL, thrust, rpm: this.omegaProp * 60 / (2 * Math.PI), rho };
+    }
+
+    // After a crash the wreck lies still: no motion, motor stopped. The air
+    // data still sees the wind (a pitot facing the wind reads it).
+    restAfterCrash(dt) {
+      this.t += dt;
+      this.vel = [0, 0, 0]; this.w = [0, 0, 0]; this.omegaProp = 0;
+      this.act.thr = 0; this.current = 0.35;
+      if (this.pos[2] < -0.05) this.pos[2] = -0.05;
+      const vAir = qRotT(this.q, scale(this.windNED(), -1));
+      const V = Math.hypot(...vAir);
+      this.specificForce = qRotT(this.q, [0, 0, -G]);
+      this.aero = { ...this.aero, V, alpha: 0, beta: 0, qbar: 0.5 * 1.225 * Math.max(0, vAir[0]) ** 2 * Math.sign(vAir[0]), thrust: 0, rpm: 0 };
     }
 
     euler() { return qEuler(this.q); }

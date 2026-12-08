@@ -18,7 +18,7 @@
     ACK: ["cmd", "ok", "text"],
     GPS: ["t_ms", "fix", "sats", "lat", "lon", "alt_msl", "gs", "track"],
     ESC: ["t_ms", "rpm", "current_a", "temp_c", "esc_v"],
-    OBS: ["t_ms", "cls", "conf", "bearing", "elev", "dist_m"],
+    OBS: ["t_ms", "cls", "conf", "bearing", "elev", "dist_m", "top", "width"],
     CAM: ["t_ms", "recording", "photos", "free_mb"],
   };
   const STRINGS = new Set(["phase", "text", "cmd", "cls"]);

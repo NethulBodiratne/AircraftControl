@@ -118,9 +118,10 @@ main { flex: 1; overflow: auto; padding: 10px 12px 12px; }
 .big small { font-size: 15px; font-weight: 600; color: var(--muted); margin-left: 4px; }
 .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; font-size: 13px; }
+/* label, then its value right next to it (values right-aligned so digits line up) */
+.kv { display: grid; grid-template-columns: max-content max-content; justify-content: start; gap: 3px 28px; font-size: 13px; }
 .kv .k { color: var(--muted); }
-.kv .v { font-family: var(--mono); text-align: right; }
+.kv .v { font-family: var(--mono); text-align: right; white-space: nowrap; }
 .note { font-size: 12.5px; color: var(--muted); margin: 8px 0 0; }
 .note b { color: var(--text); }
 .bar { height: 10px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
@@ -150,7 +151,7 @@ canvas.fill { position: absolute; inset: 0; width: 100%; height: 100%; }
 .surfaces .lbl { fill: var(--muted); font: 500 11px var(--sans); }
 
 /* camera */
-.camview { position: relative; background: #000; border-radius: 8px; overflow: hidden; aspect-ratio: 4 / 3; display: flex; align-items: center; justify-content: center; }
+.camview { position: relative; background: #000; border-radius: 8px; overflow: hidden; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; }
 .camview img, .camview canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
 .camview .camnone { color: #9aa; padding: 16px; text-align: center; font-size: 13px; }
 .camview .recdot { position: absolute; top: 8px; left: 8px; color: #fff; background: var(--crit); padding: 2px 8px; border-radius: 999px; font-weight: 700; font-size: 12px; animation: blink 1.2s infinite; }
@@ -179,7 +180,9 @@ canvas.fill { position: absolute; inset: 0; width: 100%; height: 100%; }
 table.t { width: 100%; border-collapse: collapse; font-size: 13px; }
 table.t th, table.t td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: left; }
 table.t th { color: var(--muted); font-weight: 600; font-size: 12px; }
-table.t td.num { font-family: var(--mono); text-align: right; }
+/* number columns: only as wide as their numbers, header aligned with them */
+table.t td.num { font-family: var(--mono); }
+table.t td.num, table.t th.num { text-align: right; width: 1%; white-space: nowrap; padding-left: 22px; padding-right: 14px; }
 table.t tr.active td { background: color-mix(in srgb, var(--crit) 15%, transparent); font-weight: 700; }
 .scroll { max-height: 460px; overflow: auto; }
 #console-out { height: 420px; overflow: auto; background: #05080c; color: #cfe3ff; font: 12.5px/1.45 var(--mono); padding: 8px; border-radius: 8px; white-space: pre-wrap; }
@@ -240,3 +243,5 @@ body.sun .annun { background: #e6e9ee; color: #9aa3ae; }
 .simgrid input[type=range] { width: 100%; }
 hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
 @media (max-width: 1750px) { #top .brand small { display: none; } #top { gap: 6px; } .pill { padding: 3px 8px; } }
+.legend { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; color:var(--muted); margin-top:6px; }
+.legend i, i.swatch { display:inline-block; width:12px; height:3px; margin-right:6px; vertical-align:middle; border-radius:2px; }

@@ -72,7 +72,7 @@ these as soon as they arrive:
 |---|---|
 | `GPS` | t_ms, fix, sats, lat, lon, alt_msl, gs (m/s), track (deg) |
 | `ESC` | t_ms, rpm, current_a, temp_c, esc_v |
-| `OBS` | t_ms, cls, conf (0..1), bearing (deg, right +), elev (deg, up +), dist_m |
+| `OBS` | t_ms, cls, conf (0..1), bearing (deg, right +), elev (deg above the horizon, centre of the object), dist_m (estimated), top (deg above the horizon, top of the object), width (deg, angular width) |
 | `CAM` | t_ms, recording, photos, free_mb |
 
 Fault bits (`faults`): 0 IMU, 1 BARO, 2 RANGE, 3 AIRSPEED, 4 BATT_LOW,
@@ -87,7 +87,7 @@ itself when recovered).
 |---|---|
 | `$HB,seq*HH` | Heartbeat, 2 Hz. Any valid frame counts as "link alive". |
 | `$MAN,enable,roll,pitch,yaw,throttle*HH` | Manual sticks, 20 Hz while flying from the screen. roll/pitch/yaw −1000..1000 (roll right, nose up, nose right are positive), throttle 0..1000. |
-| `$CMD,text*HH` | Any console command (`mission 3`, `arm yes`, `disarm`, `calib`, `set roll_kp 1.2`, `save`, …). Answered with `ACK`. |
+| `$CMD,text*HH` | Any console command (`mission 3`, `arm yes`, `disarm`, `calib`, `set roll_kp 1.2`, `avoid climb`, `save`, …). Answered with `ACK`. The text may start with an id, `#17 arm yes`: the ground station re-sends it until the ACK (which echoes `#17 arm yes`) arrives, and the aircraft executes each of the last 16 ids only once (a repeat is answered with ACK text `repeat`). |
 
 ### Manual control safety rules
 

@@ -519,6 +519,13 @@ static void testGcsLinkRules() {
   // Commands are passed through.
   w.begin("CMD"); w.addStr("status"); w.finish();
   CHECK(link.onLine(buf, 3000, cmd, sizeof(cmd)) == tlm::GCS_COMMAND && strcmp(cmd, "status") == 0);
+  // command ids: executed once, a re-send (lost ACK) only re-acknowledged
+  w.begin("CMD"); w.addStr("#42 arm yes"); w.finish();
+  CHECK(link.onLine(buf, 3100, cmd, sizeof(cmd)) == tlm::GCS_COMMAND && strcmp(cmd, "arm yes") == 0 &&
+        strcmp(link.ackCmd(), "#42 arm yes") == 0);
+  CHECK(link.onLine(buf, 3200, cmd, sizeof(cmd)) == tlm::GCS_COMMAND_REPEAT);
+  w.begin("CMD"); w.addStr("#43 disarm"); w.finish();
+  CHECK(link.onLine(buf, 3300, cmd, sizeof(cmd)) == tlm::GCS_COMMAND && strcmp(cmd, "disarm") == 0);
 }
 
 int main() {

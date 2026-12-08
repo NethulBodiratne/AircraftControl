@@ -9,6 +9,7 @@ manual sticks, console commands).
 
 Ports: the ground station listens on UDP 14560, the simulator on 14561.
 """
+import re
 import socket
 import time
 
@@ -35,6 +36,7 @@ class GcsBridge:
         self.last_rx = None
         self.last_man = None
         self.man = None
+        self.seen_ids = []
         self.manual_seen = False
         self.manual_active = False
         self.peer = None
@@ -78,8 +80,18 @@ class GcsBridge:
             if data["enable"]:
                 self.manual_seen = True
         elif kind == "CMD":
-            self.command(data["text"])
-            self._send(self.codec.ack(data["text"], True, "done"))
+            # "#17 arm yes": id for retries; a repeated id is only re-acknowledged
+            text, cid = data["text"], None
+            m = re.match(r"#(\d+)\s+(.*)", text)
+            if m:
+                cid, text = int(m.group(1)), m.group(2)
+            if cid is None or cid not in self.seen_ids:
+                if cid is not None:
+                    self.seen_ids = (self.seen_ids + [cid])[-16:]
+                self.command(text)
+                self._send(self.codec.ack(data["text"], True, "done"))
+            else:
+                self._send(self.codec.ack(data["text"], True, "repeat"))
 
     def command(self, text):
         """The subset of the firmware console that makes sense in the sim."""
@@ -133,6 +145,9 @@ class GcsBridge:
                     self.console("ok (simulator only)")
                 except (KeyError, ValueError) as exc:
                     self.console(f"rejected: {exc}")
+        elif cmd == "avoid" and args:
+            k = {"climb": 1, "left": 2, "right": 3}.get(args[0], 0)
+            self.console("avoid ok" if core.request_avoid(k) else "avoid refused")
         elif cmd == "aszero":
             self.console("airspeed zeroed")
         elif cmd in ("tlm", "help", "?", "save", "sensors", "servotest", "wifi"):

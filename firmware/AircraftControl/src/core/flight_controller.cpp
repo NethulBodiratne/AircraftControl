@@ -90,6 +90,11 @@ void FlightController::begin() {
   tuneTurning_ = false;
   lowEnergy_ = false;
   lowEnergySinceMs_ = lowEnergyOkSinceMs_ = 0;
+  stillSinceMs_ = 0;
+  avoidKind_ = 0;
+  avoidUntilMs_ = 0;
+  avoidHdg_ = 0.0f;
+  avoidAlt_ = 0.0f;
   tuneHdg_ = 0.0f;
   tuneLegMs_ = 0;
   cal_.reset(0, p_);
@@ -129,6 +134,56 @@ float FlightController::phaseTime() const {
 
 void FlightController::requestCalibration() {
   if (!armed_) calibRequested_ = true;
+}
+
+bool FlightController::requestAvoid(int kind) {
+  if (kind == 0) {
+    avoidKind_ = 0;
+    return true;
+  }
+  const bool ok = armed_ && airborne_ && !manual_ && kind >= 1 && kind <= 3 &&
+                  (phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_CRUISE ||
+                   phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE);
+  if (!ok) {
+    emit(EV_AVOID_REFUSED, static_cast<float>(kind));
+    return false;
+  }
+  avoidKind_ = kind;
+  avoidUntilMs_ = nowMs_ + static_cast<uint32_t>(p_.avoid_time_s * 1000.0f);
+  const float turn = p_.avoid_turn_deg * kDegToRad;
+  avoidHdg_ = wrapPi(att_.yaw() + (kind == 2 ? -turn : kind == 3 ? turn : 0.0f));
+  avoidAlt_ = maxf(altSp_, alt_.altitude()) + p_.avoid_climb_m;
+  emit(EV_AVOID, static_cast<float>(kind));
+  return true;
+}
+
+// Runs after the phase logic and before the controllers: bends the targets
+// the phase chose, for avoid_time_s, then the phase takes over again.
+void FlightController::applyAvoidance() {
+  if (!avoidKind_) return;
+  const bool stillOk = armed_ && airborne_ && !manual_ &&
+                       (phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_CRUISE ||
+                        phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE);
+  if (!stillOk || static_cast<int32_t>(nowMs_ - avoidUntilMs_) >= 0) {
+    avoidKind_ = 0;
+    emit(EV_AVOID_DONE);
+    return;
+  }
+  if (avoidKind_ == 1) {
+    useAlt_ = true;
+    altSp_ = maxf(altSp_, avoidAlt_);
+    thrTarget_ = maxf(thrTarget_, p_.thr_climb);
+  } else {
+    // Roll firmly into the turn, then hold the new heading.
+    const float err = wrapPi(avoidHdg_ - att_.yaw());
+    if (absf(err) > 15.0f * kDegToRad) {
+      useHeading_ = false;
+      rollSp_ = (err > 0.0f ? 1.0f : -1.0f) * minf(p_.avoid_bank_deg, p_.roll_max_deg) * kDegToRad;
+    } else {
+      useHeading_ = true;
+      hdgSp_ = avoidHdg_;
+    }
+  }
 }
 
 void FlightController::requestDisarm(bool force) {
@@ -186,6 +241,8 @@ void FlightController::update(const FcSensorFrame& s, uint32_t nowUs,
   updateEstimates(s, dt);
   runSafetyChecks(s);
   runStateMachine(s, dt);
+  checkCrash(s);
+  applyAvoidance();
 
   Efforts e = {0.0f, 0.0f, 0.0f, 0.0f};
   runControllers(s, dt, e);
@@ -574,6 +631,39 @@ void FlightController::disarm() {
   thrCur_ = thrTarget_ = 0.0f;
   resetControllers();
   setPhase(FC_PHASE_DISARMED);
+}
+
+// ---------------------------------------------------------------------------
+// Crash detection: a phase that should be flying, but the aircraft lies
+// motionless at ground level for 3 s -> disarm so the propeller stops.
+// (Steady cruise is also "quiet", hence the height and airspeed conditions;
+// take-off and landing phases have their own logic.)
+// ---------------------------------------------------------------------------
+void FlightController::checkCrash(const FcSensorFrame& s) {
+  const bool flyingPhase = phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_CRUISE ||
+                           phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE ||
+                           phase_ == FC_PHASE_APPROACH || phase_ == FC_PHASE_RECOVERY ||
+                           phase_ == FC_PHASE_EMERGENCY_LAND || phase_ == FC_PHASE_GLIDE_FAILSAFE ||
+                           phase_ == FC_PHASE_MANUAL;
+  if (!armed_ || !flyingPhase || !imuHealthy_) {
+    stillSinceMs_ = 0;
+    return;
+  }
+  const float rate = sqrtf(gyro_[0] * gyro_[0] + gyro_[1] * gyro_[1] + gyro_[2] * gyro_[2]);
+  const float acc = sqrtf(s.accel[0] * s.accel[0] + s.accel[1] * s.accel[1] + s.accel[2] * s.accel[2]);
+  const bool low = agl_ < 2.0f && absf(alt_.climbRate()) < 0.3f;
+  const bool slow = !(airspeedHealthy_ && airspeed_ > 5.0f);
+  const bool still = rate < 0.08f && absf(acc - kGravity) < 0.8f;
+  if (low && slow && still) {
+    if (stillSinceMs_ == 0) stillSinceMs_ = nowMs_;
+    if (nowMs_ - stillSinceMs_ > 3000) {
+      emit(EV_CRASH_DISARM);
+      disarm();
+      stillSinceMs_ = 0;
+    }
+  } else {
+    stillSinceMs_ = 0;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1180,7 +1270,8 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
   if (useAlt_) {
     useVz_ = true;
     vzSp_ = clampf(p_.alt_kp * (altSp_ - alt), -p_.sink_max_mps,
-                   p_.climb_max_mps);
+                   avoidKind_ == 1 ? maxf(p_.climb_max_mps, p_.avoid_climb_mps)
+                                   : p_.climb_max_mps);
   }
   float pitchSp = pitchSp_;
   if (useVz_ && powerForSink_) {

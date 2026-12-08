@@ -76,16 +76,61 @@ function continuous(kind, on) {
   o.start(); lfo.start();
   W[slot] = { stop() { o.stop(); lfo.stop(); } };
 }
-function say(text, id, every) {
-  if (S.muted || !S.settings.speech || !window.speechSynthesis) return;
+// ---- spoken alerts -----------------------------------------------------------
+// Browsers only speak after the page has been clicked, may load their voices
+// late, and Chrome can silently stall its speech queue; all handled here.
+const VOICE = { status: "waiting for a click", voice: null, keep: [], lastStart: 0, pendingSince: 0 };
+function pickVoice() {
+  try {
+    const vs = speechSynthesis.getVoices();
+    if (!vs.length) return;
+    VOICE.voice = vs.find((v) => /en[-_]US/i.test(v.lang) && /google|microsoft|samantha|aria|jenny/i.test(v.name)) ||
+      vs.find((v) => /^en/i.test(v.lang)) || vs[0];
+  } catch (e) { /* none */ }
+}
+function unlockSpeech() {           // call from a click handler
+  if (!window.speechSynthesis) { VOICE.status = "not supported by this browser"; return; }
+  try {
+    pickVoice();
+    speechSynthesis.onvoiceschanged = pickVoice;
+    const u = new SpeechSynthesisUtterance(" ");
+    u.volume = 0;
+    speechSynthesis.speak(u);
+    VOICE.status = "ready";
+  } catch (e) { VOICE.status = "blocked: " + e.message; }
+}
+function speakNow(text, urgent) {
+  if (S.muted || S.settings.speech === false || !window.speechSynthesis || !S.gesture) return;
+  try {
+    if (urgent && speechSynthesis.speaking) speechSynthesis.cancel();
+    if (speechSynthesis.paused) speechSynthesis.resume();
+    // Chrome sometimes stops speaking forever: unstick it.
+    if (VOICE.pendingSince && now() - VOICE.pendingSince > 6) { speechSynthesis.cancel(); VOICE.pendingSince = 0; }
+    const u = new SpeechSynthesisUtterance(text);
+    if (VOICE.voice) u.voice = VOICE.voice;
+    u.lang = VOICE.voice ? VOICE.voice.lang : "en-US";
+    u.rate = 1.1; u.pitch = 0.85; u.volume = 1;
+    u.onstart = () => { VOICE.lastStart = now(); VOICE.pendingSince = 0; VOICE.status = "speaking"; };
+    u.onend = () => { VOICE.status = "ready"; VOICE.keep = VOICE.keep.filter((x) => x !== u); };
+    u.onerror = (e) => { if (e.error !== "interrupted" && e.error !== "canceled") VOICE.status = "error: " + e.error; };
+    VOICE.keep.push(u);              // keep a reference (Chrome drops unreferenced ones)
+    if (VOICE.keep.length > 8) VOICE.keep.shift();
+    if (!VOICE.pendingSince) VOICE.pendingSince = now();
+    speechSynthesis.speak(u);
+  } catch (e) { VOICE.status = "error: " + e.message; }
+}
+function say(text, id, every, urgent) {
   const t = now();
   if (W.lastSpoken[id] && t - W.lastSpoken[id] < (every || 1e9)) return;
   W.lastSpoken[id] = t;
-  try {
-    const u = new SpeechSynthesisUtterance(text);
-    u.rate = 1.15; u.pitch = 0.9;
-    speechSynthesis.speak(u);
-  } catch (e) { /* no speech */ }
+  speakNow(text, urgent);
+}
+function testAlerts() {
+  unlockSpeech();
+  SOUNDS.warning();
+  setTimeout(() => speakNow("Master warning. Stall. Pull up. Bank angle.", true), 600);
+  setTimeout(() => { SOUNDS.caution(); speakNow("Master caution. Sink rate. Battery low."); }, 4200);
+  setTimeout(() => { if (VOICE.lastStart === 0) toast("No speech came out: this browser or frame has no text-to-speech voice. The chimes, text banners and flight-display messages still work."); }, 7000);
 }
 
 // ---- the alert table -----------------------------------------------------------
@@ -102,7 +147,7 @@ function collectAlerts() {
   else if (!L.connected && !S.demo) add("nolink", "info", "No telemetry link. Click Connection… to choose the USB port, Wi-Fi, radio or simulator.");
   else if (L.connected && L.last_rx_age != null && L.last_rx_age > 2)
     add("linklost", armed ? "warning" : "caution", `TELEMETRY LOST ${L.last_rx_age.toFixed(0)} s` + (armed ? " — the plane continues on its own" : ""), { say: "Telemetry lost", every: 15 });
-  else if (L.connected && L.last_rx_age > 0.7) add("linkweak", "caution", "Telemetry link weak (data late)");
+  else if (L.connected && L.last_rx_age > 0.7) add("linkweak", "caution", "Telemetry link weak (data late)", { say: "Link weak", every: 20 });
   if (!sys) return a;
   const f = sys.faults || 0;
   const aspdOk = alt && num(alt.airspeed) && alt.airspeed >= 0;
@@ -155,12 +200,12 @@ function collectAlerts() {
     if (az.length > 10) {
       const m = az.reduce((s, x) => s + x, 0) / az.length;
       const sd = Math.sqrt(az.reduce((s, x) => s + (x - m) * (x - m), 0) / az.length);
-      if (sd > 4) add("vibration", "caution", `HIGH VIBRATION (${sd.toFixed(1)} m/s² rms) — check prop balance and IMU mounting`);
+      if (sd > 4) add("vibration", "caution", `HIGH VIBRATION (${sd.toFixed(1)} m/s² rms) — check prop balance and IMU mounting`, { say: "Vibration", every: 30 });
     }
   }
   if (out && airborne && (Math.abs(out.elev) > 19 || Math.abs(out.ail_l) > 19)) {
     W.prev.satT = W.prev.satT || tNow;
-    if (tNow - W.prev.satT > 2) add("ctlimit", "caution", "CONTROL LIMIT — a control surface has been at full travel for 2 s");
+    if (tNow - W.prev.satT > 2) add("ctlimit", "caution", "CONTROL LIMIT — a control surface has been at full travel for 2 s", { say: "Control limit", every: 15 });
   } else W.prev.satT = 0;
 
   // ---- altitude ----
@@ -178,24 +223,29 @@ function collectAlerts() {
     W.prev.motT = dead ? (W.prev.motT || tNow) : 0;
     if (dead && tNow - W.prev.motT > (esc ? 0.5 : 3)) add("motor", "warning", esc ? "MOTOR FAILURE — no RPM at high throttle" : "CHECK MOTOR — high throttle but sinking", { say: "Motor failure", every: 8, pfd: "MOTOR" });
   } else W.prev.motT = 0;
-  if (num(sys.cpu_pct) && sys.cpu_pct > 80) add("cpu", "caution", `Flight computer busy: ${sys.cpu_pct.toFixed(0)} % of the control period`);
+  if (num(sys.cpu_pct) && sys.cpu_pct > 80) add("cpu", "caution", `Flight computer busy: ${sys.cpu_pct.toFixed(0)} % of the control period`, { say: "Computer busy", every: 30 });
 
   // ---- flight-controller faults and phases ----
-  const map = { 0: ["warning", "IMU FAILURE", "I M U failure"], 1: ["caution", "Barometer failed"], 2: ["caution", "Rangefinder failed"],
-    3: ["caution", "Airspeed sensor failed"], 6: ["warning", "PILOT CONTROL LOST — failsafe landing", "Control lost"],
+  const map = { 0: ["warning", "IMU FAILURE", "I M U failure"], 1: ["caution", "Barometer failed", "Barometer failed"], 2: ["caution", "Rangefinder failed", "Rangefinder failed"],
+    3: ["caution", "Airspeed sensor failed", "Airspeed sensor failed"], 6: ["warning", "PILOT CONTROL LOST — failsafe landing", "Control lost"],
     7: ["warning", "ATTITUDE UPSET — recovering", "Upset"], 8: ["warning", "TAKE-OFF ABORTED", "Take off aborted"],
-    9: ["caution", "Maximum flight time — landing"], 10: ["warning", "PARAMETER SET INVALID"], 11: ["caution", "Not level enough to calibrate/arm"] };
+    9: ["caution", "Maximum flight time — landing", "Flight time. Landing."], 10: ["warning", "PARAMETER SET INVALID", "Configuration"], 11: ["caution", "Not level enough to calibrate/arm", "Not level"] };
   for (const [bit, [lvl, text, voice]] of Object.entries(map)) if (f & (1 << bit)) add("f" + bit, lvl, text, voice ? { say: voice, every: 10 } : {});
   if (phase === "EMLAND") add("emland", "warning", "EMERGENCY LANDING in progress", { say: "Emergency landing", every: 15 });
   if (phase === "GLIDEFS") add("glide", "warning", "IMU FAILED — motor off, gliding down", { say: "Gliding", every: 15 });
-  if (sys.calibrated === 0 && armed) add("nocal", "warning", "ARMED BUT NOT CALIBRATED");
+  if (sys.calibrated === 0 && armed) add("nocal", "warning", "ARMED BUT NOT CALIBRATED", { say: "Not calibrated", every: 10 });
 
   // ---- GPS / obstacles ----
   if (W.prev.hadGps && !fresh("GPS", 3)) add("gpslost", "caution", "GPS LOST", { say: "G P S lost", every: 20 });
   if (fresh("GPS", 3)) W.prev.hadGps = true;
-  const obs = fresh("OBS", 1.0) ? msg("OBS") : null;
-  if (airborne && obs && Math.abs(obs.bearing) < 15 && obs.dist_m < 40 && obs.elev > -8)
-    add("obstacle", "warning", `OBSTACLE AHEAD — ${obs.cls} ${obs.dist_m.toFixed(0)} m`, { say: "Obstacle ahead", every: 3, pfd: "OBSTACLE" });
+  // Obstacle on the flight path: the planner says how long and what to do
+  const plan = (S.plans || [])[0];
+  if (airborne && plan && plan.onCourse && plan.tHit < 12) {
+    const lvl = !plan.best || plan.urgency === "now" || plan.tHit < 5 ? "warning" : "caution";
+    const act = plan.best ? { climb: "Climb", left: "Turn left", right: "Turn right" }[plan.best.kind] : "Avoid";
+    add("obstacle", lvl, `OBSTACLE AHEAD — ${plan.det.cls} ${plan.det.dist_m.toFixed(0)} m: ${planText(plan)}`,
+      { say: `Obstacle. ${act}.`, every: 4, pfd: plan.best ? `OBSTACLE — ${act.toUpperCase()}` : "OBSTACLE" });
+  }
 
   // ---- advisories ----
   if (armed && !aspdOk) add("nostall", "info", "No airspeed sensor: stall warning comes only from elevator saturation (low-energy detection). A pitot gives a much earlier warning.");
@@ -203,7 +253,9 @@ function collectAlerts() {
   if (sys.gcs_manual) add("gcsman", "info", "You are flying the aircraft from this screen.");
   if (manual.engaged && !sys.gcs_manual && !S.demo) add("rcprio", "info", "Manual control requested, not active yet (a real RC receiver has priority, or the link is slow).");
   if (S.camera && S.camera.recording) add("rec", "info", `● Recording video ${S.camera.recording.seconds.toFixed(0)} s`);
-  if (S.simCrash) add("simcrash", "warning", "SIMULATOR: " + S.simCrash + " — use Reset plane in the simulator panel", { pfd: "CRASH" });
+  if (S.simCrash) add("simcrash", "warning", "SIMULATOR: " + S.simCrash + " — press Reset plane (🧪 Simulator)", { pfd: "CRASH", say: "Crash", every: 30 });
+  if (S.gesture && S.settings.speech !== false && VOICE.status.startsWith("error")) add("voice", "info", "Spoken alerts unavailable here (" + VOICE.status + "). Chimes and text still work.");
+  if (!S.gesture && a.some((x) => x.level !== "info")) add("clickforsound", "info", "Click anywhere on the page to enable alert sounds and voice.");
   return a;
 }
 
@@ -252,7 +304,7 @@ function renderWarnings() {
         if (!isNew) (x.sound === "whoop" ? SOUNDS.whoop : SOUNDS.warning)();
         W.lastSound[x.id] = t;
       }
-      if (x.say) say(x.say, x.id, x.every);
+      if (x.say) say(x.say, x.id, x.every, x.level === "warning");
     }
   }
   continuous("shaker", shaker);

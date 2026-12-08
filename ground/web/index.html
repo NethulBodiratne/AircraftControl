@@ -32,6 +32,7 @@
   <button class="small" id="btn-manual" title="Fly with keyboard, gamepad or touch">🎮 Manual</button>
   <button class="small" id="btn-theme" title="Dark / sunlight theme">☀</button>
   <button class="small" id="btn-mute" title="Mute alarm sounds">🔔</button>
+  <button class="small" id="btn-test-alerts" title="Play a sample warning and caution with voice">🔊 Test alerts</button>
 </header>
 <div id="alerts"></div>
 
@@ -223,9 +224,13 @@
         </div>
         <div class="note" id="cam-info">—</div>
       </div>
-      <div class="card"><h3>Obstacle detection <span class="tag" id="obs-tag">—</span></h3>
-        <p class="note">When an onboard vision computer is added it reports what it sees (OBS message: class, confidence, bearing, elevation, distance). Detections are drawn over the video and listed here. The flight controller does <b>not</b> act on them yet — avoidance is a later step.</p>
+      <div class="card"><h3>Obstacles & avoidance <span class="tag" id="obs-tag">—</span></h3>
+        <p class="note">A vision detector (on this computer or on the plane) reports each object: bearing, distance, how tall and how wide it looks (OBS message). For every one ahead the planner flies the plane's options forward in time — keep going, climb, turn left, turn right — with its real climb and turn performance and the detection + link delay, and shows the time to impact and the time to spare. The actions are the flight controller's own <b>avoid</b> command.</p>
+        <div class="row" style="margin:6px 0"><button id="av-climb">Avoid: climb</button><button id="av-left">Avoid: left</button><button id="av-right">Avoid: right</button>
+          <label class="chk"><input type="checkbox" id="av-auto"> Automatic avoidance</label></div>
         <table class="t" id="obs-table"></table>
+        <canvas id="plan-view" style="width:100%;height:220px;margin-top:8px;display:block"></canvas>
+        <p class="note" id="plan-note"></p>
       </div>
     </div>
 
@@ -304,7 +309,9 @@
 <script src="static/sim/aircraft.js"></script>
 <script src="static/sim/protocol.js"></script>
 <script src="static/sim/fdm.js"></script>
+<script src="static/sim/deadreckon.js"></script>
 <script src="static/sim/browsersim.js"></script>
+<script src="static/planner.js"></script>
 <script src="static/warnings.js"></script>
 <script src="static/panels.js"></script>
 <script src="static/app.js"></script>

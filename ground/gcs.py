@@ -24,6 +24,7 @@ import csv
 import json
 import math
 import os
+import re
 import shutil
 import sys
 import threading
@@ -74,6 +75,8 @@ DEFAULT_SETTINGS = {
 
 UDP_LISTEN_PORT = 14560    # ground station listens here
 UDP_AIRCRAFT_PORT = 14561  # simulator / Wi-Fi aircraft listens here
+CMD_RETRY_S = 0.8          # re-send a command if no ACK within this time
+CMD_TRIES = 4              # then give up and warn
 
 
 def now_stamp():
@@ -485,6 +488,9 @@ class GroundStation:
         self.manual = None        # latest manual input from a browser
         self.manual_t = 0.0
         self.tx_count = 0
+        # commands waiting for their ACK: id -> {"text", "sent", "tries"}
+        self.cmd_id = 0
+        self.pending = {}
 
     # ---- settings -------------------------------------------------------
     def load_settings(self):
@@ -559,6 +565,14 @@ class GroundStation:
         self.rx_time[mtype] = self.last_rx
         self.rx_count[mtype] = self.rx_count.get(mtype, 0) + 1
         self._rate_count[mtype] = self._rate_count.get(mtype, 0) + 1
+        if mtype == "ACK":
+            m = re.match(r"#(\d+)\s+(.*)", data.get("cmd", ""))
+            if m:
+                cid = int(m.group(1))
+                if cid not in self.pending:
+                    return  # a second ACK for a command already confirmed
+                del self.pending[cid]
+                data = dict(data, cmd=m.group(2))
         if mtype in ("EVT", "ACK"):
             self.broadcast({"type": mtype.lower(), "data": data})
 
@@ -573,10 +587,34 @@ class GroundStation:
         return True
 
     def send_command(self, text):
+        """Sends a command with an id; it is re-sent until the aircraft
+        acknowledges it (the aircraft executes each id only once)."""
+        self.cmd_id = self.cmd_id % 9999 + 1
+        tagged = "#%d %s" % (self.cmd_id, text.strip())
         try:
-            return self.send_raw(protocol.command(text))
+            line = protocol.command(tagged)
         except ValueError:
             return False
+        self.pending[self.cmd_id] = {"text": text, "line": line,
+                                     "sent": time.monotonic(), "tries": 1}
+        return self.send_raw(line)
+
+    async def retry_task(self):
+        while True:
+            await asyncio.sleep(0.1)
+            t = time.monotonic()
+            for cid, p in list(self.pending.items()):
+                if t - p["sent"] < CMD_RETRY_S:
+                    continue
+                if p["tries"] >= CMD_TRIES or not self.link:
+                    del self.pending[cid]
+                    self.broadcast({"type": "evt", "data": {
+                        "t_ms": 0, "level": 2,
+                        "text": "command not acknowledged: " + p["text"]}})
+                    continue
+                p["tries"] += 1
+                p["sent"] = t
+                self.send_raw(p["line"])
 
     # ---- periodic tasks -------------------------------------------------
     async def heartbeat_task(self):
@@ -806,6 +844,7 @@ async def amain(args):
     url = f"http://localhost:{args.port}"
     print(f"AircraftControl ground station on {url}  (Ctrl+C to quit)")
     tasks = [asyncio.create_task(gcs.heartbeat_task()),
+             asyncio.create_task(gcs.retry_task()),
              asyncio.create_task(gcs.manual_task()),
              asyncio.create_task(gcs.broadcast_task())]
     if args.link:

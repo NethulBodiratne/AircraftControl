@@ -445,9 +445,25 @@ GcsKind GcsLink::onLine(const char* line, uint32_t nowMs, char* cmd, size_t cmdC
     man_ = m;
     lastManMs_ = lastRxMs_;
     if (m.manual_enable) seen_ = true;
-  } else if (m.kind == GCS_COMMAND && cmd && cmdCap) {
-    strncpy(cmd, m.command, cmdCap - 1);
-    cmd[cmdCap - 1] = '\0';
+  } else if (m.kind == GCS_COMMAND) {
+    strncpy(ackCmd_, m.command, sizeof(ackCmd_) - 1);
+    ackCmd_[sizeof(ackCmd_) - 1] = '\0';
+    const char* text = m.command;
+    if (text[0] == '#') {  // "#17 arm yes": command id for retries
+      long id = 0;
+      const char* p = text + 1;
+      while (*p >= '0' && *p <= '9') id = id * 10 + (*p++ - '0');
+      while (*p == ' ') ++p;
+      text = p;
+      bool repeat = false;
+      for (int i = 0; i < kIds; ++i) repeat = repeat || ids_[i] == id;
+      if (cmd && cmdCap) { strncpy(cmd, text, cmdCap - 1); cmd[cmdCap - 1] = '\0'; }
+      if (repeat) return GCS_COMMAND_REPEAT;
+      ids_[idPos_] = id;
+      idPos_ = (idPos_ + 1) % kIds;
+      return GCS_COMMAND;
+    }
+    if (cmd && cmdCap) { strncpy(cmd, text, cmdCap - 1); cmd[cmdCap - 1] = '\0'; }
   }
   return m.kind;
 }

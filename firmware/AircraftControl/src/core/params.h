@@ -94,6 +94,12 @@
   X(flare_pitch_deg, 8.0f, 0.0f, 15.0f, "max pitch in flare")                 \
   X(touchdown_agl_m, 0.12f, 0.02f, 0.5f, "AGL that means wheels down")        \
   X(range_mount_m, 0.10f, 0.0f, 0.5f, "rangefinder height when on wheels")   \
+  /* ---- Obstacle avoidance ("avoid" command from the ground station) ---- */ \
+  X(avoid_climb_m, 10.0f, 2.0f, 40.0f, "extra height for an 'avoid climb'")   \
+  X(avoid_turn_deg, 45.0f, 10.0f, 120.0f, "heading change for 'avoid left/right'") \
+  X(avoid_time_s, 8.0f, 2.0f, 30.0f, "how long an avoidance lasts")            \
+  X(avoid_bank_deg, 35.0f, 10.0f, 50.0f, "bank angle of an avoidance turn")    \
+  X(avoid_climb_mps, 3.0f, 0.5f, 8.0f, "climb rate allowed for 'avoid climb'") \
   /* ---- Sensor calibration ---- */                                         \
   X(batt_scale, 1.0f, 0.5f, 2.0f, "battery voltage calibration factor")       \
   /* ---- Safety ---- */                                                     \

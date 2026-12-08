@@ -97,7 +97,7 @@ the weight & balance calculator.
 | ALTITUDE deviation | caution | > 8 m from the target in cruise/orbit | "Altitude" |
 | BATTERY CRITICAL / LOW | warning / caution | per-cell thresholds or the flight controller's flags | "Battery critical, land now" / "Battery low" |
 | MOTOR FAILURE / CHECK MOTOR | warning | high throttle but no RPM (ESC telemetry) or sinking nose-up | "Motor failure" |
-| OBSTACLE AHEAD | warning | detection within ±15° and 40 m | "Obstacle ahead" |
+| OBSTACLE | warning / caution | an obstacle on the flight path: warning when no escape is left or under 5 s to impact, caution otherwise | "Obstacle. Climb." / "Obstacle. Turn left." |
 | TELEMETRY LOST / weak | warning (armed) / caution | no data > 2 s / > 0.7 s | "Telemetry lost" |
 | Flight-controller faults | warning / caution | IMU, upset, control lost, take-off abort, bad config / baro, rangefinder, airspeed, flight time, not level | spoken for warnings |
 | EMERGENCY LANDING, IMU-failure glide | warning | phase | spoken |
@@ -106,6 +106,10 @@ the weight & balance calculator.
 | GPS LOST | caution | GPS data stopped | "GPS lost" |
 | CPU busy | caution | flight computer > 80 % of each cycle | chime |
 | Advisories | info | no pitot (limited stall warning), calibration running, you are flying, recording | — |
+
+Every alert is spoken with the browser's speech voice. Browsers only allow
+sound after a click on the page; until then an advisory says so. **🔊 Test
+alerts** plays a chime and a callout to check the speakers.
 
 Also: "Take off" at the take-off roll, the cavalry-charge "Autopilot
 disconnect" when manual control takes over, and "ten, five, three, two, one"
@@ -177,6 +181,25 @@ or laptop hotspot with `wifi join SSID PASSWORD`. Type `wifi` on the USB
 console to see the IP address, signal strength and whether the ground
 station has been heard.
 
+**Is Wi-Fi fast enough?** The full telemetry set is about 85 messages and
+4.6 kB per second (37 kbit/s); the busiest are IMU and ATT at 50 Hz. Even a
+weak Wi-Fi link moves over 1 Mbit/s, so telemetry uses only a few percent of
+it. Video is what fills the link: 640×360 MJPEG at 30 fps is roughly
+4–8 Mbit/s. When the signal gets weak, video frames arrive late or are
+dropped first; to keep the telemetry fresh, the camera should use its own
+link or a lower frame rate. Telemetry is sent as UDP, so a lost packet is
+simply replaced by the next one 20–100 ms later (no stale data piles up).
+Commands are different: each carries an id (`#17 arm yes`) and the ground
+station re-sends it every 0.8 s until the aircraft's `ACK` arrives (4 tries,
+then a warning). The aircraft executes an id only once, so a re-send after a
+lost ACK is harmless. Try it with *Packet loss* in the simulator panel.
+
+**Bluetooth?** It does not help: its range is shorter than Wi-Fi's, and on
+the ESP32 it shares the same 2.4 GHz radio and antenna, so running both slows
+Wi-Fi down. For more range, use a better antenna, or ESP-NOW long-range mode
+with a second ESP32 plugged into the laptop, or the 433/915 MHz SiK radio
+(`TELEM_UART 1`) for telemetry with Wi-Fi only for video.
+
 Range is the limit: with the ESP32's small PCB antenna, expect roughly
 50–150 m in the open. More with an external antenna (the XIAO ESP32-S3 has a
 connector) or a field router with good antennas on the ground side. Beyond
@@ -213,49 +236,108 @@ an analogue FPV camera and video transmitter with a USB receiver on the
 laptop is the usual approach. Recording onboard to the camera's SD card is
 another option.
 
-### Obstacle avoidance (later)
+### Camera requirements for vision
 
-**Vision on the ground station.** The camera already streams to the laptop,
-so detection can run there (a laptop runs a small detector such as
-YOLO-nano at tens of frames per second). The catch is delay:
+For detection from a moving plane the camera matters more than the model:
 
-| Step | Typical delay |
-|---|---|
-| ESP32-CAM capture + JPEG + Wi-Fi | 100–250 ms |
-| detection on the laptop | 20–60 ms |
-| command back over the link | 20–100 ms |
-| **total** | **~0.15–0.4 s → 2–6 m travelled at 15 m/s** |
+| Requirement | Why | ESP32-CAM (OV2640) |
+|---|---|---|
+| Global shutter | a rolling shutter bends trees and the horizon in turns and vibration | rolling shutter |
+| 60+ fps | less blur, newer frames, more frames to confirm a detection | ~10–25 fps at VGA |
+| High dynamic range | bright sky and dark trees in one frame | limited |
+| 80–120° horizontal field of view | sees obstacles in turns and across the climb | lens dependent |
 
-That works for big, slow decisions ("tree ahead in 60 m: climb or turn
-away"), not for last-second dodging. It also stops working when the link
-drops, so the onboard failsafes stay in charge. The ground station already
-accepts and draws detections (`OBS` messages); the browser simulator has a
-simulated detector and obstacles. The next step is a detector process in
-`gcs.py` plus "avoid" commands (climb / turn) that the flight core accepts
-within strict limits.
+Global-shutter sensors that fit: Sony **IMX296** (1.6 MP, 1440×1080 at
+60 fps, the Raspberry Pi Global Shutter Camera), onsemi **AR0234** (2.3 MP,
+1920×1200, up to 120 fps on the sensor; modules typically 60 fps at 1080p),
+and OmniVision **OV9782** (1 MP colour, 1280×800 at 120 fps). All of them
+are MIPI CSI cameras, which the ESP32-S3 cannot read, so they need a small
+companion computer (a Raspberry Pi Zero 2 W or similar). That computer can
+also do the JPEG/H.264 encoding and send the video on its own Wi-Fi, leaving
+the flight controller's link alone. Global-shutter sensors usually have less
+dynamic range than the best rolling-shutter ones; check the datasheet's dB
+figure and prefer a module whose ISP has auto-exposure tuned for outdoors.
 
-The other options below put the processing on the plane:
+### Vision delay and input resolution
 
-The *Camera & vision* tab already displays detections (`OBS` messages:
-class, confidence, bearing, elevation, distance) and draws boxes over the
-video. Producing them needs an onboard computer, because the ESP32 flight
-controller is far too small for vision:
+Detection time grows roughly with the number of input pixels, so a smaller
+model input is the cheapest way to cut delay:
 
-* **Raspberry Pi Zero 2 W / Pi 5 + camera** running a small detector
-  (e.g. YOLO-nano / MobileNet-SSD with TFLite/NCNN). Expect a few frames
-  per second on a Zero 2 W and 10–30 fps on a Pi 5, more with a Hailo or
-  Coral accelerator.
-* **OpenMV / ESP32-S3 with ESP-DL**: very light. Fine for simple things like
-  "ground or sky in this region", too weak for general object detection.
-* **Distance sensors** are often more reliable than a single camera for
-  "don't hit it". Examples: a forward ToF array (VL53L5CX, 4 m), a longer
-  lidar (TF-Mini, 12 m), or a stereo / depth camera (OAK-D Lite). A camera
-  alone cannot measure distance directly.
+| Model input | Pixels | Relative detector time | A 4 m tree at 100 m (90° lens) |
+|---|---|---|---|
+| 640×384 | 246 k | 1.0 | 16 px wide |
+| 640×360 | 230 k | 0.94 | 16 px |
+| 512×288 | 147 k | 0.6 | 13 px |
+| 320×180 | 58 k | 0.23 | 8 px — too small to detect reliably |
 
-Avoiding obstacles also requires the flight controller to know where it
-is (GPS) and to accept steering commands from the companion computer. That
-is a later step, after GPS. Until then, detections are shown for awareness
-only.
+512×288 to 640×384 is the right range: detectors need roughly 10–16 pixels
+across an object, and at 12–15 m/s a 100 m detection range gives 7–8 s of
+warning. Sending the smaller image also cuts the Wi-Fi time. A realistic
+budget is: exposure and read-out ~17 ms (60 fps), encode ~10 ms, Wi-Fi
+20–60 ms, detection 5–15 ms on a laptop GPU or 30–80 ms on its CPU, command
+back 10–30 ms: **~0.1–0.2 s** in total, about 2–3 m of flight. The avoidance
+planner assumes 0.35 s (Settings → *planner latency*) to keep a margin.
+
+### Obstacle avoidance
+
+Detections (`OBS`: class, bearing, elevation, top, width, distance) are
+turned into an avoidance plan on the ground station (`static/planner.js`),
+shown under **Camera → Obstacles & avoidance**:
+
+* the obstacle's position relative to the plane, and the **time to impact**
+  at the current speed;
+* whether it is on the flight path at all (lateral and vertical margins);
+* three escapes — **climb**, **turn left**, **turn right** — each simulated
+  forward with the plane's own limits: link and vision delay, roll rate,
+  maximum bank, climb rate (settings *plan_\**). An escape is only offered
+  if it clears this obstacle *and every other one detected*; the time margin
+  says how many seconds are left before that escape stops working;
+* a top view and a side view of the obstacle, the plane and the escapes.
+
+With **Auto** ticked, the ground station sends the best escape by itself when
+its margin falls below 2 s; otherwise the pilot clicks *Climb* / *Left* /
+*Right*. The flight controller accepts `avoid climb|left|right|off` only when
+it is armed, airborne, not under manual control, and in climb, cruise, orbit
+or tune. It then climbs `avoid_climb_m` (10 m) at up to `avoid_climb_mps`, or
+turns `avoid_turn_deg` (45°) at `avoid_bank_deg` (35°), holds it for
+`avoid_time_s` (8 s) and goes back to its mission. A warning "OBSTACLE —
+climb/turn" is spoken when an escape is needed soon or none is left.
+
+The browser simulator places trees and buildings around the field (shown in
+the simulated camera and on the truth map) and has a scenario *tree on the
+climb-out*: without avoidance the plane hits it, with Auto it climbs or turns
+round it (this is checked in `tests/test_browser_sim.js`).
+
+Because the decision is made on the ground, it stops working when the link
+drops; the flight controller's own failsafes stay in charge. Distance sensors
+(a ToF array or a small lidar) are a good second source, because a single
+camera only estimates distance from the object's size.
+
+## Dead reckoning (no GPS)
+
+**Developer → Dead reckoning** runs four position estimators on the simulated
+sensors and compares them with the true position (typical errors in a 4 m/s
+wind, orbiting for 5 minutes):
+
+| Method | 60 s | 300 s |
+|---|---|---|
+| IMU only (6-DOF) | 0.6–2 km | 30–150 km |
+| IMU + magnetometer (9-DOF filter) | 0.6–0.9 km | 5–7 km |
+| Airspeed + magnetometer heading | ~250 m | ~1.2 km |
+| + Wi-Fi signal strength (particle filter) | ~150–200 m | ~150–250 m |
+
+The magnetometer keeps the *attitude* right (no gravity leaking into the
+horizontal acceleration), which helps a lot, but accelerometer bias still
+integrates twice. The big step is to stop integrating acceleration: an
+airspeed sensor plus a magnetometer heading gives velocity directly, and
+its error is mostly the unknown wind. Wi-Fi signal strength (RSSI) is a poor
+ruler — about ±5 dB, i.e. ±40 % in distance — but it does not drift, so it
+stops the error from growing and lets the filter estimate the wind. The
+ground station's own link RSSI comes with every packet; nearby networks need
+known positions and scans, and each scan takes the ESP32's radio off the
+link for ~100 ms per channel, so scan rarely. The magnetometer needs a
+hard-iron calibration in the plane and is disturbed by motor current (both
+are simulated). GPS remains the right answer for real navigation.
 
 ## Files
 

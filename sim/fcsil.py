@@ -125,6 +125,7 @@ class FlightCore:
                                       ctypes.c_int]
         lib.fc_request_calibration.argtypes = [ctypes.c_void_p]
         lib.fc_request_disarm.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.fc_request_avoid.argtypes = [ctypes.c_void_p, ctypes.c_int]
         lib.fc_tlm_frame.argtypes = [ctypes.c_void_p, ctypes.c_int,
                                      ctypes.POINTER(SensorFrame),
                                      ctypes.POINTER(Outputs), ctypes.c_int,
@@ -194,6 +195,9 @@ class FlightCore:
 
     def request_disarm(self, force=False):
         self._lib.fc_request_disarm(self._h, 1 if force else 0)
+
+    def request_avoid(self, kind):
+        return bool(self._lib.fc_request_avoid(self._h, kind))
 
     def request_calibration(self):
         self._lib.fc_request_calibration(self._h)

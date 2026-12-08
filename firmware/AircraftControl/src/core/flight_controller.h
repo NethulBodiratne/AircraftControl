@@ -53,6 +53,11 @@ class FlightController {
   // Immediate disarm (console "kill"); only honoured on the ground unless
   // force is true.
   void requestDisarm(bool force);
+  // Obstacle avoidance from the ground station: 1 climb, 2 turn left,
+  // 3 turn right, 0 cancel. Bounded by avoid_* parameters and time-limited.
+  // Returns false (and emits EV_AVOID_REFUSED) if not allowed now.
+  bool requestAvoid(int kind);
+  int avoidActive() const { return avoidKind_; }
 
  private:
   enum YawMode { YAW_NONE, YAW_DAMPER, YAW_STEER };
@@ -74,6 +79,8 @@ class FlightController {
   void enterEmergencyLand();
   void runControllers(const FcSensorFrame& s, float dt, Efforts& e);
   void runInflightCal(float dt, Efforts& e);
+  void checkCrash(const FcSensorFrame& s);
+  void applyAvoidance();
   void resetControllers();
   bool isFlyingPhase(uint8_t ph) const;
   bool rcModeSwitchManual(const FcSensorFrame& s) const;
@@ -164,6 +171,11 @@ class FlightController {
   InflightCal cal_;
   bool tuneTurning_;
   bool lowEnergy_;          // stall protection active
+  uint32_t stillSinceMs_;   // crash detection: motionless near the ground since
+  int avoidKind_;           // 0 none, 1 climb, 2 left, 3 right
+  uint32_t avoidUntilMs_;
+  float avoidHdg_;
+  float avoidAlt_;
   uint32_t lowEnergySinceMs_, lowEnergyOkSinceMs_;
   float tuneHdg_;
   uint32_t tuneLegMs_;

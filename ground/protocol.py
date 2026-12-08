@@ -35,7 +35,7 @@ AIRCRAFT_MESSAGES = {
     # these automatically as soon as they arrive.
     "GPS": ["t_ms", "fix", "sats", "lat", "lon", "alt_msl", "gs", "track"],
     "ESC": ["t_ms", "rpm", "current_a", "temp_c", "esc_v"],
-    "OBS": ["t_ms", "cls", "conf", "bearing", "elev", "dist_m"],
+    "OBS": ["t_ms", "cls", "conf", "bearing", "elev", "dist_m", "top", "width"],
     "CAM": ["t_ms", "recording", "photos", "free_mb"],
 }
 STRING_FIELDS = {"phase", "text", "cmd", "cls"}

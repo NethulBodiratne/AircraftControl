@@ -171,6 +171,10 @@ FC_EXPORT int fc_gcs_parse(const char* line, float* vals, uint16_t* rc,
   return static_cast<int>(m.kind);
 }
 
+FC_EXPORT int fc_request_avoid(void* h, int kind) {
+  return static_cast<Sim*>(h)->fc.requestAvoid(kind) ? 1 : 0;
+}
+
 FC_EXPORT void fc_request_disarm(void* h, int force) {
   static_cast<Sim*>(h)->fc.requestDisarm(force != 0);
 }
