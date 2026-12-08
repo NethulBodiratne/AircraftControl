@@ -24,8 +24,11 @@ AIRCRAFT_MESSAGES = {
             "us_ail_l", "us_ail_r", "us_elev", "us_rud", "us_esc"],
     "SYS": ["t_ms", "phase", "mission", "mission_select", "armed", "airborne",
             "calibrated", "faults", "batt_v", "batt_warn_v", "batt_crit_v",
-            "loop_ms", "rc_ok", "gcs_manual"],
+            "loop_ms", "rc_ok", "gcs_manual", "cpu_pct"],
     "RC": ["t_ms", "rc_ok", "ch1", "ch2", "ch3", "ch4", "ch5", "ch6"],
+    "CAL": ["t_ms", "mask", "done", "p_trim", "p_thr", "p_roll", "p_pitch",
+            "test", "trim_roll", "trim_pitch", "thr_cruise", "roll_eff",
+            "pitch_eff", "roll_ratio", "pitch_ratio"],
     "EVT": ["t_ms", "level", "text"],
     "ACK": ["cmd", "ok", "text"],
     # Reserved for hardware that is not fitted yet. The ground station shows
@@ -56,10 +59,11 @@ PHASES = {
     "GLIDEFS": "IMU FAILED - motor off, gliding",
     "MANUAL": "Manual control (pilot)",
     "LANDED": "Landed",
+    "TUNE": "Calibrating in flight (racetrack)",
 }
 
 MISSIONS = {0: "None (bench)", 1: "Calibrate", 2: "Taxi", 3: "Circuit",
-            4: "Orbit"}
+            4: "Orbit", 5: "Calibrate in flight"}
 
 FAULT_BITS = [
     ("IMU", "IMU (gyro/accelerometer) failed or not responding"),
@@ -74,6 +78,7 @@ FAULT_BITS = [
     ("FLIGHT_TIME", "Maximum flight time reached"),
     ("CONFIG", "Parameter set is invalid"),
     ("NOT_LEVEL", "Not level enough to calibrate or arm"),
+    ("LOW_ENERGY", "Low energy - elevator at full nose-up, stall risk"),
 ]
 
 

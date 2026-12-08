@@ -44,6 +44,15 @@ SCENARIOS = [
     ("rc_lost_in_manual", "--mission orbit --manual 30-40 --fail rc@35", {}),
     # Without an IMU nothing can be controlled: we only require that the
     # motor is cut and the trimmed glide lands survivably.
+    # In-flight calibration: the stand-in plane, and a plane that differs
+    # from the model (weak controls, warped wing). Both must learn and land.
+    ("tune_all", "--mission tune --set cal_mask=15 --duration 230", {}),
+    ("tune_different_plane", "--mission tune --set cal_mask=15 --duration 230 "
+     "--ail-effect 0.5 --elev-effect 0.6 --roll-asym 0.004 --wind 2 "
+     "--turbulence 1", {}),
+    # The same different plane flying a normal circuit with no calibration.
+    ("different_plane_untuned", "--mission circuit --ail-effect 0.5 "
+     "--elev-effect 0.6 --roll-asym 0.004", {}),
     ("imu_fails_in_flight", "--mission orbit --fail imu@40 --duration 90",
      {"need_complete": False, "max_sink": 3.0}),
 ]

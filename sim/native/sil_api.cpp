@@ -3,6 +3,7 @@
 // The Python simulator (sim/sil.py) loads this as a shared library with
 // ctypes. It is the SAME flight_controller.cpp that is compiled into the
 // firmware - only the sensors and actuators are simulated.
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -120,6 +121,7 @@ FC_EXPORT int fc_tlm_frame(void* h, int msg, const FcSensorFrame* f,
       li.batt_warn_v = s->fc.params().batt_warn_v;
       li.batt_crit_v = s->fc.params().batt_crit_v;
       li.gcs_manual = static_cast<uint8_t>(gcs_manual ? 1 : 0);
+      li.cpu_pct = NAN;  // PC simulator: not meaningful
       return static_cast<int>(tlm::encodeSys(buf, c, st, *o, *f, li));
     }
     case tlm::MSG_ATT: return static_cast<int>(tlm::encodeAtt(buf, c, st, *f));
@@ -128,6 +130,8 @@ FC_EXPORT int fc_tlm_frame(void* h, int msg, const FcSensorFrame* f,
     case tlm::MSG_IMU: return static_cast<int>(tlm::encodeImu(buf, c, st, *f));
     case tlm::MSG_RC: return static_cast<int>(tlm::encodeRc(buf, c, st, *f));
     case tlm::MSG_SEN: return static_cast<int>(tlm::encodeSen(buf, c, st, *f));
+    case tlm::MSG_CAL:
+      return static_cast<int>(tlm::encodeCal(buf, c, st, s->fc.calStatus()));
     default: return 0;
   }
 }

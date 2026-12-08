@@ -58,6 +58,8 @@ speed and surfaces).
 | `--vibration 0.6` | more motor vibration on the IMU |
 | `--battery-mah 150` | small battery to trigger low‑battery handling |
 | `--fail imu@40` (`baro`, `range`, `airspeed`, `rc`) | sensor dies at t = 40 s |
+| `--mission tune --set cal_mask=15` | in-flight calibration (see inflight-calibration.md) |
+| `--ail-effect 0.5 --elev-effect 0.6 --roll-asym 0.004` | a plane that differs from the model |
 | `--gcs` | real time, streams telemetry to the ground station and takes arm / mission / manual commands from it (`python3 ground/gcs.py --link udp`) |
 | `--manual 30-40` | RC pilot override switch ON from 30 s to 40 s |
 | `--glitch 30-30.6` | full aileron "servo glitch" to test upset recovery |
@@ -108,3 +110,11 @@ and only then write the same values to the aircraft (`set NAME VALUE` +
 * A failed IMU can't be flown around: the motor stops and the plane glides
   with neutral controls. The simulation shows a survivable ~1.3 m/s
   touchdown, but it lands wherever the glide ends.
+
+## Browser simulator
+
+The same flight core also runs in the ground-station page, compiled to
+WebAssembly (`sim/wasm/build.sh`), flying a JavaScript port of the aircraft
+model (`sim/wasm/export_aircraft.py` exports the JSBSim coefficients). See
+[ground-station.md](ground-station.md#simulator-in-the-browser). Check:
+`node tests/test_browser_sim.js`.

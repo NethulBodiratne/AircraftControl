@@ -87,6 +87,12 @@ void FlightController::begin() {
   controlsActive_ = false;
   manual_ = false;
   manualRoll_ = manualPitch_ = manualYaw_ = manualThr_ = 0.0f;
+  tuneTurning_ = false;
+  lowEnergy_ = false;
+  lowEnergySinceMs_ = lowEnergyOkSinceMs_ = 0;
+  tuneHdg_ = 0.0f;
+  tuneLegMs_ = 0;
+  cal_.reset(0, p_);
   att_.reset();
   alt_.reset();
   resetControllers();
@@ -134,6 +140,7 @@ bool FlightController::isFlyingPhase(uint8_t ph) const {
     case FC_PHASE_CLIMB:
     case FC_PHASE_CRUISE:
     case FC_PHASE_ORBIT:
+    case FC_PHASE_TUNE:
     case FC_PHASE_APPROACH:
     case FC_PHASE_FLARE:
     case FC_PHASE_RECOVERY:
@@ -182,6 +189,11 @@ void FlightController::update(const FcSensorFrame& s, uint32_t nowUs,
 
   Efforts e = {0.0f, 0.0f, 0.0f, 0.0f};
   runControllers(s, dt, e);
+  if (armed_ && (controlsActive_ || phase_ == FC_PHASE_MANUAL)) {
+    e.roll += p_.trim_roll;    // learned trims (inflight_cal.h)
+    e.pitch += p_.trim_pitch;
+  }
+  runInflightCal(dt, e);
   memset(&out, 0, sizeof(out));
   mix(p_, e, armed_, out);
   updateLeds(out);
@@ -551,6 +563,9 @@ void FlightController::startLandingCircuit() {
 }
 
 void FlightController::disarm() {
+  lowEnergy_ = false;
+  lowEnergySinceMs_ = lowEnergyOkSinceMs_ = 0;
+  faults_ &= ~static_cast<uint32_t>(FC_FAULT_LOW_ENERGY);
   if (armed_) emit(EV_DISARMED);
   armed_ = false;
   airborne_ = false;
@@ -559,6 +574,39 @@ void FlightController::disarm() {
   thrCur_ = thrTarget_ = 0.0f;
   resetControllers();
   setPhase(FC_PHASE_DISARMED);
+}
+
+// ---------------------------------------------------------------------------
+// In-flight calibration (trims, cruise throttle, gain scaling)
+// ---------------------------------------------------------------------------
+void FlightController::runInflightCal(float dt, Efforts& e) {
+  if (!armed_ || !airborne_ || manual_ || !controlsActive_ || !imuHealthy_)
+    return;
+  const float legT = static_cast<float>(nowMs_ - legStartMs_) * 0.001f;
+  const float tuneT = static_cast<float>(nowMs_ - tuneLegMs_) * 0.001f;
+  CalInput in;
+  in.straight = (phase_ == FC_PHASE_CRUISE && leg_ == LEG_DOWNWIND &&
+                 legT > 2.0f) ||
+                (phase_ == FC_PHASE_TUNE && !tuneTurning_ && tuneT > 2.0f);
+  in.agl = agl_;
+  in.roll = att_.roll();
+  in.pitch = att_.pitch();
+  in.p = gyro_[0];
+  in.q = gyro_[1];
+  in.r = gyro_[2];
+  in.vz = alt_.climbRate();
+  in.vzSp = vzSp_;
+  in.altErr = altSp_ - alt_.altitude();
+  in.speedLoop = useSpeed_ && airspeedHealthy_;
+  in.dt = dt;
+  const bool wasDone = cal_.allDone();
+  const uint8_t fin = cal_.update(in, p_, e, rollPid_, pitchPid_);
+  const CalStatus& cs = cal_.status();
+  if (fin & CAL_TRIM) emit(EV_CAL_TRIM_DONE, cs.trim_roll);
+  if (fin & CAL_THROTTLE) emit(EV_CAL_THR_DONE, cs.thr_cruise);
+  if (fin & CAL_ROLL_GAIN) emit(EV_CAL_ROLL_DONE, cs.roll_ratio);
+  if (fin & CAL_PITCH_GAIN) emit(EV_CAL_PITCH_DONE, cs.pitch_ratio);
+  if (!wasDone && cal_.allDone()) emit(EV_CAL_COMPLETE);
 }
 
 bool FlightController::tryArm(const FcSensorFrame& s) {
@@ -571,7 +619,8 @@ bool FlightController::tryArm(const FcSensorFrame& s) {
     reasons |= FC_FAULT_BATTERY_LOW;
   const bool manualStart = rcModeSwitchManual(s);
   const bool flightMission = (s.mission_select == FC_MISSION_CIRCUIT ||
-                              s.mission_select == FC_MISSION_ORBIT);
+                              s.mission_select == FC_MISSION_ORBIT ||
+                              s.mission_select == FC_MISSION_TUNE);
   if (!manualStart && !flightMission && s.mission_select != FC_MISSION_TAXI) {
     reasons |= FC_FAULT_CONFIG;  // no flyable mission selected
   }
@@ -594,6 +643,7 @@ bool FlightController::tryArm(const FcSensorFrame& s) {
   missionTimeUp_ = false;
   landingStarted_ = false;
   manualWasActive_ = false;
+  cal_.reset(static_cast<uint8_t>(p_.cal_mask + 0.5f), p_);
   rotated_ = false;
   fullPowerMs_ = 0;
   liftoffCandidateMs_ = touchdownCandidateMs_ = quietSinceMs_ = 0;
@@ -804,6 +854,11 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       if (alt >= p_.target_alt_m - 0.5f) {
         if (mission_ == FC_MISSION_ORBIT) {
           setPhase(FC_PHASE_ORBIT);
+        } else if (mission_ == FC_MISSION_TUNE) {
+          tuneTurning_ = false;
+          tuneHdg_ = headingRef_;
+          tuneLegMs_ = nowMs_;
+          setPhase(FC_PHASE_TUNE);
         } else {
           // Circuit: fly the downwind leg first, then land.
           startLandingCircuit();
@@ -835,6 +890,45 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
         }
       }
       break;
+
+    case FC_PHASE_TUNE: {
+      // Racetrack of straight legs (learning happens there) and 180 deg
+      // right turns, around the take-off direction.
+      controlsActive_ = true;
+      yawMode_ = YAW_DAMPER;
+      useAlt_ = true;
+      altSp_ = p_.target_alt_m;
+      useSpeed_ = airspeedHealthy_;
+      thrTarget_ = p_.thr_cruise;
+      useHeading_ = true;
+      hdgSp_ = tuneHdg_;
+      const float legT = static_cast<float>(nowMs_ - tuneLegMs_) * 0.001f;
+      const float err = wrapPi(tuneHdg_ - att_.yaw());
+      if (tuneTurning_) {
+        if (absf(err) > 30.0f * kDegToRad) {
+          useHeading_ = false;
+          rollSp_ = p_.orbit_bank_deg * kDegToRad;
+        }
+        if (absf(err) < 10.0f * kDegToRad) {
+          tuneTurning_ = false;
+          tuneLegMs_ = nowMs_;
+        }
+      } else if (legT >= p_.tune_leg_s && !cal_.testRunning()) {
+        tuneTurning_ = true;
+        tuneHdg_ = wrapPi(tuneHdg_ + kPi);
+        tuneLegMs_ = nowMs_;
+      }
+      if (tp >= p_.tune_time_s || cal_.allDone() || p_.cal_mask < 0.5f)
+        missionTimeUp_ = true;
+      // Finished: join the landing circuit when heading downwind.
+      if (missionTimeUp_ && !tuneTurning_ &&
+          absf(wrapPi(headingRef_ + kPi - att_.yaw())) < 10.0f * kDegToRad) {
+        leg_ = LEG_DOWNWIND;
+        legStartMs_ = nowMs_;
+        setPhase(FC_PHASE_CRUISE);
+      }
+      break;
+    }
 
     case FC_PHASE_CRUISE: {
       controlsActive_ = true;
@@ -957,7 +1051,8 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
           uint8_t next = phaseBeforeUpset_;
           if (next == FC_PHASE_FLARE) next = FC_PHASE_APPROACH;
           if (next == FC_PHASE_CLIMB || next == FC_PHASE_CRUISE ||
-              next == FC_PHASE_ORBIT || next == FC_PHASE_APPROACH ||
+              next == FC_PHASE_ORBIT || next == FC_PHASE_TUNE ||
+              next == FC_PHASE_APPROACH ||
               next == FC_PHASE_EMERGENCY_LAND) {
             if (next == FC_PHASE_CRUISE) legStartMs_ = nowMs_;
             setPhase(next);
@@ -1070,7 +1165,9 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
     rollSp_ = clampf(p_.hdg_kp * err, -p_.orbit_bank_deg * kDegToRad,
                      p_.orbit_bank_deg * kDegToRad);
   }
-  const float rollLim = p_.roll_max_deg * kDegToRad;
+  // Low-energy (stall) protection: limit the bank so the wing has lift to
+  // spare (state from the previous cycle, see below).
+  const float rollLim = (lowEnergy_ ? 10.0f : p_.roll_max_deg) * kDegToRad;
   rollSp_ = clampf(rollSp_, -rollLim, rollLim);
   const PidGains rollG = {p_.roll_kp, p_.roll_ki, p_.roll_kd, 0.3f, -1.0f,
                           1.0f};
@@ -1103,6 +1200,7 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
     if (airspeedHealthy_ && airspeed_ < p_.rotate_speed_mps)
       pitchSp = minf(pitchSp, p_.pitch_trim_deg * kDegToRad);
   }
+  if (lowEnergy_) pitchSp = minf(pitchSp, (p_.pitch_trim_deg + 2.0f) * kDegToRad);
   pitchSp = clampf(pitchSp, pitchMinLim_, pitchMaxLim_);
   pitchSp_ = pitchSp;
   // Pitch rate needed to stay level in a coordinated turn.
@@ -1116,6 +1214,35 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
     pitchPid_.reset();  // on the wheels: no integral wind-up
   e.pitch = pitchPid_.update(pitchG, pitchSp - pitch, q - qTurn, dt, 0.0f,
                              pitchIntegrate);
+
+  // Detect low energy without a pitot: the elevator is (nearly) at full
+  // nose-up but the aircraft is not climbing. A stall is close: roll wings
+  // level, hold a modest attitude and add power until it recovers.
+  const bool protPhase = airborne_ && useVz_ && !powerForSink_ &&
+                         phase_ != FC_PHASE_FLARE && phase_ != FC_PHASE_ROLLOUT;
+  if (protPhase && e.pitch >= 0.85f && vz < 0.3f) {
+    if (lowEnergySinceMs_ == 0) lowEnergySinceMs_ = nowMs_;
+    if (!lowEnergy_ && nowMs_ - lowEnergySinceMs_ > 400) {
+      lowEnergy_ = true;
+      faults_ |= FC_FAULT_LOW_ENERGY;
+      emit(EV_LOW_ENERGY, att_.roll() * kRadToDeg);
+    }
+  } else {
+    lowEnergySinceMs_ = 0;
+  }
+  if (lowEnergy_) {
+    const bool ok = !protPhase || (e.pitch < 0.5f && vz > -0.5f);
+    if (ok) {
+      if (lowEnergyOkSinceMs_ == 0) lowEnergyOkSinceMs_ = nowMs_;
+      if (nowMs_ - lowEnergyOkSinceMs_ > 1500) {
+        lowEnergy_ = false;
+        faults_ &= ~static_cast<uint32_t>(FC_FAULT_LOW_ENERGY);
+        emit(EV_LOW_ENERGY_CLEARED);
+      }
+    } else {
+      lowEnergyOkSinceMs_ = 0;
+    }
+  }
 
   // ---- Directional ----
   if (yawMode_ == YAW_STEER) {
@@ -1136,6 +1263,8 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
     const float t = thrTarget_ + sinkThrPid_.update(tg, vzSp_ - vz, 0.0f, dt);
     thrCur_ = slew(thrCur_, clampf(t, 0.0f, p_.thr_climb),
                    p_.thr_slew_per_s * dt);
+  } else if (lowEnergy_) {
+    thrCur_ = slew(thrCur_, maxf(thrTarget_, p_.thr_climb), 2.0f * p_.thr_slew_per_s * dt);
   } else if (useSpeed_ && airspeedHealthy_) {
     const PidGains sg = {p_.spd_kp, p_.spd_ki, 0.0f, 0.3f, -0.5f, 0.5f};
     const float base = thrTarget_;

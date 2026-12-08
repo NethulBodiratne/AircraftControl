@@ -45,7 +45,7 @@ int main() {
   const uint16_t us[5] = {1580, 1420, 1450, 1520, 1620};
   memcpy(o.servo_us, us, sizeof(us));
 
-  tlm::LinkInfo li = {10.5f, 9.9f, 0};
+  tlm::LinkInfo li = {10.5f, 9.9f, 0, 37.0f};
   char buf[tlm::kMaxLine];
   tlm::encodeAtt(buf, sizeof(buf), st, f); fputs(buf, stdout);
   tlm::encodeImu(buf, sizeof(buf), st, f); fputs(buf, stdout);
@@ -54,6 +54,12 @@ int main() {
   tlm::encodeOut(buf, sizeof(buf), st, o); fputs(buf, stdout);
   tlm::encodeSys(buf, sizeof(buf), st, o, f, li); fputs(buf, stdout);
   tlm::encodeRc(buf, sizeof(buf), st, f); fputs(buf, stdout);
+  fc::CalStatus cs;
+  memset(&cs, 0, sizeof(cs));
+  cs.mask = 15; cs.done = 3; cs.progress[0] = 100; cs.progress[1] = 100;
+  cs.progress[2] = 66; cs.test = 1; cs.trim_roll = -0.042f; cs.trim_pitch = 0.11f;
+  cs.thr_cruise = 0.53f; cs.roll_eff = 2.71f; cs.roll_ratio = 1.0f; cs.pitch_ratio = 1.0f;
+  tlm::encodeCal(buf, sizeof(buf), st, cs); fputs(buf, stdout);
   tlm::encodeEvt(buf, sizeof(buf), st.time_ms, 1, "BATTERY LOW 10.4"); fputs(buf, stdout);
   tlm::encodeAck(buf, sizeof(buf), "mission 3", true, "mission 3"); fputs(buf, stdout);
   fputs("END\n", stdout);

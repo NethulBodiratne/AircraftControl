@@ -16,7 +16,7 @@ from fcsil import MISSIONS, PHASES, TelemetryCodec
 
 # Same intervals as the firmware's USB profile (link/telemetry.cpp), seconds.
 INTERVALS = {"SYS": 0.25, "ATT": 0.04, "ALT": 0.1, "OUT": 0.1, "IMU": 0.04,
-             "RC": 0.2, "SEN": 0.5}
+             "RC": 0.2, "SEN": 0.5, "CAL": 0.5}
 LINK_TIMEOUT_S = 1.0     # matches kGcsLinkTimeoutMs
 MAN_TIMEOUT_S = 0.5      # matches kGcsManTimeoutMs
 
@@ -121,7 +121,7 @@ class GcsBridge:
                              f"{core.param_description(name)}")
         elif cmd == "get" and args:
             try:
-                self.console(f"{core.get_param(args[0]):.4f}")
+                self.console(f"{args[0]} = {core.get_param(args[0]):.4f}")
             except KeyError:
                 self.console("unknown parameter")
         elif cmd == "set" and len(args) >= 2:
@@ -133,7 +133,9 @@ class GcsBridge:
                     self.console("ok (simulator only)")
                 except (KeyError, ValueError) as exc:
                     self.console(f"rejected: {exc}")
-        elif cmd in ("tlm", "help", "?", "save", "sensors", "servotest"):
+        elif cmd == "aszero":
+            self.console("airspeed zeroed")
+        elif cmd in ("tlm", "help", "?", "save", "sensors", "servotest", "wifi"):
             self.console(f"{cmd}: not needed in the simulator")
         else:
             self.console("unknown command - type help")

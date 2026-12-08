@@ -14,6 +14,7 @@
 #include "attitude_estimator.h"
 #include "events.h"
 #include "fc_types.h"
+#include "inflight_cal.h"
 #include "mixer.h"
 #include "params.h"
 #include "pid.h"
@@ -45,6 +46,7 @@ class FlightController {
   void update(const FcSensorFrame& s, uint32_t nowUs, FcOutputs& out);
 
   const FcStatus& status() const { return st_; }
+  const CalStatus& calStatus() const { return cal_.status(); }
 
   // Ask for a new sensor calibration (only honoured while disarmed).
   void requestCalibration();
@@ -71,6 +73,7 @@ class FlightController {
   void startLandingCircuit();
   void enterEmergencyLand();
   void runControllers(const FcSensorFrame& s, float dt, Efforts& e);
+  void runInflightCal(float dt, Efforts& e);
   void resetControllers();
   bool isFlyingPhase(uint8_t ph) const;
   bool rcModeSwitchManual(const FcSensorFrame& s) const;
@@ -156,6 +159,14 @@ class FlightController {
   bool controlsActive_;   // false => neutral surfaces
   bool manual_;
   float manualRoll_, manualPitch_, manualYaw_, manualThr_;
+
+  // --- in-flight calibration ---
+  InflightCal cal_;
+  bool tuneTurning_;
+  bool lowEnergy_;          // stall protection active
+  uint32_t lowEnergySinceMs_, lowEnergyOkSinceMs_;
+  float tuneHdg_;
+  uint32_t tuneLegMs_;
 
   FcStatus st_;
 };

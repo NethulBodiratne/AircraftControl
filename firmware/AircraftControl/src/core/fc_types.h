@@ -101,7 +101,8 @@ enum FcMission {
   FC_MISSION_TAXI = 2,          // taxi straight, stop, disarm
   FC_MISSION_CIRCUIT = 3,       // take-off -> level cruise -> land
   FC_MISSION_ORBIT = 4,         // take-off -> constant-bank orbit -> land
-  FC_MISSION_COUNT = 5
+  FC_MISSION_TUNE = 5,          // take-off -> learn trims/gains (cal_mask) -> land
+  FC_MISSION_COUNT = 6
 };
 
 // Flight phases of the state machine.
@@ -123,6 +124,7 @@ enum FcPhase {
   FC_PHASE_GLIDE_FAILSAFE,  // IMU lost: motor off, surfaces at trim
   FC_PHASE_MANUAL,          // RC pilot override (pass-through)
   FC_PHASE_LANDED,
+  FC_PHASE_TUNE,            // racetrack while learning trims and gains
   FC_PHASE_COUNT
 };
 
@@ -139,7 +141,8 @@ enum FcFaultBits {
   FC_FAULT_TAKEOFF_ABORT  = 1 << 8,
   FC_FAULT_FLIGHT_TIME    = 1 << 9,
   FC_FAULT_CONFIG         = 1 << 10,
-  FC_FAULT_NOT_LEVEL      = 1 << 11
+  FC_FAULT_NOT_LEVEL      = 1 << 11,
+  FC_FAULT_LOW_ENERGY     = 1 << 12   // elevator full nose-up, not climbing: stall risk
 };
 
 // Telemetry / status snapshot.

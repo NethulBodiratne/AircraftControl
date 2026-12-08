@@ -22,6 +22,7 @@ import argparse
 import asyncio
 import csv
 import json
+import math
 import os
 import shutil
 import sys
@@ -61,6 +62,14 @@ DEFAULT_SETTINGS = {
     "camera_stream_url": "",   # e.g. http://192.168.4.1:81/stream (ESP32-CAM)
     "camera_snapshot_url": "", # e.g. http://192.168.4.1/capture
     "speech": True,
+    # cockpit-style warnings (ground/web/static/warnings.js)
+    "stall_speed": 8.2,        # m/s wings level - from the weight & balance calculator
+    "vne": 25.0,
+    "bank_limit": 45.0,
+    "g_limit": 3.0,
+    "max_alt_m": 120.0,
+    "sink_limit": 3.0,
+    "callouts": True,
 }
 
 UDP_LISTEN_PORT = 14560    # ground station listens here
@@ -622,10 +631,21 @@ class GroundStation:
             "camera": self.camera.info(),
         }
 
+    @staticmethod
+    def _clean(obj):
+        """JSON has no NaN/Infinity: send null for 'not available'."""
+        if isinstance(obj, float) and not math.isfinite(obj):
+            return None
+        if isinstance(obj, dict):
+            return {k: GroundStation._clean(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [GroundStation._clean(v) for v in obj]
+        return obj
+
     def broadcast(self, msg):
         if not self.clients:
             return
-        data = json.dumps(msg, separators=(",", ":"))
+        data = json.dumps(self._clean(msg), separators=(",", ":"))
         for ws in list(self.clients):
             if ws.closed:
                 self.clients.discard(ws)
@@ -717,7 +737,7 @@ def make_app(gcs):
         gcs.clients.add(ws)
         await ws.send_str(json.dumps({"type": "hello", "settings": gcs.settings,
                                       "backend": True}))
-        await ws.send_str(json.dumps(gcs.snapshot()))
+        await ws.send_str(json.dumps(gcs._clean(gcs.snapshot())))
         try:
             async for msg in ws:
                 if msg.type == WSMsgType.TEXT:

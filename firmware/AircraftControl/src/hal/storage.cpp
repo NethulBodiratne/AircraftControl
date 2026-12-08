@@ -83,7 +83,27 @@ void saveMission(uint8_t mission) {
     prefs.end();
   }
 }
+
+bool loadWifi(char* ssid, size_t ssidCap, char* pass, size_t passCap) {
+  Preferences prefs;
+  if (!prefs.begin("wifi", true)) return false;
+  prefs.getString("ssid", ssid, ssidCap);
+  prefs.getString("pass", pass, passCap);
+  prefs.end();
+  return ssid[0] != '\0';
+}
+
+void saveWifi(const char* ssid, const char* pass) {
+  Preferences prefs;
+  if (prefs.begin("wifi", false)) {
+    prefs.putString("ssid", ssid);
+    prefs.putString("pass", pass);
+    prefs.end();
+  }
+}
 #else
+bool loadWifi(char* ssid, size_t, char*, size_t) { ssid[0] = '\0'; return false; }
+void saveWifi(const char*, const char*) {}
 bool loadParams(fc::Params&) { return false; }
 bool saveParams(const fc::Params&) { return false; }
 void eraseParams() {}

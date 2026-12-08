@@ -1,0 +1,331 @@
+// wasm_api.cpp - The real flight core, compiled to WebAssembly for the
+// browser simulator in the ground station (ground/web/static/sim/).
+//
+// It plays the part of app.cpp on the real board: the page hands it sensor
+// samples, it runs fc::FlightController, and the page talks to it only
+// through the telemetry protocol (the same frames a real aircraft sends and
+// accepts). Build: sim/wasm/build.sh
+#include "core/events.h"
+#include "core/fc_types.h"
+#include "core/flight_controller.h"
+#include "core/params.h"
+#include "link/telemetry.h"
+
+#define EXPORT extern "C" __attribute__((visibility("default")))
+
+namespace {
+
+fc::FlightController gFc;
+FcSensorFrame gFrame;
+FcOutputs gOut;
+tlm::GcsLink gLink;
+bool gConsoleArm = false;
+bool gWasArmed = false;
+uint8_t gMission = FC_MISSION_CIRCUIT;
+bool gGcsManual = false;
+
+char gIo[256];  // shared buffer between JavaScript and the core
+
+// Line queue for console replies and event frames.
+const int kQ = 160;
+char gQueue[kQ][120];
+int gHead = 0, gTail = 0;
+
+void push(const char* s) {
+  const int next = (gHead + 1) % kQ;
+  if (next == gTail) gTail = (gTail + 1) % kQ;  // drop the oldest
+  int i = 0;
+  for (; s[i] && i < 118; ++i) gQueue[gHead][i] = s[i];
+  gQueue[gHead][i] = '\0';
+  gHead = next;
+}
+
+// --- tiny formatting helpers (no printf in this build) ---------------------
+struct Str {
+  char b[120];
+  int n;
+  Str() : n(0) { b[0] = '\0'; }
+  Str& s(const char* t) {
+    while (*t && n < 118) b[n++] = *t++;
+    b[n] = '\0';
+    return *this;
+  }
+  Str& i(long v) {
+    char t[12];
+    int k = 0;
+    bool neg = v < 0;
+    unsigned long u = neg ? static_cast<unsigned long>(-v) : static_cast<unsigned long>(v);
+    do { t[k++] = static_cast<char>('0' + u % 10); u /= 10; } while (u && k < 11);
+    if (neg) s("-");
+    while (k) { char c[2] = {t[--k], 0}; s(c); }
+    return *this;
+  }
+  Str& f(float v, int dec) {
+    if (!(v == v)) return s("nan");
+    if (v < 0) { s("-"); v = -v; }
+    long scale = 1;
+    for (int k = 0; k < dec; ++k) scale *= 10;
+    long sc = static_cast<long>(v * scale + 0.5f);
+    i(sc / scale);
+    if (dec) {
+      s(".");
+      long fr = sc % scale;
+      for (long d = scale / 10; d; d /= 10) { char c[2] = {static_cast<char>('0' + (fr / d) % 10), 0}; s(c); }
+    }
+    return *this;
+  }
+};
+
+bool eq(const char* a, const char* b) {
+  while (*a && *a == *b) { ++a; ++b; }
+  return *a == *b;
+}
+
+void onEvent(void*, uint32_t t, fc::EventId id, float value) {
+  char text[64];
+  fc::eventText(id, text, sizeof(text));
+  Str m;
+  m.s(text).s(" ");
+  if (id == fc::EV_PHASE) m.s(fc::phaseName(static_cast<uint8_t>(value)));
+  else m.f(value, 3);
+  char frame[tlm::kMaxLine];
+  if (tlm::encodeEvt(frame, sizeof(frame), t, fc::eventLevel(id), m.b)) push(frame);
+}
+
+void reply(const char* s) {
+  Str m;
+  m.s(s).s("\r\n");
+  push(m.b);
+}
+
+// The subset of the board console (app.cpp handleCommand) that makes sense
+// in the simulator.
+void command(char* line) {
+  char* argv[4] = {0, 0, 0, 0};
+  int argc = 0;
+  for (char* p = line; *p && argc < 4;) {
+    while (*p == ' ') *p++ = '\0';
+    if (!*p) break;
+    argv[argc++] = p;
+    while (*p && *p != ' ') ++p;
+  }
+  if (!argc) return;
+  const char* cmd = argv[0];
+  const bool armed = gOut.armed != 0;
+  if (eq(cmd, "help") || eq(cmd, "?")) {
+    reply("commands (simulator):");
+    reply("  status | calib | mission N | arm yes | disarm");
+    reply("  params | get NAME | set NAME VALUE | save | defaults | aszero");
+  } else if (eq(cmd, "status")) {
+    const FcStatus& s = gFc.status();
+    Str m;
+    m.s("board SIMULATOR (browser)  phase ").s(fc::phaseName(s.phase)).s("  armed ")
+        .i(gOut.armed).s("  mission ").i(gMission).s("  calibrated ").i(s.calibrated);
+    reply(m.b);
+  } else if (eq(cmd, "calib")) {
+    gFc.requestCalibration();
+  } else if (eq(cmd, "mission") && argv[1]) {
+    long m = 0;
+    for (const char* c = argv[1]; *c >= '0' && *c <= '9'; ++c) m = m * 10 + (*c - '0');
+    if (armed || m < 0 || m >= FC_MISSION_COUNT) {
+      reply("refused");
+    } else {
+      gMission = static_cast<uint8_t>(m);
+      Str r;
+      r.s("mission ").i(m);
+      reply(r.b);
+    }
+  } else if (eq(cmd, "arm")) {
+    if (argv[1] && eq(argv[1], "yes")) {
+      gConsoleArm = true;
+      reply("arm requested - PROPELLER WILL SPIN after the warning");
+    } else {
+      reply("type 'arm yes' to confirm");
+    }
+  } else if (eq(cmd, "disarm")) {
+    gConsoleArm = false;
+    gFc.requestDisarm(false);
+  } else if (eq(cmd, "params")) {
+    for (int i = 0; i < fc::paramCount(); ++i) {
+      float v = 0;
+      fc::paramGet(gFc.params(), fc::paramName(i), &v);
+      Str m;
+      m.s(fc::paramName(i)).s(" = ").f(v, 4).s("   # ").s(fc::paramDescription(i));
+      reply(m.b);
+    }
+  } else if (eq(cmd, "get") && argv[1]) {
+    float v;
+    if (fc::paramGet(gFc.params(), argv[1], &v)) {
+      Str m;
+      m.s(argv[1]).s(" = ").f(v, 4);
+      reply(m.b);
+    } else {
+      reply("unknown parameter");
+    }
+  } else if (eq(cmd, "set") && argv[1] && argv[2]) {
+    if (armed) {
+      reply("refused while armed");
+    } else {
+      // tiny strtod
+      const char* c = argv[2];
+      float sign = 1, v = 0, frac = 0.1f;
+      if (*c == '-') { sign = -1; ++c; }
+      bool dot = false, any = false;
+      for (; *c; ++c) {
+        if (*c == '.') { dot = true; continue; }
+        if (*c < '0' || *c > '9') { any = false; break; }
+        any = true;
+        if (!dot) v = v * 10 + (*c - '0');
+        else { v += (*c - '0') * frac; frac *= 0.1f; }
+      }
+      fc::Params backup = gFc.params();
+      if (!any || !fc::paramSet(gFc.params(), argv[1], sign * v)) {
+        reply("unknown parameter or out of range");
+      } else if (!gFc.applyParams()) {
+        gFc.params() = backup;
+        gFc.applyParams();
+        reply("rejected: inconsistent with other parameters");
+      } else {
+        reply("ok (not saved - use 'save')");
+      }
+    }
+  } else if (eq(cmd, "save")) {
+    reply("saved (simulator: kept until the page is reloaded)");
+  } else if (eq(cmd, "defaults")) {
+    if (!armed) {
+      fc::loadDefaultParams(gFc.params());
+      gFc.applyParams();
+      reply("defaults restored");
+    }
+  } else if (eq(cmd, "aszero")) {
+    reply("airspeed zeroed");
+  } else if (eq(cmd, "tlm") || eq(cmd, "wifi") || eq(cmd, "servotest") || eq(cmd, "sensors")) {
+    reply("not needed in the simulator");
+  } else {
+    reply("unknown command - type help");
+  }
+}
+
+}  // namespace
+
+EXPORT char* fc_io() { return gIo; }
+
+EXPORT void fc_init() {
+  gFc.setEventSink(onEvent, nullptr);
+  gFc.begin();
+  for (int i = 0; i < FC_RC_CHANNELS; ++i) gFrame.rc_us[i] = 1500;
+  gFrame.rc_us[2] = 1000;
+  gFrame.rc_us[4] = 1000;
+}
+
+EXPORT void fc_set_imu(float gx, float gy, float gz, float ax, float ay, float az, int ok) {
+  gFrame.gyro[0] = gx; gFrame.gyro[1] = gy; gFrame.gyro[2] = gz;
+  gFrame.accel[0] = ax; gFrame.accel[1] = ay; gFrame.accel[2] = az;
+  gFrame.imu_ok = ok ? 1 : 0;
+  gFrame.imu_new = ok ? 1 : 0;
+}
+EXPORT void fc_set_baro(float pa, float tc, int ok, int isNew) {
+  gFrame.baro_pressure_pa = pa; gFrame.baro_temp_c = tc;
+  gFrame.baro_ok = ok ? 1 : 0; gFrame.baro_new = isNew ? 1 : 0;
+}
+EXPORT void fc_set_range(float m, int ok, int isNew, int inLimits) {
+  gFrame.range_m = m; gFrame.range_ok = ok ? 1 : 0;
+  gFrame.range_new = isNew ? 1 : 0; gFrame.range_in_limits = inLimits ? 1 : 0;
+}
+EXPORT void fc_set_airspeed(float dp, int ok, int isNew) {
+  gFrame.diff_pressure_pa = dp; gFrame.airspeed_ok = ok ? 1 : 0;
+  gFrame.airspeed_new = isNew ? 1 : 0;
+}
+EXPORT void fc_set_battery(float v, int ok) {
+  gFrame.battery_v = v * gFc.params().batt_scale;
+  gFrame.battery_ok = ok ? 1 : 0;
+}
+EXPORT float fc_param(const char* name) {
+  float v = 0;
+  fc::paramGet(gFc.params(), name, &v);
+  return v;
+}
+
+// One control cycle. now_us: simulation time. Returns 1 while armed.
+EXPORT int fc_step(uint32_t nowUs) {
+  const uint32_t ms = nowUs / 1000u;
+  gFrame.rc_ok = 0;  // no RC receiver in the simulator
+  gGcsManual = gLink.applyToFrame(gFrame, ms);
+  if (!gFrame.rc_ok) {
+    for (int i = 0; i < FC_RC_CHANNELS; ++i) gFrame.rc_us[i] = 1500;
+    gFrame.rc_us[2] = 1000;
+    gFrame.rc_us[4] = 1000;
+  }
+  gFrame.mission_select = gMission;
+  gFrame.arm_request = gConsoleArm ? 1 : 0;
+  gFc.update(gFrame, nowUs, gOut);
+  if (gWasArmed && !gOut.armed) gConsoleArm = false;
+  gWasArmed = gOut.armed != 0;
+  return gOut.armed;
+}
+
+// Outputs: 0 aileron L, 1 aileron R, 2 elevator, 3 rudder (deg), 4 throttle.
+EXPORT float fc_out(int i) {
+  switch (i) {
+    case 0: return gOut.aileron_left_deg;
+    case 1: return gOut.aileron_right_deg;
+    case 2: return gOut.elevator_deg;
+    case 3: return gOut.rudder_deg;
+    case 4: return gOut.throttle;
+    default: return 0.0f;
+  }
+}
+
+// Encodes telemetry message `msg` (tlm::MsgId) into fc_io(); returns length.
+EXPORT int fc_tlm(int msg, float cpuPct) {
+  const FcStatus& st = gFc.status();
+  const size_t c = sizeof(gIo);
+  switch (msg) {
+    case tlm::MSG_SYS: {
+      tlm::LinkInfo li;
+      li.batt_warn_v = gFc.params().batt_warn_v;
+      li.batt_crit_v = gFc.params().batt_crit_v;
+      li.gcs_manual = gGcsManual ? 1 : 0;
+      li.cpu_pct = cpuPct;
+      return static_cast<int>(tlm::encodeSys(gIo, c, st, gOut, gFrame, li));
+    }
+    case tlm::MSG_ATT: return static_cast<int>(tlm::encodeAtt(gIo, c, st, gFrame));
+    case tlm::MSG_ALT: return static_cast<int>(tlm::encodeAlt(gIo, c, st, gFrame));
+    case tlm::MSG_OUT: return static_cast<int>(tlm::encodeOut(gIo, c, st, gOut));
+    case tlm::MSG_IMU: return static_cast<int>(tlm::encodeImu(gIo, c, st, gFrame));
+    case tlm::MSG_RC: return static_cast<int>(tlm::encodeRc(gIo, c, st, gFrame));
+    case tlm::MSG_SEN: return static_cast<int>(tlm::encodeSen(gIo, c, st, gFrame));
+    case tlm::MSG_CAL: return static_cast<int>(tlm::encodeCal(gIo, c, st, gFc.calStatus()));
+    default: return 0;
+  }
+}
+
+// A ground-station frame (or a typed console line) placed in fc_io().
+EXPORT int fc_rx(uint32_t nowMs) {
+  gIo[sizeof(gIo) - 1] = '\0';
+  if (gIo[0] != '$') {
+    command(gIo);
+    return 0;
+  }
+  char cmd[64];
+  const int kind = gLink.onLine(gIo, nowMs, cmd, sizeof(cmd));
+  if (kind == tlm::GCS_COMMAND) {
+    char copy[64];
+    for (int i = 0; i < 64; ++i) copy[i] = cmd[i];
+    command(copy);
+    char ack[tlm::kMaxLine];
+    if (tlm::encodeAck(ack, sizeof(ack), cmd, true, "done")) push(ack);
+  }
+  return kind;
+}
+
+// Pops the next outgoing line (event frame, ACK or console text) into
+// fc_io(); returns its length, 0 when empty.
+EXPORT int fc_tx() {
+  if (gTail == gHead) return 0;
+  int n = 0;
+  for (; gQueue[gTail][n]; ++n) gIo[n] = gQueue[gTail][n];
+  gIo[n] = '\0';
+  gTail = (gTail + 1) % kQ;
+  return n;
+}

@@ -29,7 +29,7 @@ $TYPE,field1,field2,...*HH\r\n
 |---|---|---|
 | USB cable | 115200 | Bench work. The flight controller starts streaming when the ground station sends its first heartbeat. It stops 5 s after the last one, so the Arduino serial monitor stays readable. |
 | Telemetry radio (SiK 433/915 MHz etc.) | 57600 | Set `TELEM_UART 1` in `board_config.h`. Nano ESP32 pins RX0/TX0, ESP32 DevKit RX 39 / TX 15, Mega Serial1. Streams all the time so you can see the plane even if the uplink fails. The XIAO ESP32-S3 has no free pins for this. |
-| UDP | GCS listens on 14560, aircraft on 14561 | Simulator (`sim/sil.py --gcs`), or later an aircraft on Wi-Fi. |
+| Wi-Fi (UDP) | GCS listens on 14560, aircraft on 14561 | `TELEM_UART 2`, ESP32 only: no radio to buy. The plane is an access point "AircraftControl" (password `flyplane1`, change with `wifi ap NEWPASSWORD`), or joins a hotspot with `wifi join SSID PASSWORD`. It broadcasts until it hears the ground station, then sends straight to it. Also used by the PC simulator (`sim/sil.py --gcs`). |
 
 Rate profiles (one frame per control cycle at most, so a slow port can never
 stall the 200 Hz loop):
@@ -41,7 +41,7 @@ stall the 200 Hz loop):
 | ALT, OUT | 5 Hz | 10 Hz |
 | IMU | 5 Hz | 25 Hz |
 | RC | 2 Hz | 5 Hz |
-| SEN | 1 Hz | 2 Hz |
+| SEN, CAL | 1 Hz | 2 Hz |
 
 The radio profile uses about 2 kB/s of the ~5.7 kB/s a 57600-baud radio
 carries. Console command: `tlm usb` / `tlm radio` / `tlm on|off|auto`.
@@ -59,7 +59,8 @@ Angles are in degrees with the aerospace sign conventions from
 | `ALT` | t_ms, alt, alt_sp, agl (m), vz (m/s, up +), airspeed (m/s, −1 = no sensor), range_m, range_valid |
 | `SEN` | t_ms, baro_pa, baro_temp_c, baro_ok, range_ok, diff_pa, airspeed_ok, battery_ok, imu_ok |
 | `OUT` | t_ms, armed, throttle (0..1), ail_l, ail_r, elev, rud (deg), us_ail_l, us_ail_r, us_elev, us_rud, us_esc |
-| `SYS` | t_ms, phase, mission (latched), mission_select, armed, airborne, calibrated, faults (hex), batt_v, batt_warn_v, batt_crit_v, loop_ms, rc_ok, gcs_manual |
+| `SYS` | t_ms, phase, mission (latched), mission_select, armed, airborne, calibrated, faults (hex), batt_v, batt_warn_v, batt_crit_v, loop_ms, rc_ok, gcs_manual, cpu_pct (share of each control period spent working; `nan` in simulators) |
+| `CAL` | t_ms, mask, done (bits: 1 trim, 2 throttle, 4 roll, 8 pitch), p_trim, p_thr, p_roll, p_pitch (progress %), test (0, 1 roll doublet, 2 pitch doublet), trim_roll, trim_pitch, thr_cruise, roll_eff, pitch_eff (rad/s per unit effort), roll_ratio, pitch_ratio (gain scale applied) — see [inflight-calibration.md](inflight-calibration.md) |
 | `RC` | t_ms, rc_ok, ch1..ch6 (µs) |
 | `EVT` | t_ms, level (0 info, 1 warn, 2 error), text |
 | `ACK` | cmd, ok, text (reply to a `CMD`) |
@@ -76,7 +77,9 @@ these as soon as they arrive:
 
 Fault bits (`faults`): 0 IMU, 1 BARO, 2 RANGE, 3 AIRSPEED, 4 BATT_LOW,
 5 BATT_CRIT, 6 RC_LOST, 7 UPSET, 8 TAKEOFF_ABORT, 9 FLIGHT_TIME, 10 CONFIG,
-11 NOT_LEVEL.
+11 NOT_LEVEL, 12 LOW_ENERGY (elevator at full nose-up while not climbing:
+stall risk; the flight controller rolls wings level and adds power; clears
+itself when recovered).
 
 ## Ground station → aircraft
 
@@ -89,7 +92,10 @@ Fault bits (`faults`): 0 IMU, 1 BARO, 2 RANGE, 3 AIRSPEED, 4 BATT_LOW,
 ### Manual control safety rules
 
 Manual frames are turned into RC pulse widths (`tlm::manualToRc`) and enter
-the flight core through the same path as a real RC receiver. All of the
+the flight core through the same path as a real RC receiver. The rules are
+implemented once, in `tlm::GcsLink` (`link/telemetry.cpp`), which the
+firmware and the browser simulator both use (unit-tested in
+`tests/test_main.cpp`). All of the
 existing pilot-override logic therefore applies unchanged:
 
 1. **A real RC receiver with signal always has priority.** Ground-station

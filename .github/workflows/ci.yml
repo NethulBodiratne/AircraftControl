@@ -24,6 +24,11 @@ jobs:
         run: python3 sim/regression.py --monte-carlo 20
       - name: Ground-station link against the simulator
         run: python3 tests/test_gcs_link.py
+      - name: Browser simulator (flight core compiled to WebAssembly)
+        run: |
+          sudo apt-get install -y clang lld
+          sim/wasm/build.sh
+          node tests/test_browser_sim.js
 
   firmware:
     runs-on: ubuntu-latest

@@ -24,6 +24,10 @@
 #if defined(ARDUINO_ARCH_AVR)
 #include <avr/wdt.h>
 #endif
+#if TELEM_UART == 2
+#include <WiFi.h>
+#include <WiFiUdp.h>
+#endif
 
 namespace {
 
@@ -47,27 +51,73 @@ uint32_t gServoTestStartMs = 0;
 uint32_t gCycle = 0;
 uint32_t gNextCycleUs = 0;
 uint32_t gMaxLoopUs = 0;
+float gCpuPct = 0.0f;       // share of the control period spent working (filtered)
 bool gWasArmed = false;
 const uint32_t kPeriodUs = 1000000UL / CONTROL_RATE_HZ;
 
 // ---- Ground-station link ----
 #if TELEM_UART == 1
 #define TLM_PORT Serial1
-#else
+#elif TELEM_UART == 0
 #define TLM_PORT Serial
 #endif
 tlm::Scheduler gTlmSched;
+tlm::GcsLink gLink;              // heartbeat + manual-control rules (shared code)
 enum TlmMode { TLM_AUTO = 0, TLM_ON, TLM_OFF };
 TlmMode gTlmMode = TLM_AUTO;
-uint32_t gLastHbMs = 0;          // last valid frame from the ground station
-uint32_t gLastManMs = 0;         // last manual-control frame
-tlm::GcsMessage gGcsMan;         // latest manual-control frame
-bool gGcsManualSeen = false;     // ground station has taken control this boot
 bool gGcsManualActive = false;   // ground station is flying right now
 uint32_t gTlmDropped = 0;        // frames skipped because the port was busy
-const uint32_t kGcsLinkTimeoutMs = 1000;  // no frames -> link lost
-const uint32_t kGcsManTimeoutMs = 500;    // no stick frames -> back to auto
 const uint32_t kTlmAutoTimeoutMs = 5000;  // USB: stop streaming without a GCS
+uint32_t gAszeroUntilMs = 0;     // airspeed re-zero in progress until then
+
+#if TELEM_UART == 2
+// ---- Wi-Fi: UDP to the ground station (port 14560), listen on 14561 ----
+WiFiUDP gUdp;
+IPAddress gGcsIp;
+bool gGcsIpKnown = false;
+const uint16_t kUdpGcsPort = 14560, kUdpAircraftPort = 14561;
+char gWifiSsid[33] = "", gWifiPass[65] = "";
+
+void wifiStart() {
+  WiFi.persistent(false);
+  WiFi.setSleep(false);  // power save adds 100+ ms latency
+  if (gWifiSsid[0]) {
+    // Join a network: phone hotspot, laptop hotspot or a field router.
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(true);
+    WiFi.begin(gWifiSsid, gWifiPass);
+  } else {
+    // Default: the plane is the access point. Join "AircraftControl" from
+    // the laptop/phone (password below) and the plane is 192.168.4.1.
+    WiFi.mode(WIFI_AP);
+    WiFi.softAP("AircraftControl", gWifiPass[0] ? gWifiPass : "flyplane1");
+  }
+  gUdp.begin(kUdpAircraftPort);
+  gGcsIpKnown = false;
+}
+
+void wifiStatus() {
+  if (WiFi.getMode() == WIFI_AP) {
+    Serial.print(F("wifi: access point 'AircraftControl', IP "));
+    Serial.print(WiFi.softAPIP());
+    Serial.print(F(", clients "));
+    Serial.println(WiFi.softAPgetStationNum());
+  } else {
+    Serial.print(F("wifi: joining '"));
+    Serial.print(gWifiSsid);
+    Serial.print(WiFi.status() == WL_CONNECTED ? F("' connected, IP ") : F("' not connected "));
+    if (WiFi.status() == WL_CONNECTED) {
+      Serial.print(WiFi.localIP());
+      Serial.print(F(", signal "));
+      Serial.print(WiFi.RSSI());
+      Serial.print(F(" dBm"));
+    }
+    Serial.println();
+  }
+  Serial.print(F("ground station: "));
+  if (gGcsIpKnown) Serial.println(gGcsIp); else Serial.println(F("not heard yet (broadcasting)"));
+}
+#endif
 
 // --------------------------------------------------------------------------
 // Event output: console + flight log
@@ -186,8 +236,10 @@ void readSensors() {
     if (gAirspeed.read(&dp)) {
       gFrame.diff_pressure_pa = dp;
       gFrame.airspeed_new = 1;
-      // Zero the pitot during the first seconds after power-up (motor off).
-      if (millis() < 4000) gAirspeed.accumulateZero(gAirspeed.lastRawPa());
+      // Zero the pitot during the first seconds after power-up (motor off),
+      // or when asked to ("aszero").
+      if (millis() < 4000 || millis() < gAszeroUntilMs)
+        gAirspeed.accumulateZero(gAirspeed.lastRawPa());
     }
   }
   static bool zeroed = false;
@@ -195,35 +247,24 @@ void readSensors() {
     gAirspeed.finishZero();
     zeroed = true;
   }
+  if (gAszeroUntilMs && millis() >= gAszeroUntilMs) {
+    gAirspeed.finishZero();
+    gAszeroUntilMs = 0;
+    Serial.println(F("airspeed zeroed"));
+  }
   gFrame.airspeed_ok = (gAirspeedPresent && gAirspeed.ok() && zeroed) ? 1 : 0;
 
   if ((gCycle % div50) == 3 % (div50 ? div50 : 1)) {
-    gFrame.battery_v = readBatteryVolts();
+    gFrame.battery_v = readBatteryVolts() * gFc.params().batt_scale;
   }
   gFrame.battery_ok = gFrame.battery_v > 2.0f ? 1 : 0;
 
   gFrame.rc_ok = gRc.read(gFrame.rc_us, FC_RC_CHANNELS) ? 1 : 0;
 
   // Ground-station manual control enters through the RC path, so the flight
-  // core's existing pilot-override and RC-loss logic applies unchanged:
-  //  * a real RC receiver, when it has signal, always has priority;
-  //  * stick frames stop for 0.5 s  -> mode switch AUTO (orbit, hold altitude);
-  //  * all frames stop for 1 s      -> "RC lost": failsafe landing if the
-  //                                    ground station was flying.
-  // Nothing is injected until the ground station first asks for manual
-  // control, so a flaky telemetry link never affects an autonomous mission.
-  gGcsManualActive = false;
-  if (!gFrame.rc_ok && gGcsManualSeen) {
-    const uint32_t ms = millis();
-    const bool linkAlive = gLastHbMs != 0 && (ms - gLastHbMs) < kGcsLinkTimeoutMs;
-    if (linkAlive) {
-      tlm::GcsMessage m = gGcsMan;
-      if (gLastManMs == 0 || (ms - gLastManMs) >= kGcsManTimeoutMs) m.manual_enable = 0;
-      tlm::manualToRc(m, gFrame.rc_us);
-      gFrame.rc_ok = 1;
-      gGcsManualActive = m.manual_enable != 0;
-    }
-  }
+  // core's pilot-override and RC-loss logic applies unchanged (rules in
+  // tlm::GcsLink::applyToFrame and docs/telemetry-protocol.md).
+  gGcsManualActive = gLink.applyToFrame(gFrame, millis());
   gFrame.mission_select = readMissionSwitches();
   gFrame.arm_request =
       ((PIN_ARM_SWITCH >= 0 && digitalRead(PIN_ARM_SWITCH) == LOW) ||
@@ -313,15 +354,29 @@ void printTelemetryAvr() {
 bool telemetryActive() {
   if (gTlmMode == TLM_ON) return true;
   if (gTlmMode == TLM_OFF) return false;
-#if TELEM_UART == 1
-  return true;  // radio: always stream so the plane is visible even if the uplink fails
+#if TELEM_UART == 1 || TELEM_UART == 2
+  return true;  // radio / Wi-Fi: always stream so the plane stays visible
 #else
-  return gLastHbMs != 0 && (millis() - gLastHbMs) < kTlmAutoTimeoutMs;
+  return gLink.heard(millis(), kTlmAutoTimeoutMs);
 #endif
 }
 
 void sendTelemetryFrame(const char* buf, size_t len, bool important) {
   if (len == 0) return;
+#if TELEM_UART == 2
+  (void)important;
+  // One small UDP packet per frame; broadcast until the ground station has
+  // been heard, then straight to it.
+  if (WiFi.getMode() == WIFI_STA && WiFi.status() != WL_CONNECTED) return;
+  const IPAddress dest = gGcsIpKnown ? gGcsIp
+      : (WiFi.getMode() == WIFI_AP ? WiFi.softAPBroadcastIP() : WiFi.broadcastIP());
+  if (gUdp.beginPacket(dest, kUdpGcsPort)) {
+    gUdp.write(reinterpret_cast<const uint8_t*>(buf), len);
+    if (!gUdp.endPacket()) ++gTlmDropped;
+  } else {
+    ++gTlmDropped;
+  }
+#else
   // Never block the control loop on a slow port. availableForWrite() == 0
   // can also mean "not implemented" on some cores, so only trust non-zero.
   const int room = TLM_PORT.availableForWrite();
@@ -330,6 +385,7 @@ void sendTelemetryFrame(const char* buf, size_t len, bool important) {
     return;
   }
   TLM_PORT.write(reinterpret_cast<const uint8_t*>(buf), len);
+#endif
 }
 
 void pollTelemetry() {
@@ -346,6 +402,7 @@ void pollTelemetry() {
       li.batt_warn_v = gFc.params().batt_warn_v;
       li.batt_crit_v = gFc.params().batt_crit_v;
       li.gcs_manual = gGcsManualActive ? 1 : 0;
+      li.cpu_pct = gCpuPct;
       n = tlm::encodeSys(buf, sizeof(buf), s, gOut, gFrame, li);
       break;
     }
@@ -355,6 +412,7 @@ void pollTelemetry() {
     case tlm::MSG_IMU: n = tlm::encodeImu(buf, sizeof(buf), s, gFrame); break;
     case tlm::MSG_RC: n = tlm::encodeRc(buf, sizeof(buf), s, gFrame); break;
     case tlm::MSG_SEN: n = tlm::encodeSen(buf, sizeof(buf), s, gFrame); break;
+    case tlm::MSG_CAL: n = tlm::encodeCal(buf, sizeof(buf), s, gFc.calStatus()); break;
     default: break;
   }
   sendTelemetryFrame(buf, n, false);
@@ -364,18 +422,12 @@ void pollTelemetry() {
 void handleCommand(char* line);
 
 void handleGcsLine(const char* line) {
-  tlm::GcsMessage m;
-  if (!tlm::parseGcsLine(line, m)) return;  // corrupted: ignore silently
-  const uint32_t ms = millis();
-  gLastHbMs = ms;  // any valid frame proves the link is alive
-  if (m.kind == tlm::GCS_MANUAL) {
-    gGcsMan = m;
-    gLastManMs = ms;
-    if (m.manual_enable) gGcsManualSeen = true;
-  } else if (m.kind == tlm::GCS_COMMAND) {
-    char cmd[sizeof(m.command)];
-    memcpy(cmd, m.command, sizeof(cmd));
-    handleCommand(m.command);  // replies on the USB console as usual
+  char cmd[64];
+  // Corrupted frames return GCS_NONE and are ignored silently.
+  if (gLink.onLine(line, millis(), cmd, sizeof(cmd)) == tlm::GCS_COMMAND) {
+    char copy[sizeof(cmd)];
+    memcpy(copy, cmd, sizeof(cmd));
+    handleCommand(copy);  // replies on the USB console as usual
     char buf[tlm::kMaxLine];
     sendTelemetryFrame(buf, tlm::encodeAck(buf, sizeof(buf), cmd, true, "done"), true);
   }
@@ -440,6 +492,10 @@ void printHelp() {
   Serial.println(F("  mission N        0 none,1 calib,2 taxi,3 circuit,4 orbit"));
   Serial.println(F("  arm yes | disarm bench arming (MOTOR WILL RUN!)"));
   Serial.println(F("  tlm on|off|auto | tlm usb|radio   ground-station link"));
+  Serial.println(F("  aszero           re-zero the airspeed sensor (no wind on it)"));
+#if TELEM_UART == 2
+  Serial.println(F("  wifi | wifi ap [PASSWORD] | wifi join SSID PASSWORD"));
+#endif
 #if FC_PARAM_TABLE
   Serial.println(F("  params | get NAME | set NAME VALUE | save | defaults"));
 #endif
@@ -500,6 +556,30 @@ void handleCommand(char* line) {
     else if (!strcmp(a1, "radio")) gTlmSched.setProfile(tlm::PROFILE_RADIO);
     Serial.print(F("telemetry ")); Serial.print(telemetryActive() ? F("on") : F("off"));
     Serial.print(F(", dropped frames ")); Serial.println(gTlmDropped);
+  } else if (!strcmp(cmd, "aszero")) {
+    if (!gAirspeedPresent) Serial.println(F("no airspeed sensor"));
+    else if (armed) Serial.println(F("refused while armed"));
+    else {
+      gAszeroUntilMs = millis() + 3000;
+      Serial.println(F("zeroing airspeed for 3 s - keep wind off the pitot"));
+    }
+#if TELEM_UART == 2
+  } else if (!strcmp(cmd, "wifi")) {
+    if (a1 && !strcmp(a1, "ap")) {
+      gWifiSsid[0] = '\0';
+      strncpy(gWifiPass, a2 ? a2 : "", sizeof(gWifiPass) - 1);
+      if (gWifiPass[0] && strlen(gWifiPass) < 8) { Serial.println(F("password needs 8+ characters")); return; }
+      hal::saveWifi(gWifiSsid, gWifiPass);
+      wifiStart();
+    } else if (a1 && !strcmp(a1, "join") && a2) {
+      char* pass = strtok(nullptr, " ");
+      strncpy(gWifiSsid, a2, sizeof(gWifiSsid) - 1);
+      strncpy(gWifiPass, pass ? pass : "", sizeof(gWifiPass) - 1);
+      hal::saveWifi(gWifiSsid, gWifiPass);
+      wifiStart();
+    }
+    wifiStatus();
+#endif
   } else if (!strcmp(cmd, "disarm")) {
     gConsoleArm = false;
     gFc.requestDisarm(false);
@@ -513,8 +593,11 @@ void handleCommand(char* line) {
     }
   } else if (!strcmp(cmd, "get") && a1) {
     float v;
-    if (fc::paramGet(gFc.params(), a1, &v)) Serial.println(v, 4);
-    else Serial.println(F("unknown parameter"));
+    if (fc::paramGet(gFc.params(), a1, &v)) {
+      Serial.print(a1); Serial.print(F(" = ")); Serial.println(v, 4);  // parsed by the GCS
+    } else {
+      Serial.println(F("unknown parameter"));
+    }
   } else if (!strcmp(cmd, "set") && a1 && a2) {
     if (armed) {
       Serial.println(F("refused while armed"));
@@ -571,6 +654,31 @@ void pollConsole() {
       gLine[gLineLen++] = c;
     }
   }
+#if TELEM_UART == 2
+  // Ground-station frames over UDP (several lines per packet are fine).
+  int n = gUdp.parsePacket();
+  while (n > 0) {
+    gGcsIp = gUdp.remoteIP();
+    gGcsIpKnown = true;
+    static tlm::LineAssembler udp;
+    char chunk[64];
+    while (n > 0) {
+      const int got = gUdp.read(reinterpret_cast<uint8_t*>(chunk), sizeof(chunk));
+      if (got <= 0) break;
+      n -= got;
+      for (int i = 0; i < got; ++i) {
+        if (udp.feed(chunk[i])) {
+          char line[tlm::kMaxLine];
+          strncpy(line, udp.line(), sizeof(line) - 1);
+          line[sizeof(line) - 1] = '\0';
+          dispatchLine(line);
+        }
+      }
+    }
+    udp.feed('\n');  // a packet always ends a line
+    n = gUdp.parsePacket();
+  }
+#endif
 #if TELEM_UART == 1
   static tlm::LineAssembler radio;
   while (Serial1.available()) {
@@ -597,6 +705,10 @@ void setup() {
   Serial1.begin(TELEM_BAUD);
 #endif
   gTlmSched.setProfile(tlm::PROFILE_RADIO);
+#elif TELEM_UART == 2
+  hal::loadWifi(gWifiSsid, sizeof(gWifiSsid), gWifiPass, sizeof(gWifiPass));
+  wifiStart();                     // the Wi-Fi stack runs on the other core
+  gTlmSched.setProfile(tlm::PROFILE_USB);
 #else
   gTlmSched.setProfile(tlm::PROFILE_USB);
 #endif
@@ -717,4 +829,5 @@ void loop() {
   ++gCycle;
   const uint32_t used = micros() - now;
   if (used > gMaxLoopUs) gMaxLoopUs = used;
+  gCpuPct += (100.0f * used / kPeriodUs - gCpuPct) * 0.01f;
 }

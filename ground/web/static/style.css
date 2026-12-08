@@ -222,3 +222,21 @@ body.sun #console-out { background: #0b1220; }
   .grid2, .grid3 { grid-template-columns: 1fr; }
   .span2 { grid-column: auto; }
 }
+
+/* ---- master warning / caution annunciators ---- */
+.annun { font: 800 10px/1.05 var(--sans); letter-spacing: .5px; padding: 4px 8px; border-radius: 6px; background: #1b1f26; color: #5a6270; border: 1px solid #333a45; }
+body.sun .annun { background: #e6e9ee; color: #9aa3ae; }
+.annun.on.warn-a { color: #ff6b6b; border-color: #ff6b6b; }
+.annun.on.caut-a { color: #ffb020; border-color: #ffb020; }
+.annun.lit.warn-a { background: #d61f1f; color: #fff; border-color: #ff6b6b; animation: blink .9s infinite; }
+.annun.lit.caut-a { background: #e09000; color: #111; border-color: #ffc24a; animation: blink 1.4s infinite; }
+/* ---- simulator panel ---- */
+#simpanel { position: fixed; right: 14px; top: 64px; width: 410px; max-width: calc(100vw - 28px); max-height: calc(100vh - 90px); overflow: auto; z-index: 19; box-shadow: 0 10px 40px rgba(0,0,0,.45); }
+#simpanel details { border-top: 1px solid var(--line); padding: 6px 0; }
+#simpanel summary { cursor: pointer; font-weight: 700; font-size: 13px; }
+.simgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; margin-top: 6px; font-size: 12.5px; }
+.simgrid label { display: flex; flex-direction: column; gap: 2px; }
+.simgrid label.chk, label.chk { flex-direction: row; align-items: center; gap: 6px; display: flex; margin: 3px 0; }
+.simgrid input[type=range] { width: 100%; }
+hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
+@media (max-width: 1750px) { #top .brand small { display: none; } #top { gap: 6px; } .pill { padding: 3px 8px; } }

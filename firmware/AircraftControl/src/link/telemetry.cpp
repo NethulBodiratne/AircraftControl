@@ -255,6 +255,7 @@ size_t encodeSys(char* buf, size_t cap, const FcStatus& s, const FcOutputs& o,
   w.addFloat(s.loop_dt_ms, 2);
   w.addUInt(f.rc_ok);
   w.addUInt(li.gcs_manual);
+  w.addFloat(li.cpu_pct, 0);
   return w.finish();
 }
 
@@ -264,6 +265,24 @@ size_t encodeRc(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f
   w.addUInt(s.time_ms);
   w.addUInt(f.rc_ok);
   for (int i = 0; i < FC_RC_CHANNELS; ++i) w.addUInt(f.rc_us[i]);
+  return w.finish();
+}
+
+size_t encodeCal(char* buf, size_t cap, const FcStatus& s, const fc::CalStatus& c) {
+  FrameWriter w(buf, cap);
+  w.begin("CAL");
+  w.addUInt(s.time_ms);
+  w.addUInt(c.mask);
+  w.addUInt(c.done);
+  for (int i = 0; i < 4; ++i) w.addUInt(c.progress[i]);
+  w.addUInt(c.test);
+  w.addFloat(c.trim_roll, 3);
+  w.addFloat(c.trim_pitch, 3);
+  w.addFloat(c.thr_cruise, 3);
+  w.addFloat(c.roll_eff, 2);
+  w.addFloat(c.pitch_eff, 2);
+  w.addFloat(c.roll_ratio, 2);
+  w.addFloat(c.pitch_ratio, 2);
   return w.finish();
 }
 
@@ -293,9 +312,9 @@ Scheduler::Scheduler() {
 }
 
 void Scheduler::setProfile(Profile p) {
-  //                              SYS  ATT  ALT  OUT  IMU   RC   SEN
-  static const uint16_t radio[] = {500, 100, 200, 200, 200, 500, 1000};
-  static const uint16_t usb[]   = {250,  40, 100, 100,  40, 200,  500};
+  //                              SYS  ATT  ALT  OUT  IMU   RC   SEN   CAL
+  static const uint16_t radio[] = {500, 100, 200, 200, 200, 500, 1000, 1000};
+  static const uint16_t usb[]   = {250,  40, 100, 100,  40, 200,  500,  500};
   const uint16_t* t = (p == PROFILE_USB) ? usb : radio;
   for (int i = 0; i < MSG_COUNT; ++i) interval_[i] = t[i];
 }
@@ -415,6 +434,34 @@ void manualToRc(const GcsMessage& m, uint16_t rc_us[FC_RC_CHANNELS]) {
   rc_us[3] = static_cast<uint16_t>(1500.0f + 500.0f * m.yaw + 0.5f);
   rc_us[4] = m.manual_enable ? 2000 : 1000;
   rc_us[5] = 1500;
+}
+
+// ---------------------------------------------------------------------------
+GcsKind GcsLink::onLine(const char* line, uint32_t nowMs, char* cmd, size_t cmdCap) {
+  GcsMessage m;
+  if (!parseGcsLine(line, m)) return GCS_NONE;
+  lastRxMs_ = nowMs ? nowMs : 1;  // any valid frame proves the link is alive
+  if (m.kind == GCS_MANUAL) {
+    man_ = m;
+    lastManMs_ = lastRxMs_;
+    if (m.manual_enable) seen_ = true;
+  } else if (m.kind == GCS_COMMAND && cmd && cmdCap) {
+    strncpy(cmd, m.command, cmdCap - 1);
+    cmd[cmdCap - 1] = '\0';
+  }
+  return m.kind;
+}
+
+bool GcsLink::applyToFrame(FcSensorFrame& f, uint32_t nowMs) {
+  active_ = false;
+  if (f.rc_ok || !seen_) return false;
+  if (!heard(nowMs, kGcsLinkTimeoutMs)) return false;  // rc_ok stays 0
+  GcsMessage m = man_;
+  if (lastManMs_ == 0 || (nowMs - lastManMs_) >= kGcsManTimeoutMs) m.manual_enable = 0;
+  manualToRc(m, f.rc_us);
+  f.rc_ok = 1;
+  active_ = m.manual_enable != 0;
+  return active_;
 }
 
 }  // namespace tlm

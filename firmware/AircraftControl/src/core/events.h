@@ -39,7 +39,14 @@
   X(EV_FLIGHT_TIME, 1, "max flight time reached, landing")               \
   X(EV_CEILING, 1, "altitude ceiling reached, m")                        \
   X(EV_MOVING_WHILE_PARKED, 1, "aircraft moving while it should be still") \
-  X(EV_MISSION_DONE, 0, "mission complete")
+  X(EV_MISSION_DONE, 0, "mission complete")                              \
+  X(EV_LOW_ENERGY, 2, "LOW ENERGY - stall risk, wings level + power")    \
+  X(EV_LOW_ENERGY_CLEARED, 0, "low energy cleared")                     \
+  X(EV_CAL_TRIM_DONE, 0, "in-flight cal: trims learned, roll")          \
+  X(EV_CAL_THR_DONE, 0, "in-flight cal: cruise throttle")               \
+  X(EV_CAL_ROLL_DONE, 0, "in-flight cal: roll gains scaled x")          \
+  X(EV_CAL_PITCH_DONE, 0, "in-flight cal: pitch gains scaled x")        \
+  X(EV_CAL_COMPLETE, 0, "in-flight calibration complete - save to keep")
 
 namespace fc {
 

@@ -11,14 +11,15 @@ FC_RC_CHANNELS = 6
 
 PHASES = ["BOOT", "CALIB", "DISARM", "ARMING", "TAXI", "TOROLL", "CLIMB",
           "CRUISE", "ORBIT", "APPRCH", "FLARE", "ROLLOUT", "RECOVER", "EMLAND",
-          "GLIDEFS", "MANUAL", "LANDED"]
+          "GLIDEFS", "MANUAL", "LANDED", "TUNE"]
 PHASE = {name: i for i, name in enumerate(PHASES)}
 
-MISSIONS = {"none": 0, "calibrate": 1, "taxi": 2, "circuit": 3, "orbit": 4}
+MISSIONS = {"none": 0, "calibrate": 1, "taxi": 2, "circuit": 3, "orbit": 4,
+            "tune": 5}
 
 FAULT_BITS = ["IMU", "BARO", "RANGE", "AIRSPEED", "BATT_LOW", "BATT_CRIT",
               "RC_LOST", "UPSET", "TAKEOFF_ABORT", "FLIGHT_TIME", "CONFIG",
-              "NOT_LEVEL"]
+              "NOT_LEVEL", "LOW_ENERGY"]
 
 
 def fault_names(bits):
@@ -205,7 +206,7 @@ class FlightCore:
 
 
 # --- Ground-station link (same C++ encoder/parser as the firmware) ----------
-TLM_MSGS = ["SYS", "ATT", "ALT", "OUT", "IMU", "RC", "SEN"]
+TLM_MSGS = ["SYS", "ATT", "ALT", "OUT", "IMU", "RC", "SEN", "CAL"]
 GCS_KINDS = {1: "HB", 2: "MAN", 3: "CMD"}
 
 

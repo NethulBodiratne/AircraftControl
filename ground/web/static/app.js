@@ -1,7 +1,7 @@
 /* AircraftControl ground station - browser side.
  *
  * Receives decoded telemetry from ground/gcs.py over a WebSocket (or makes
- * its own in demo mode), draws the screens and sends commands back.
+ * runs the in-browser simulator), draws the screens and sends commands back.
  * Message and field names match docs/telemetry-protocol.md.
  * No external libraries: it must work at the field without internet.
  */
@@ -21,9 +21,10 @@ const PHASES = {
   EMLAND: ["EMERGENCY LANDING", "Descending orbit to the ground"],
   GLIDEFS: ["IMU FAILED - GLIDING", "Motor off, surfaces at trim"],
   MANUAL: ["Manual control", "A pilot is flying"], LANDED: ["Landed", ""],
+  TUNE: ["Calibrating in flight", "Racetrack while learning trims and gains"],
 };
-const FLYING = new Set(["TOROLL", "CLIMB", "CRUISE", "ORBIT", "APPRCH", "FLARE", "RECOVER", "EMLAND", "GLIDEFS", "MANUAL"]);
-const MISSIONS = ["None (bench)", "Calibrate", "Taxi", "Circuit", "Orbit"];
+const FLYING = new Set(["TOROLL", "CLIMB", "CRUISE", "ORBIT", "TUNE", "APPRCH", "FLARE", "RECOVER", "EMLAND", "GLIDEFS", "MANUAL"]);
+const MISSIONS = ["None (bench)", "Calibrate", "Taxi", "Circuit", "Orbit", "Calibrate in flight"];
 const FAULTS = [
   ["IMU", "IMU failed or not responding", "crit"],
   ["BARO", "Barometer failed", "warn"],
@@ -37,11 +38,13 @@ const FAULTS = [
   ["FLIGHT_TIME", "Maximum flight time reached", "warn"],
   ["CONFIG", "Parameter set is invalid", "crit"],
   ["NOT_LEVEL", "Not level enough to calibrate or arm", "warn"],
+  ["LOW_ENERGY", "Low energy: elevator at full nose-up, stall risk", "crit"],
 ];
 const DEFAULT_SETTINGS = {
   battery_cells: 3, battery_mah: 1000, warn_cell_v: 3.5, crit_cell_v: 3.3,
   motor_kv: 1000, prop_diameter_in: 9.0, prop_pitch_in: 4.5,
   camera_stream_url: "", camera_snapshot_url: "", speech: true,
+  stall_speed: 8.2, vne: 25, bank_limit: 45, g_limit: 3.0, max_alt_m: 120, sink_limit: 3.0, callouts: true,
 };
 const SETTING_INFO = {
   battery_cells: ["Battery cells (S)", "3 for a 3S LiPo (11.1 V nominal)"],
@@ -54,6 +57,13 @@ const SETTING_INFO = {
   camera_stream_url: ["Camera stream URL", "ESP32-CAM: http://<camera-ip>:81/stream"],
   camera_snapshot_url: ["Camera photo URL (optional)", "ESP32-CAM: http://<camera-ip>/capture"],
   speech: ["Spoken alarms", "reads warnings aloud"],
+  stall_speed: ["Stall speed, wings level (m/s)", "from Developer → Calibration → Weight & balance"],
+  vne: ["Never-exceed speed (m/s)", "OVERSPEED warning above this"],
+  bank_limit: ["Bank angle warning (°)", ""],
+  g_limit: ["Load factor limit (g)", "3D-printed structure: be conservative"],
+  max_alt_m: ["Maximum altitude (m)", "120 m (400 ft) is the legal limit in many countries"],
+  sink_limit: ["Sink-rate caution (m/s)", "below 50 m above ground"],
+  callouts: ["Altitude callouts on landing", "ten, five, three, two, one"],
 };
 // Resting LiPo voltage per cell vs. charge (%), approximate.
 const LIPO = [[3.27, 0], [3.61, 5], [3.69, 10], [3.71, 15], [3.73, 20], [3.75, 25], [3.77, 30],
@@ -226,7 +236,7 @@ function toast(text) {
 }
 
 // ===========================================================================
-// Transport: backend WebSocket or in-browser demo
+// Transport: backend WebSocket or the in-browser simulator
 // ===========================================================================
 function connectBackend() {
   if (location.protocol === "file:") { noBackend(); return; }
@@ -273,7 +283,7 @@ function wsSend(o) {
 
 function sendCmd(text) {
   consoleLine("> " + text, "tx");
-  if (S.demo) { demo.command(text); return true; }
+  if (S.demo) { simSend(Protocol.command(text)); flashFeedback("Sent: " + text); return true; }
   if (!wsSend({ type: "cmd", text })) { flashFeedback("Not connected", "warn"); return false; }
   if (!S.link.connected) { flashFeedback("No telemetry link - open Connection…", "warn"); return false; }
   flashFeedback("Sent: " + text);
@@ -285,238 +295,68 @@ function maybeCommandReply(text) {
 }
 
 // ===========================================================================
-// Demo aircraft (browser only) - plausible numbers to try the screen without
-// any hardware. For real testing use the simulator: sim/sil.py --gcs
 // ===========================================================================
-class DemoAircraft {
-  constructor() { this.reset(); }
-  reset() {
-    Object.assign(this, {
-      t: 0, phase: "DISARM", armed: 0, armReq: false, mission: 3, latched: 0, airborne: 0,
-      calibrated: 1, faults: 0, phaseT: 0, alt: 0, vz: 0, V: 0, roll: 0, pitch: 0, yaw: 0,
-      rollSp: 0, pitchSp: 0, altSp: 0, thr: 0, usedMah: 0, cap: 800, battLowT: 0, x: 0, y: 0,
-      ail: 0, elev: 0, rud: 0, man: null, manT: -9, manualSeen: false, gcsManual: 0,
-      legT: 0, turning: false, turnStart: 0, missionT: 0, gyro: [0, 0, 0], acc: [0, 0, -9.81],
-      lastV: 0, lastPhase: "", photos: 0, rec: false, recT: 0, battV: 12.6,
-    });
-  }
-  ev(level, text) { onEvent({ t_ms: Math.round(this.t * 1000), level, text }); }
-  setPhase(p) { if (p !== this.phase) { this.phase = p; this.phaseT = 0; this.ev(0, "phase -> " + p); } }
-  reply(text) { consoleLine(text); maybeCommandReply(text); }
-  command(text) {
-    const [cmd, a1, a2] = text.trim().split(/\s+/);
-    if (cmd === "arm") {
-      if (a1 !== "yes") return this.reply("type 'arm yes' to confirm");
-      if (this.mission === 0) return this.reply("refused: mission 0 is bench mode (never arms)");
-      if (this.mission === 1) { this.setPhase("CALIB"); return this.reply("calibrating"); }
-      this.armReq = true; this.reply("arm requested - PROPELLER WILL SPIN after the warning");
-    } else if (cmd === "disarm") {
-      this.armReq = false;
-      if (this.airborne) return this.reply("refused: airborne (it will land by itself)");
-      if (this.armed) { this.armed = 0; this.thr = 0; this.ev(0, "DISARMED"); this.setPhase("DISARM"); }
-    } else if (cmd === "mission" && a1 != null) {
-      const m = +a1;
-      if (this.armed || !(m >= 0 && m <= 4)) return this.reply("refused");
-      this.mission = m; this.reply("mission " + m);
-    } else if (cmd === "calib") { if (!this.armed) this.setPhase("CALIB"); }
-    else if (cmd === "status") this.reply(`board DEMO  phase ${this.phase}  armed ${this.armed}  mission ${this.mission}  calibrated 1`);
-    else if (cmd === "help") ["commands:", "  status | sensors | calib | mission N | arm yes | disarm", "  params | get NAME | set NAME VALUE | save"].forEach((l) => this.reply(l));
-    else if (cmd === "params") Object.entries(DEMO_PARAMS).forEach(([k, [v, d]]) => this.reply(`${k} = ${v.toFixed(4)}   # ${d}`));
-    else if (cmd === "set" && a1 && a2 != null) {
-      if (this.armed) return this.reply("refused while armed");
-      if (!(a1 in DEMO_PARAMS)) return this.reply("unknown parameter or out of range");
-      DEMO_PARAMS[a1][0] = +a2; this.reply("ok (not saved - use 'save')");
-    } else if (cmd === "save") this.reply("saved");
-    else if (cmd === "sensors") this.reply("accel m/s2 " + this.acc.map((v) => v.toFixed(2)).join(" "));
-    else this.reply("unknown command - type help");
-  }
-  manual(m) { this.man = m; this.manT = this.t; if (m.enable) this.manualSeen = true; }
-
-  step(dt) {
-    this.t += dt; this.phaseT += dt;
-    const g = 9.81, D2R = Math.PI / 180;
-    // --- battery (3S, small pack so the warning shows up in a demo flight)
-    const I = 0.4 + 18 * Math.pow(this.thr, 1.6);
-    this.usedMah += I * dt / 3.6;
-    const soc = clamp(1 - this.usedMah / this.cap, 0, 1);
-    const cell = soc > 0.2 ? 3.7 + (soc - 0.5) * 1.0 : 3.3 + soc * 2.0;
-    this.battV += (cell * 3 - I * 0.06 - this.battV) * Math.min(1, dt * 2);
-    if (this.armed && this.battV < 10.5) {
-      this.battLowT += dt;
-      if (this.battLowT > 2 && !(this.faults & 16)) { this.faults |= 16; this.ev(1, "BATTERY LOW " + this.battV.toFixed(3)); }
-      if (this.battV < 9.9 && this.battLowT > 4 && !(this.faults & 32)) {
-        this.faults |= 32; this.ev(2, "BATTERY CRITICAL; landing " + this.battV.toFixed(3));
-        if (this.airborne && this.phase !== "MANUAL") this.setPhase("EMLAND");
-      }
-    }
-    // --- manual control through the "RC path" (same rules as the firmware)
-    const linkAlive = this.t - this.manT < 1.0, manFresh = this.t - this.manT < 0.5;
-    const wantMan = this.armed && this.manualSeen && linkAlive && manFresh && this.man && this.man.enable;
-    this.gcsManual = wantMan ? 1 : 0;
-    if (wantMan && this.phase !== "MANUAL") { this.ev(0, "pilot override ON"); this.setPhase("MANUAL"); }
-    if (!wantMan && this.phase === "MANUAL") {
-      if (!linkAlive) { this.faults |= 64; this.ev(2, "RC lost"); }
-      this.ev(0, "pilot override OFF"); this.altSp = clamp(this.alt, 5, 60);
-      this.setPhase(this.airborne ? (linkAlive ? "ORBIT" : "EMLAND") : "ROLLOUT");
-      this.missionT = 0;
-    }
-    // --- state machine
-    if (this.armReq && !this.armed && ["DISARM", "LANDED"].includes(this.phase)) {
-      this.armed = 1; this.latched = this.mission; this.faults &= ~(64 | 256 | 512);
-      this.usedMah = Math.max(this.usedMah, 0); this.ev(0, "ARMED; mission " + this.mission); this.setPhase("ARMING");
-    }
-    let thrCmd = 0;
-    switch (this.phase) {
-      case "CALIB": if (this.phaseT > 3) { this.ev(0, "calibration done"); this.setPhase("DISARM"); } break;
-      case "ARMING": if (this.phaseT > 1.5) this.setPhase(this.latched === 2 ? "TAXI" : "TOROLL"); break;
-      case "TAXI": thrCmd = this.phaseT < 8 ? 0.3 : 0; if (this.phaseT > 12) this.finish(); break;
-      case "TOROLL": thrCmd = 1; this.pitchSp = 0; if (this.V > 10) { this.airborne = 1; this.alt = 0.1; this.vz = 1.5; this.pitch = Math.max(this.pitch, 8); this.ev(0, "liftoff; airspeed/agl " + this.V.toFixed(2)); this.setPhase("CLIMB"); } break;
-      case "CLIMB": thrCmd = 0.85; this.altSp = 30; this.pitchSp = 10; this.rollSp = 0; if (this.alt > 27) { this.missionT = 0; this.setPhase(this.latched === 4 ? "ORBIT" : "CRUISE"); } break;
-      case "CRUISE": this.cruise(dt); thrCmd = this.holdAlt(0.55); break;
-      case "ORBIT": this.missionT += dt; this.rollSp = 20; thrCmd = this.holdAlt(0.6); if (this.missionT > 70) this.setPhase("APPRCH"); break;
-      case "APPRCH": thrCmd = 0.3; this.rollSp = 0; this.pitchSp = -3 + clamp((-1.3 - this.vz) * 3, -4, 4); if (this.alt < 1.6) this.setPhase("FLARE"); break;
-      case "EMLAND": thrCmd = 0.25; this.rollSp = 20; this.pitchSp = -2 + clamp((-1.5 - this.vz) * 3, -4, 4); if (this.alt < 1.6) this.setPhase("FLARE"); break;
-      case "FLARE": thrCmd = 0; this.rollSp = 0; this.pitchSp = 5; if (!this.airborne) this.setPhase("ROLLOUT"); break;
-      case "ROLLOUT": thrCmd = 0; if (this.V < 0.8) { this.setPhase("LANDED"); } break;
-      case "LANDED": if (this.armed && this.phaseT > 2) this.finish(); break;
-      case "RECOVER": thrCmd = 0.6; this.rollSp = 0; this.pitchSp = 3; if (this.phaseT > 3) this.setPhase("ORBIT"); break;
-      case "MANUAL": thrCmd = this.man ? this.man.throttle : 0; break;
-    }
-    if (!this.armed) thrCmd = 0;
-    this.thr += (thrCmd - this.thr) * Math.min(1, dt * 3);
-
-    // --- very simple flight dynamics
-    const prevV = this.V;
-    const thrust = 9.0 * this.thr * Math.max(0, 1 - this.V / 26);
-    const drag = 0.5 * 1.225 * this.V * this.V * 0.25 * (0.05 + (this.airborne ? 0.01 * Math.abs(this.pitch) / 5 : 0)) + (this.airborne ? 0 : 0.6 * (this.V > 0.1));
-    const gamma = this.airborne ? Math.asin(clamp(this.vz / Math.max(this.V, 1), -1, 1)) : 0;
-    this.V = Math.max(0, this.V + ((thrust - drag) / 0.9 - g * Math.sin(gamma)) * dt);
-    if (this.phase === "MANUAL" && this.man) {
-      const m = this.man;
-      this.roll += m.roll * 160 * dt - this.roll * 0.15 * dt;
-      this.pitch += m.pitch * 70 * dt + (this.airborne ? -0.4 * (this.pitch - 2) * dt : 0);
-      this.yaw += m.yaw * 25 * dt;
-    } else {
-      this.roll += (this.rollSp - this.roll) * Math.min(1, dt * 2.5);
-      this.pitch += (this.pitchSp - this.pitch) * Math.min(1, dt * 2.0);
-    }
-    this.roll = ((this.roll + 180) % 360 + 360) % 360 - 180;
-    this.pitch = clamp(this.pitch, -60, 60);
-    if (this.airborne) {
-      const stall = this.V < 7.5;
-      const vzT = this.V * Math.sin((this.pitch - 3) * D2R) * Math.cos(this.roll * D2R) - (stall ? 3 : 0) - (Math.abs(this.roll) > 60 ? 2 : 0);
-      this.vz += (vzT - this.vz) * Math.min(1, dt * 2);
-      if (stall) this.pitch -= 15 * dt;
-      this.yaw += (g * Math.tan(clamp(this.roll, -80, 80) * D2R) / Math.max(this.V, 5)) / D2R * dt;
-      this.alt += this.vz * dt;
-      if (this.alt <= 0) {
-        if (this.vz < -2.5 || Math.abs(this.roll) > 30) this.ev(2, `touchdown too hard (${this.vz.toFixed(1)} m/s) - demo resets`);
-        this.alt = 0; this.vz = 0; this.airborne = 0;
-        if (this.phase !== "FLARE") this.setPhase("ROLLOUT");
-      }
-      if (this.phase !== "MANUAL" && this.phase !== "RECOVER" && Math.abs(this.roll) > 70) { this.faults |= 128; this.ev(2, "attitude upset; recovering"); this.setPhase("RECOVER"); }
-    } else {
-      this.roll *= 0.9; this.pitch += (0 - this.pitch) * Math.min(1, dt * 3); this.vz = 0;
-    }
-    this.yaw = (this.yaw + 360) % 360;
-    const windE = 2.0;  // 2 m/s wind from the west
-    this.x += this.V * Math.cos(this.yaw * D2R) * dt;
-    this.y += (this.V * Math.sin(this.yaw * D2R) + (this.airborne ? windE : 0)) * dt;
-    // surfaces (deg, standard convention) from the control errors
-    if (this.phase === "MANUAL" && this.man) {
-      this.ail = -this.man.roll * 20; this.elev = -this.man.pitch * 20; this.rud = -this.man.yaw * 20;
-    } else if (this.armed) {
-      this.ail = clamp(-(this.rollSp - this.roll) * 0.8, -20, 20);
-      this.elev = clamp(-(this.pitchSp - this.pitch) * 1.2 - 1, -20, 20);
-      this.rud = clamp(-this.ail * 0.2, -20, 20);
-    } else { this.ail *= 0.9; this.elev *= 0.9; this.rud *= 0.9; }
-    // IMU (body FRD, specific force)
-    const r = this.roll * D2R, p = this.pitch * D2R, n = () => (Math.random() - 0.5) * (0.05 + 0.5 * this.thr);
-    const dV = (this.V - prevV) / dt;
-    this.acc = [dV + g * Math.sin(p) + n(), n(), -g * Math.cos(p) / Math.max(0.3, Math.cos(this.airborne ? r : 0)) + n()];
-    const rr = this.airborne ? g * Math.tan(r) / Math.max(this.V, 5) : 0;
-    this.gyro = [n() * 0.1, n() * 0.1 + (this.pitchSp - this.pitch) * 0.01, rr + n() * 0.1];
-  }
-  holdAlt(base) {
-    const e = this.altSp - this.alt;
-    this.pitchSp = clamp(e * 0.6 - this.vz * 1.0 + 2, -8, 12);
-    return clamp(base + e * 0.03, 0.2, 1);
-  }
-  cruise(dt) {
-    this.missionT += dt;
-    // rectangle-ish circuit: 12 s legs, 180 deg turns at 25 deg bank
-    if (!this.turning) { this.rollSp = 0; this.legT += dt; if (this.legT > 12) { this.turning = true; this.turnStart = this.yaw; } }
-    else {
-      this.rollSp = 25;
-      const turned = ((this.yaw - this.turnStart) + 360) % 360;
-      if (turned > 175 && turned < 300) { this.turning = false; this.legT = 0; }
-    }
-    if (this.missionT > 75 && !this.turning) this.setPhase("APPRCH");
-  }
-  finish() { this.ev(0, "mission complete"); this.armed = 0; this.armReq = false; this.thr = 0; this.ev(0, "DISARMED"); this.setPhase("DISARM"); this.airborne = 0; this.faults &= ~(128); }
-
-  messages() {
-    const T = Math.round(this.t * 1000), m = {};
-    const alt = this.alt, V = this.V;
-    const agl = alt / Math.max(0.3, Math.cos(this.roll * Math.PI / 180) * Math.cos(this.pitch * Math.PI / 180));
-    const us = (deg) => Math.round(1500 + deg * 500 / 30);
-    m.ATT = { t_ms: T, roll: this.roll, pitch: this.pitch, yaw: this.yaw, roll_sp: this.rollSp, pitch_sp: this.pitchSp, p_dps: this.gyro[0] * 57.3, q_dps: this.gyro[1] * 57.3, r_dps: this.gyro[2] * 57.3 };
-    m.IMU = { t_ms: T, ax: this.acc[0], ay: this.acc[1], az: this.acc[2], gx: this.gyro[0], gy: this.gyro[1], gz: this.gyro[2], imu_ok: 1 };
-    m.ALT = { t_ms: T, alt, alt_sp: this.altSp, agl: alt, vz: this.vz, airspeed: V, range_m: agl, range_valid: agl < 8 && Math.abs(this.roll) < 40 ? 1 : 0 };
-    m.SEN = { t_ms: T, baro_pa: 101325 * Math.pow(1 - 2.25577e-5 * (alt + 70), 5.25588) + (Math.random() - .5) * 2, baro_temp_c: 14.6, baro_ok: 1, range_ok: 1, diff_pa: 0.5 * 1.225 * V * V, airspeed_ok: 1, battery_ok: 1, imu_ok: 1 };
-    m.OUT = { t_ms: T, armed: this.armed, throttle: this.thr, ail_l: this.ail, ail_r: -this.ail, elev: this.elev, rud: this.rud, us_ail_l: us(this.ail), us_ail_r: us(-this.ail), us_elev: us(this.elev), us_rud: us(this.rud), us_esc: Math.round(1000 + 1000 * this.thr) };
-    m.SYS = { t_ms: T, phase: this.phase, mission: this.latched, mission_select: this.mission, armed: this.armed, airborne: this.airborne, calibrated: 1, faults: this.faults, batt_v: this.battV, batt_warn_v: 10.5, batt_crit_v: 9.9, loop_ms: 5 + Math.random() * 0.1, rc_ok: this.manualSeen && this.t - this.manT < 1 ? 1 : 0, gcs_manual: this.gcsManual };
-    const mm = this.man && this.t - this.manT < 1 ? this.man : null;
-    m.RC = { t_ms: T, rc_ok: m.SYS.rc_ok, ch1: mm ? 1500 + 500 * mm.roll : 1500, ch2: mm ? 1500 + 500 * mm.pitch : 1500, ch3: mm ? 1000 + 1000 * mm.throttle : 1000, ch4: mm ? 1500 + 500 * mm.yaw : 1500, ch5: mm && mm.enable ? 2000 : 1000, ch6: 1500 };
-    // Hardware that v1 does not have yet - shown so you can see these screens.
-    const lat0 = 45.0, lon0 = -75.0;
-    m.GPS = { t_ms: T, fix: 3, sats: 11, lat: lat0 + this.x / 111320, lon: lon0 + this.y / (111320 * Math.cos(lat0 * Math.PI / 180)), alt_msl: 70 + alt, gs: V + (this.airborne ? 2 * Math.sin(this.yaw * Math.PI / 180) : 0), track: this.yaw };
-    const rpm = 1000 * this.battV * this.thr * 0.85;
-    m.ESC = { t_ms: T, rpm, current_a: 0.4 + 18 * Math.pow(this.thr, 1.6), temp_c: 25 + 20 * this.thr, esc_v: this.battV };
-    // Pretend obstacle detector: two trees near the field.
-    for (const [tx, ty, cls] of [[90, 40, "tree"], [-40, 120, "building"]]) {
-      const dx = tx - this.x, dy = ty - this.y, d = Math.hypot(dx, dy);
-      const brg = ((Math.atan2(dy, dx) * 180 / Math.PI - this.yaw + 540) % 360) - 180;
-      if (Math.abs(brg) < 30 && d < 110) m.OBS = { t_ms: T, cls, conf: clamp(1 - d / 160, 0.3, 0.95), bearing: brg, elev: Math.atan2(-alt + 6, d) * 180 / Math.PI, dist_m: d };
-    }
-    m.CAM = { t_ms: T, recording: this.rec ? 1 : 0, photos: this.photos, free_mb: 3500 };
-    return m;
-  }
+// In-browser simulator link: the real flight code (WebAssembly) flying the
+// stand-in plane, spoken to through the telemetry protocol (sim/*.js).
+// ===========================================================================
+let sim = null, simTimer = null;
+const local = { latest: {}, rxT: {}, cnt: {}, rateCnt: {}, rateT: 0, rates: {}, lines: 0, bad: 0, tx: 0, hb: 0, lastRx: 0 };
+function simLine(line) {
+  local.lines++;
+  local.lastRx = now();
+  let type, data;
+  try { [type, data] = Protocol.parseLine(line); }
+  catch (e) { local.bad++; consoleLine("damaged frame: " + e.message, "bad"); return; }
+  if (type === "console") { const t = data.trim(); if (t) { consoleLine(t); maybeCommandReply(t); } return; }
+  local.latest[type] = data;
+  local.rxT[type] = local.lastRx;
+  local.rateCnt[type] = (local.rateCnt[type] || 0) + 1;
+  if (type === "EVT") onEvent(data);
+  else if (type === "ACK") flashFeedback(`✓ ${data.cmd}`, "ok");
 }
-const DEMO_PARAMS = {
-  roll_kp: [1.2, "roll angle -> aileron gain"], roll_kd: [0.12, "roll rate damping"],
-  pitch_kp: [1.4, "pitch angle -> elevator gain"], pitch_kd: [0.15, "pitch rate damping"],
-  target_alt_m: [30, "cruise altitude above take-off"], cruise_throttle: [0.55, "cruise throttle"],
-  batt_warn_v: [10.5, "battery warning voltage"], batt_crit_v: [9.9, "battery critical voltage"],
-};
-
-let demo = null, demoTimer = null, demoT0 = 0;
-function startDemo() {
+function simSend(line) {
+  if (!sim) return;
+  local.tx++;
+  sim.rx(line);
+}
+async function startSim() {
+  if (!window.BrowserSim || !window.FC_WASM_B64) { toast("Simulator files missing"); return; }
+  if (S.ws) wsSend({ type: "disconnect" });
   S.demo = true;
-  demo = new DemoAircraft();
   closeModal();
+  try { sim = await BrowserSim.create(simLine, (e) => { S.simCrash = e.text; consoleLine("SIM: " + e.text, "bad"); }); }
+  catch (e) { S.demo = false; toast("Could not start the simulator: " + e.message); return; }
+  S.simCrash = null;
+  Object.keys(local.latest).forEach((k) => delete local.latest[k]);
   $("#demo-pill").classList.remove("hidden");
-  consoleLine("# demo mode: simulated aircraft in the browser (try: mission 3, then Hold to ARM)", "frame");
-  flashFeedback("Demo: choose mission 3 (circuit) and hold ARM to take off.");
-  let last = now(), sinceUi = 0;
-  const counts = {};
-  clearInterval(demoTimer);
-  demoTimer = setInterval(() => {
-    const t = now(); let dt = Math.min(0.1, t - last); last = t;
-    while (dt > 0) { const h = Math.min(dt, 0.02); demo.step(h); dt -= h; }
-    sinceUi += 1;
-    if (manual.engaged || manual.releaseUntil > t) demo.manual(manual.payload());
-    if (sinceUi >= 1) {
-      sinceUi = 0;
-      const msgs = demo.messages(), age = {};
-      for (const k in msgs) { age[k] = 0.02; counts[k] = (counts[k] || 0) + 1; }
-      onState({ msgs, age, link: { connected: true, kind: "demo", description: "demo (in browser)", status: "demo", last_rx_age: 0.02, rates: Object.fromEntries(Object.keys(msgs).map((k) => [k, 20])), bad_frames: 0, lines: 0, tx: 0, log: null }, camera: { status: "streaming", fps: 15, recording: demo.rec ? { file: "demo", seconds: demo.t - demo.recT, frames: 0 } : null, photos: demo.photos } });
+  $("#btn-sim").classList.remove("hidden");
+  buildSimPanel();
+  buildCalibration();
+  consoleLine("# simulator: the real flight software flying a stand-in plane in your browser", "frame");
+  flashFeedback("Simulator: choose mission 3 (circuit), Set, then Hold to ARM. 🧪 Simulator (top bar) = weather, failures, plane changes.");
+  let last = now(), hbT = 0;
+  clearInterval(simTimer);
+  simTimer = setInterval(() => {
+    const t = now(), dt = t - last; last = t;
+    sim.advance(dt);
+    if (t - hbT > 0.5) { hbT = t; simSend(Protocol.heartbeat(local.hb++)); }
+    if (t - local.rateT >= 2) {
+      const span = local.rateT ? t - local.rateT : 2;
+      local.rates = Object.fromEntries(Object.entries(local.rateCnt).map(([k, v]) => [k, v / span]));
+      local.rateCnt = {}; local.rateT = t;
     }
-  }, 50);
+    const age = {};
+    for (const k in local.rxT) age[k] = t - local.rxT[k];
+    onState({ msgs: local.latest, age, camera: { status: "streaming", fps: 15, recording: S.simRec ? { seconds: t - S.simRec, frames: 0 } : null, photos: S.simPhotos || 0 },
+      link: { connected: true, kind: "sim", description: "Simulator (browser)", status: "simulator", last_rx_age: local.lastRx ? t - local.lastRx : null,
+        rates: local.rates, bad_frames: local.bad, lines: local.lines, tx: local.tx, log: null } });
+  }, 20);
 }
-function stopDemo() {
-  S.demo = false; clearInterval(demoTimer); demo = null;
+function stopSim() {
+  S.demo = false; clearInterval(simTimer); sim = null;
   $("#demo-pill").classList.add("hidden");
+  $("#btn-sim").classList.add("hidden");
+  $("#simpanel").classList.add("hidden");
 }
 
 // ===========================================================================
@@ -674,6 +514,10 @@ function drawPFD(cv) {
   ctx.beginPath(); ctx.moveTo(-s * 0.35, -3); ctx.lineTo(0, 10); ctx.lineTo(s * 0.35, -3); ctx.lineTo(s * 0.35, 3); ctx.lineTo(0, 16); ctx.lineTo(-s * 0.35, 3); ctx.closePath(); ctx.fill(); ctx.stroke();
   ctx.fillRect(-3, -3, 6, 6);
   ctx.restore();
+  // bank-angle limit marks
+  { const bl = (+S.settings.bank_limit || 45) * D2R; ctx.save(); ctx.translate(cx, cy); ctx.strokeStyle = "#e5484d"; ctx.lineWidth = 3;
+    for (const sg of [-1, 1]) { ctx.save(); ctx.rotate(sg * bl); ctx.beginPath(); ctx.moveTo(0, -rr - 2); ctx.lineTo(0, -rr - 16); ctx.stroke(); ctx.restore(); }
+    ctx.restore(); }
   // readouts on the horizon
   ctx.font = "bold 13px " + cssVar("--mono"); ctx.fillStyle = "#fff"; ctx.textAlign = "left";
   const rp = ok ? `ROLL ${roll.toFixed(0)}°  PITCH ${pitch.toFixed(0)}°` : "NO ATTITUDE DATA";
@@ -685,10 +529,21 @@ function drawPFD(cv) {
     ctx.fillText(sys.gcs_manual ? "MANUAL (GCS)" : (PHASES[sys.phase] ? sys.phase : ""), ax + aw - 8, 18);
   }
   if (!ok) { ctx.fillStyle = "rgba(0,0,0,.35)"; ctx.fillRect(ax, 0, aw, ah); }
+  // the most important warning, written large like a glass cockpit
+  const pw = typeof pfdWarning === "function" ? pfdWarning() : null;
+  if (pw && (pw.level === "caution" || Math.floor(now() * 2.5) % 2 === 0)) {
+    const txt = pw.pfd, fs = Math.max(22, Math.min(46, aw / 9));
+    ctx.font = `900 ${fs}px ${cssVar("--sans")}`; ctx.textAlign = "center";
+    const tw = ctx.measureText(txt).width + 30;
+    ctx.fillStyle = "rgba(0,0,0,.65)"; ctx.fillRect(cx - tw / 2, ah * 0.62 - fs, tw, fs * 1.35);
+    ctx.fillStyle = pw.level === "warning" ? "#ff3b3b" : "#ffb020"; ctx.fillText(txt, cx, ah * 0.62 + fs * 0.1);
+  }
   // --- tapes
   const bg = "rgba(10,14,20,.88)";
   const aspd = airspeedAvailable() ? alt.airspeed : null;
-  drawTape(ctx, 0, 0, tapeW, ah, aspd, 1, 5, "m/s", "AIRSPEED", bg, null, "left");
+  const vs0 = +S.settings.stall_speed || 8.2, vsB = vs0 / Math.sqrt(Math.max(0.2, Math.cos(Math.abs(roll) * D2R)));
+  drawTape(ctx, 0, 0, tapeW, ah, aspd, 1, 5, "m/s", "AIRSPEED", bg, null, "left",
+    [[-99, vsB, "#e5484d"], [vsB, vsB * 1.25, "#f0a52a"], [+S.settings.vne || 25, 999, "#e5484d"]]);
   drawTape(ctx, w - tapeW, 0, tapeW, ah, alt && fresh("ALT") ? alt.alt : null, 1, 5, "m", "ALT", bg, alt && sys && sys.armed ? alt.alt_sp : null, "right");
   // vertical speed
   if (alt && fresh("ALT")) {
@@ -713,12 +568,12 @@ function drawPFD(cv) {
   ctx.restore();
   ctx.fillStyle = "#ffd33d"; ctx.beginPath(); ctx.moveTo(cx, ah + 1); ctx.lineTo(cx - 6, ah - 7); ctx.lineTo(cx + 6, ah - 7); ctx.closePath(); ctx.fill();
   ctx.fillStyle = "#fff"; ctx.font = "bold 12px " + cssVar("--mono"); ctx.textAlign = "left";
-  ctx.fillText(yaw != null ? `HDG ${yaw.toFixed(0).padStart(3, "0")}°` : "HDG —", 6, ah + 21);
+  ctx.fillText(yaw != null ? `HDG ${(((yaw % 360) + 360) % 360).toFixed(0).padStart(3, "0")}°` : "HDG —", 6, ah + 21);
   ctx.textAlign = "right"; ctx.fillStyle = "#aaa"; ctx.font = "11px " + cssVar("--sans");
   ctx.fillText(fresh("GPS", 3) ? "GPS" : "REL", w - 6, ah + 21);
 }
 
-function drawTape(ctx, x, y, w, h, val, minor, major, unit, title, bg, bug, side) {
+function drawTape(ctx, x, y, w, h, val, minor, major, unit, title, bg, bug, side, bands) {
   ctx.fillStyle = bg; ctx.fillRect(x, y, w, h);
   const mid = y + h / 2;
   ctx.fillStyle = "#aaa"; ctx.font = "10px " + cssVar("--sans"); ctx.textAlign = "center";
@@ -730,6 +585,10 @@ function drawTape(ctx, x, y, w, h, val, minor, major, unit, title, bg, bug, side
   }
   const ppu = h / 30;  // pixels per unit: shows ±15
   ctx.save(); ctx.beginPath(); ctx.rect(x, y + 16, w, h - 16); ctx.clip();
+  for (const [lo, hi, col] of bands || []) {   // stall / caution / overspeed bands
+    const y1 = mid - (hi - val) * ppu, y2 = mid - (lo - val) * ppu;
+    ctx.fillStyle = col; ctx.fillRect(side === "left" ? x + w - 5 : x, y1, 5, y2 - y1);
+  }
   ctx.strokeStyle = "#ddd"; ctx.fillStyle = "#ddd"; ctx.font = "11px " + cssVar("--mono"); ctx.lineWidth = 1;
   for (let v = Math.floor(val - 16); v <= val + 16; v += minor) {
     const yy = mid - (v - val) * ppu, isMaj = v % major === 0;
@@ -800,10 +659,9 @@ function surfaceSVG(o) {
 // ===========================================================================
 // Alerts
 // ===========================================================================
-const alertState = { acked: {}, lastBeep: {}, spoken: {} };
 let audioCtx = null;
 function beep(freq = 880, dur = 0.18, times = 1) {
-  if (S.muted) return;
+  if (S.muted || !S.gesture) return;
   try {
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
     for (let i = 0; i < times; i++) {
@@ -815,58 +673,6 @@ function beep(freq = 880, dur = 0.18, times = 1) {
     }
   } catch (e) { /* audio unavailable */ }
 }
-function speak(text) {
-  if (S.muted || !S.settings.speech || !window.speechSynthesis) return;
-  try { const u = new SpeechSynthesisUtterance(text); u.rate = 1.05; speechSynthesis.speak(u); } catch (e) { /* ignore */ }
-}
-
-function computeAlerts() {
-  const a = [];
-  const L = S.link, sys = msg("SYS");
-  const armed = sys && sys.armed;
-  if (!S.backend && !S.demo) a.push({ id: "nobackend", level: "info", text: "Ground-station program not running. Start it with: python3 ground/gcs.py  — or try Demo mode (Connection…)." });
-  else if (!L.connected && !S.demo) a.push({ id: "nolink", level: "info", text: "No telemetry link. Click Connection… to choose the USB port, radio or simulator." });
-  else if (L.connected && L.last_rx_age != null && L.last_rx_age > 2) a.push({ id: "linklost", level: armed ? "crit" : "warn", text: `Telemetry lost for ${L.last_rx_age.toFixed(0)} s` + (armed ? " — the plane continues its mission on its own" : ""), say: "Telemetry lost" });
-  else if (L.connected && !sys && L.lines > 0) a.push({ id: "nosys", level: "info", text: "Receiving text but no telemetry frames — is the firmware up to date?" });
-  const b = battInfo();
-  if (b && b.level === "crit") a.push({ id: "battcrit", level: "crit", text: `BATTERY CRITICAL ${b.v.toFixed(2)} V (${b.cell.toFixed(2)} V/cell) — LAND NOW`, say: "Battery critical. Land now.", flash: true });
-  else if (b && b.level === "warn") a.push({ id: "battlow", level: "warn", text: `Battery low ${b.v.toFixed(2)} V (${b.cell.toFixed(2)} V/cell) — plan to land`, say: "Battery low" });
-  if (sys) {
-    FAULTS.forEach(([n, t, lvl], i) => {
-      if (i === 4 || i === 5) return; // battery shown above
-      if (sys.faults & (1 << i)) a.push({ id: "f" + n, level: lvl, text: t, say: lvl === "crit" ? t : null });
-    });
-    if (sys.phase === "EMLAND") a.push({ id: "emland", level: "crit", text: "Emergency landing in progress", say: "Emergency landing", flash: true });
-    if (sys.phase === "GLIDEFS") a.push({ id: "glide", level: "crit", text: "IMU failed — motor off, gliding down", say: "I M U failed. Gliding.", flash: true });
-  }
-  if (manual.engaged && sys && sys.rc_ok && !sys.gcs_manual && msg("RC") && msg("RC").ch5 < 1700 && !S.demo)
-    a.push({ id: "rcprio", level: "info", text: "You requested manual control, but the plane is not in manual yet (a real RC receiver has priority, or the link is slow)." });
-  if (S.camera && S.camera.recording) a.push({ id: "rec", level: "info", text: `● Recording video ${S.camera.recording.seconds.toFixed(0)} s` });
-  return a;
-}
-
-function renderAlerts() {
-  const list = computeAlerts();
-  const box = $("#alerts"), t = now();
-  const active = new Set(list.map((x) => x.id));
-  for (const id in alertState.acked) if (!active.has(id)) delete alertState.acked[id];
-  for (const id in alertState.spoken) if (!active.has(id)) delete alertState.spoken[id];
-  const order = { crit: 0, warn: 1, info: 2 };
-  list.sort((x, y) => order[x.level] - order[y.level]);
-  box.innerHTML = list.slice(0, 5).map((x) => `<div class="alert ${x.level} ${x.flash && !alertState.acked[x.id] ? "flash" : ""}">
-    <span class="icon">${x.level === "crit" ? "⛔" : x.level === "warn" ? "⚠" : "ℹ"}</span><span class="msg">${esc(x.text)}</span>
-    ${x.level !== "info" ? `<button class="small" data-ack="${x.id}">${alertState.acked[x.id] ? "silenced" : "Silence"}</button>` : ""}</div>`).join("");
-  for (const x of list) {
-    if (x.level === "info" || alertState.acked[x.id]) continue;
-    const period = x.level === "crit" ? 2.5 : 12;
-    if (!alertState.lastBeep[x.id] || t - alertState.lastBeep[x.id] > period) {
-      alertState.lastBeep[x.id] = t;
-      beep(x.level === "crit" ? 1200 : 760, 0.15, x.level === "crit" ? 3 : 2);
-    }
-    if (x.say && !alertState.spoken[x.id]) { alertState.spoken[x.id] = true; speak(x.say); }
-  }
-}
-
 // ===========================================================================
 // Rendering
 // ===========================================================================
@@ -878,7 +684,7 @@ function renderTop() {
   const L = S.link, sys = msg("SYS");
   const lp = $("#link-pill");
   let cls = "", text = "Not connected";
-  if (S.demo) { cls = "ok"; text = "Demo"; }
+  if (S.demo) { cls = "ok"; text = "Simulator"; }
   else if (!S.backend) { cls = "crit"; text = "No ground-station program"; }
   else if (L.connected) {
     const age = L.last_rx_age;
@@ -921,9 +727,9 @@ function renderSimple() {
     setTag("spd-tag", "not fitted", "");
   }
   // direction
-  const yaw = gps ? gps.track : att ? att.yaw : null;
+  const yaw = gps ? gps.track : att ? ((att.yaw % 360) + 360) % 360 : null;
   setText("s-heading", `${num(yaw) ? yaw.toFixed(0).padStart(3, "0") : "—"}<small>°</small>`);
-  setText("s-heading-sub", gps ? `GPS track · heading ${att ? att.yaw.toFixed(0) : "—"}° (relative)` : "relative to power-up, from the gyro (drifts slowly; no compass/GPS)");
+  setText("s-heading-sub", gps ? `GPS track · heading ${att ? (((att.yaw % 360) + 360) % 360).toFixed(0) : "—"}° (relative)` : "relative to power-up, from the gyro (drifts slowly; no compass/GPS)");
   setTag("hdg-tag", gps ? "GPS track" : "relative", gps ? "ok" : "");
   drawCompass($("#compass"), yaw);
   // altitude
@@ -968,7 +774,7 @@ const TABS = [
   ["sep", "Flight"], ["overview", "Overview"], ["attitude", "Attitude"],
   ["sep", "Sensors"], ["imu", "IMU"], ["altitude", "Altitude & baro"], ["range", "Rangefinder"], ["airspeed", "Airspeed"], ["battery", "Battery"], ["gps", "GPS & map"], ["camera", "Camera & vision"],
   ["sep", "Outputs"], ["motor", "Motor & ESC"], ["surfaces", "Control surfaces"], ["rc", "RC & manual input"],
-  ["sep", "System"], ["health", "Health & faults"], ["events", "Events"], ["console", "Console"], ["params", "Parameters"], ["link", "Link"], ["settings", "Settings"],
+  ["sep", "System"], ["calibration", "Calibration"], ["deadreckon", "IMU dead reckoning"], ["health", "Health & faults"], ["events", "Events"], ["console", "Console"], ["params", "Parameters"], ["link", "Link"], ["settings", "Settings"],
 ];
 let curTab = load("tab", "overview");
 function buildTabs() {
@@ -982,6 +788,8 @@ function showTab(id) {
   $$("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === id));
   $$(".panel").forEach((p) => p.classList.toggle("on", p.dataset.tab === id));
   if (id === "params" && !Object.keys(S.params).length && (S.link.connected || S.demo)) sendCmd("params");
+  if (id === "calibration" && !$("#cal-body").innerHTML) buildCalibration();
+  if (id === "deadreckon" && !$("#dr-body").innerHTML) buildDeadReckoning();
 }
 function tabStatus(id, cls) { const el = document.getElementById("st-" + id); if (el) el.className = "st " + (cls || ""); }
 function sensorTag(id, okFlag, present, labelOk = "OK") {
@@ -1029,7 +837,7 @@ function renderDev() {
         ["Throttle / ESC", out ? `${(out.throttle * 100).toFixed(0)} % / ${out.us_esc} µs` : "—"],
         ["Surfaces ail L/R, elev, rud", out ? `${fmt(out.ail_l)} / ${fmt(out.ail_r)}, ${fmt(out.elev)}, ${fmt(out.rud)} °` : "—"],
         ["Faults", sys ? (sys.faults ? FAULTS.filter((_, i) => sys.faults & (1 << i)).map((f) => f[0]).join(", ") : "none") : "—"],
-        ["Loop time", sys ? fmt(sys.loop_ms, 2, "ms") : "—"],
+        ["Loop time / CPU", sys ? `${fmt(sys.loop_ms, 2, "ms")} / ${num(sys.cpu_pct) ? sys.cpu_pct.toFixed(0) + " %" : "n/a in simulator"}` : "—"],
         ["RC / GCS manual", sys ? `${sys.rc_ok ? "signal" : "none"} / ${sys.gcs_manual ? "ACTIVE" : "off"}` : "—"],
       ]));
       break;
@@ -1091,7 +899,8 @@ function renderDev() {
     case "gps": {
       setText("gps-kv", kv(gps ? [["Fix / satellites", `${gps.fix} / ${gps.sats}`], ["Latitude", gps.lat.toFixed(6)], ["Longitude", gps.lon.toFixed(6)], ["Altitude MSL", fmt(gps.alt_msl, 1, "m")], ["Ground speed", fmt(gps.gs, 1, "m/s")], ["Track", fmt(gps.track, 0, "°")]] : [["GPS", "not fitted / no data"]]));
       drawMap();
-      setText("gps-note", gps ? (S.demo ? "Demo mode simulates a GPS so you can see this tab. <b>v1 hardware has no GPS</b>: on the real plane this tab stays empty until one is added." : "GPS data is arriving: position, ground speed and track are shown on every screen.") :
+      setText("gps-note", gps ? (S.demo ? "The simulator is simulating a GPS (Simulator panel → Sensors fitted). <b>v1 hardware has no GPS</b>: on the real plane this tab stays empty until one is added." : "GPS data is arriving: position, ground speed and track are shown on every screen.") :
+        S.demo ? "No GPS fitted (as in v1). The map shows the <b>simulator's true position</b>, which the real plane cannot know; switch on GPS in the Simulator panel to see what it would add." :
         "No GPS is fitted in v1. Without it the plane knows its attitude and height but not where it is, so <b>ground speed, track and position are unavailable</b> and wind will drift the landing point. This tab fills in automatically when a GPS module is added (GPS message).");
       break;
     }
@@ -1122,6 +931,7 @@ function renderHealth() {
     ["RC / GCS control", rc ? (rc.rc_ok ? "ok" : "") : "", rc ? (rc.rc_ok ? (sys && sys.gcs_manual ? "GCS flying" : "signal") : "none") : "—"],
     ["Calibrated", sys ? (sys.calibrated ? "ok" : "warn") : "", sys ? (sys.calibrated ? "yes" : "NO") : "—"],
     ["GPS", fresh("GPS", 3) ? "ok" : "", fresh("GPS", 3) ? "fix" : "not fitted"],
+    ["Flight computer load", sys && num(sys.cpu_pct) ? (sys.cpu_pct < 60 ? "ok" : "warn") : "", sys && num(sys.cpu_pct) ? sys.cpu_pct.toFixed(0) + " % of each 5 ms cycle" : "n/a"],
     ["Camera", S.camera.status === "streaming" ? "ok" : "", esc(S.camera.status || "off")],
   ];
   setText("health", h.map(([n, c, t]) => `<div class="h ${c}"><b>${n}</b><span class="muted">${t}</span></div>`).join(""));
@@ -1135,6 +945,7 @@ function drawMap() {
   const cv = $("#map"), c = setupCanvas(cv); if (!c) return;
   const { ctx, w, h } = c;
   ctx.clearRect(0, 0, w, h);
+  if (S.demo && sim && !mapTrack.length) { drawTruthMap(ctx, w, h); return; }
   if (!mapTrack.length) { ctx.fillStyle = cssVar("--muted"); ctx.font = "13px " + cssVar("--sans"); ctx.textAlign = "center"; ctx.fillText("No GPS position yet", w / 2, h / 2); return; }
   let r = 30; for (const [n, e] of mapTrack) r = Math.max(r, Math.abs(n) * 1.15, Math.abs(e) * 1.15);
   const sc = Math.min(w, h) / 2 / r, X = (e) => w / 2 + e * sc, Y = (n) => h / 2 - n * sc;
@@ -1148,6 +959,23 @@ function drawMap() {
   const [n, e] = mapTrack[mapTrack.length - 1], g = msg("GPS");
   ctx.save(); ctx.translate(X(e), Y(n)); ctx.rotate((g ? g.track : 0) * Math.PI / 180);
   ctx.fillStyle = "#ffd33d"; ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(7, 8); ctx.lineTo(0, 4); ctx.lineTo(-7, 8); ctx.closePath(); ctx.fill(); ctx.restore();
+}
+// Simulator only: the true track (the real plane cannot know this without GPS)
+function drawTruthMap(ctx, w, h) {
+  const tr = sim.track, obs = sim.obstacles(), t = sim.truth();
+  let r = 60; for (const [n, e] of tr) r = Math.max(r, Math.abs(n) * 1.15, Math.abs(e) * 1.15);
+  const sc = Math.min(w, h) / 2 / r, X = (e) => w / 2 + e * sc, Y = (n) => h / 2 - n * sc;
+  ctx.strokeStyle = cssVar("--line"); ctx.lineWidth = 1;
+  const st = niceStep(r / 2);
+  for (let v = -Math.floor(r / st) * st; v <= r; v += st) { ctx.beginPath(); ctx.moveTo(X(v), 0); ctx.lineTo(X(v), h); ctx.moveTo(0, Y(v)); ctx.lineTo(w, Y(v)); ctx.stroke(); }
+  ctx.fillStyle = cssVar("--muted"); ctx.font = "11px " + cssVar("--mono");
+  ctx.fillText(`SIMULATOR TRUTH (no GPS on the plane) · grid ${st} m · north up`, 6, 14);
+  for (const [n, e, , cls] of obs) { ctx.fillStyle = cls === "tree" ? "#3fb950" : "#8b98a8"; ctx.beginPath(); ctx.arc(X(e), Y(n), 6, 0, 7); ctx.fill(); }
+  ctx.strokeStyle = COLORS.a; ctx.lineWidth = 2; ctx.setLineDash([4, 3]); ctx.beginPath();
+  tr.forEach(([n, e], i) => (i ? ctx.lineTo(X(e), Y(n)) : ctx.moveTo(X(e), Y(n)))); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = "#ffd33d"; ctx.save(); ctx.translate(X(t.pos[1]), Y(t.pos[0])); ctx.rotate(t.yaw * Math.PI / 180);
+  ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(7, 8); ctx.lineTo(0, 4); ctx.lineTo(-7, 8); ctx.closePath(); ctx.fill(); ctx.restore();
+  ctx.fillStyle = COLORS.c; ctx.fillRect(X(0) - 3, Y(0) - 3, 6, 6);
 }
 const mapTrack = []; let mapOrigin = null, mapLastT = 0;
 function updateTrack() {
@@ -1236,9 +1064,9 @@ function drawDetections(ctx, w, h) {
 }
 function cameraAction(action) {
   if (S.demo) {
-    if (action === "photo") { demo.photos++; toast("Demo: photo taken (nothing saved in demo mode)"); }
-    if (action === "rec_start") { demo.rec = true; demo.recT = demo.t; toast("Demo: recording (nothing saved)"); }
-    if (action === "rec_stop") { demo.rec = false; toast("Demo: recording stopped"); }
+    if (action === "photo") { S.simPhotos = (S.simPhotos || 0) + 1; toast("Simulator: photo taken (nothing saved)"); }
+    if (action === "rec_start") { S.simRec = now(); toast("Simulator: recording (nothing saved)"); }
+    if (action === "rec_stop") { S.simRec = null; toast("Simulator: recording stopped"); }
     return;
   }
   if (!wsSend({ type: "camera", action })) toast("Camera needs the ground-station program");
@@ -1318,7 +1146,9 @@ function manualTick() {
   }
   manual.source = src;
   if (manual.engaged || manual.releaseUntil > t) {
-    if (!S.demo) wsSend({ type: "manual", ...manual.payload() });
+    const m = manual.payload();
+    if (S.demo) simSend(Protocol.manual(m.enable, m.roll, m.pitch, m.yaw, m.throttle));
+    else wsSend({ type: "manual", ...m });
   }
   if (!$("#manual").classList.contains("hidden")) renderManualPanel();
 }
@@ -1367,9 +1197,9 @@ async function openConnection() {
 python3 ground/gcs.py</pre>
       <p class="muted">It then opens this page at http://localhost:8080.</p>
       <h3>Try it now without anything</h3>
-      <p>Demo mode simulates a plane inside this page so you can explore every screen, arm, fly a circuit and take manual control.</p>
-      <div class="row"><button class="primary" id="c-demo">Start demo</button><button id="c-close">Close</button></div>`);
-    $("#c-demo").onclick = startDemo; $("#c-close").onclick = closeModal;
+      <p>The simulator runs <b>the real flight software</b> (compiled for the browser) flying a stand-in plane with wind, sensor noise and failures you can switch on. Arm it, fly a circuit, take manual control, run the in-flight calibration and trigger every warning.</p>
+      <div class="row"><button class="primary" id="c-demo">Start the simulator</button><button id="c-close">Close</button></div>`);
+    $("#c-demo").onclick = startSim; $("#c-close").onclick = closeModal;
     return;
   }
   let info = { ports: [], logs: [], pyserial: true };
@@ -1388,15 +1218,15 @@ python3 ground/gcs.py</pre>
     <h3>Replay a recorded flight</h3>
     <div class="row"><select id="c-log" style="min-width:260px">${info.logs.slice().reverse().map((l) => `<option>${esc(l)}</option>`).join("") || "<option value=''>no logs yet</option>"}</select>
       <select id="c-speed"><option value="1">1×</option><option value="2">2×</option><option value="5">5×</option></select><button id="c-replay">Replay</button></div>
-    <h3>Demo</h3>
-    <div class="row"><button id="c-demo">${S.demo ? "Stop demo" : "Start demo (simulated in the browser)"}</button></div>
+    <h3>Simulator in this browser</h3>
+    <div class="row"><button id="c-demo">${S.demo ? "Stop the simulator" : "Start the simulator (real flight code, stand-in plane)"}</button></div>
     <div class="row" style="margin-top:14px;justify-content:flex-end">${L.connected ? `<button class="warnbtn" id="c-disc">Disconnect</button>` : ""}<button id="c-close">Close</button></div>`);
-  const conn = (spec) => { if (S.demo) stopDemo(); wsSend({ type: "connect", spec }); closeModal(); flashFeedback("Connecting " + spec + " …"); };
+  const conn = (spec) => { if (S.demo) stopSim(); wsSend({ type: "connect", spec }); closeModal(); flashFeedback("Connecting " + spec + " …"); };
   $("#c-serial").onclick = () => { const p = $("#c-port").value; if (p) conn(`serial:${p}@${$("#c-baud").value}`); };
   $("#c-refresh").onclick = openConnection;
   $("#c-udp").onclick = () => conn("udp:14560");
   $("#c-replay").onclick = () => { const l = $("#c-log").value; if (l) conn(`replay:${l.startsWith("/") ? l : "ground/" + l}@${$("#c-speed").value}`); };
-  $("#c-demo").onclick = () => { if (S.demo) { stopDemo(); closeModal(); } else startDemo(); };
+  $("#c-demo").onclick = () => { if (S.demo) { stopSim(); closeModal(); } else startSim(); };
   $("#c-close").onclick = closeModal;
   if ($("#c-disc")) $("#c-disc").onclick = () => { wsSend({ type: "disconnect" }); closeModal(); };
 }
@@ -1438,7 +1268,7 @@ function setMode(m) {
 }
 
 function setupUI() {
-  buildTabs(); buildSettings(); renderParams(); setupSticks();
+  buildTabs(); buildSettings(); renderParams(); setupSticks(); buildCalibration(); buildDeadReckoning();
   setMode(load("mode", "simple"));
   if (load("theme", "dark") === "sun") document.body.classList.add("sun");
   S.settings = { ...S.settings, ...load("settings", {}) };
@@ -1476,7 +1306,7 @@ function setupUI() {
   $("#con-form").onsubmit = (e) => {
     e.preventDefault(); const v = $("#con-in").value.trim(); if (!v) return;
     consoleLine("> " + v, "tx");
-    if (S.demo) demo.command(v); else if (!wsSend({ type: "raw", text: v })) consoleLine("not connected", "bad");
+    if (S.demo) simSend(v + "\n"); else if (!wsSend({ type: "raw", text: v })) consoleLine("not connected", "bad");
     $("#con-in").value = "";
   };
   $$("[data-quick]").forEach((b) => (b.onclick = () => sendCmd(b.dataset.quick)));
@@ -1494,7 +1324,9 @@ function setupUI() {
     if (inp.value !== "") { sendCmd(`set ${k} ${inp.value}`); setTimeout(() => sendCmd(`get ${k}`), 400); S.params[k].value = +inp.value; }
   });
   $("#btn-set-save").onclick = saveSettings;
-  $("#alerts").addEventListener("click", (e) => { const b = e.target.closest("[data-ack]"); if (b) { alertState.acked[b.dataset.ack] = true; try { speechSynthesis.cancel(); } catch (x) { /* none */ } } });
+  $("#master-warning").onclick = () => ackAll("warning");
+  $("#master-caution").onclick = () => ackAll("caution");
+  $("#btn-sim").onclick = () => { const p = $("#simpanel"); p.classList.toggle("hidden"); if (!p.classList.contains("hidden")) buildSimPanel(); };
   // keyboard (manual control)
   const MKEYS = new Set(["w", "a", "s", "d", "q", "e", "r", "f"]);
   window.addEventListener("keydown", (e) => {
@@ -1507,13 +1339,15 @@ function setupUI() {
   window.addEventListener("blur", () => { manual.keys.clear(); manualRelease("window lost focus"); });
   document.addEventListener("visibilitychange", () => { if (document.hidden) manualRelease("window hidden"); });
   // first click unlocks audio
-  window.addEventListener("pointerdown", () => { try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch (e) { /* none */ } }, { once: true });
+  window.addEventListener("pointerdown", () => { S.gesture = true; try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch (e) { /* none */ } }, { once: true });
 }
 
 function frame() {
   try {
     updateTrack(); updateDetections();
-    renderTop(); renderAlerts(); renderCamera();
+    renderTop(); renderWarnings(); renderCamera(); renderSimPanel();
+    if (S.mode === "dev" && curTab === "calibration") renderCalibration();
+    if (S.mode === "dev" && curTab === "deadreckon") renderDeadReckoning();
     if (S.mode === "simple") renderSimple(); else renderDev();
     if (S.mode === "simple") renderObs();
   } catch (e) { console.error(e); }

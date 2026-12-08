@@ -184,6 +184,9 @@ def setup_fdm(args):
         fdm["atmosphere/turbulence/milspec/windspeed_at_20ft_AGL-fps"] = \
             max(args.wind, 2.0) / FT
         fdm["atmosphere/turbulence/milspec/severity"] = int(args.turbulence)
+    fdm["fcs/sil/aileron-effect"] = args.ail_effect
+    fdm["fcs/sil/elevator-effect"] = args.elev_effect
+    fdm["fcs/sil/roll-asymmetry"] = args.roll_asym
     if args.flightgear:
         fdm.set_output_directive(os.path.join(root, "data_output",
                                               "flightgear.xml"))
@@ -345,10 +348,13 @@ def run(args):
         del run._tail
     if bridge:
         bridge.close()
+    if args.verbose:
+        from fcsil import TelemetryCodec
+        print(TelemetryCodec(core).frame("CAL", frame, out).decode().strip())
     core.close()
     end_n = rows[-1]["north_m"] if rows else 0.0
     end_e = rows[-1]["east_m"] if rows else 0.0
-    air = [r for r in rows if r["phase"] in ("CLIMB", "CRUISE", "ORBIT",
+    air = [r for r in rows if r["phase"] in ("CLIMB", "CRUISE", "ORBIT", "TUNE",
                                              "APPRCH", "EMLAND", "RECOVER")]
     def worst(key_a, key_b, wrap=False):
         m = 0.0
@@ -487,6 +493,12 @@ def build_parser():
                     help="stream to FlightGear (UDP 5550), use with --realtime")
     ap.add_argument("--plot", action="store_true")
     ap.add_argument("--name", default=None, help="output file base name")
+    ap.add_argument("--ail-effect", type=float, default=1.0,
+                    help="scale aileron effectiveness (a plane that differs from the model)")
+    ap.add_argument("--elev-effect", type=float, default=1.0,
+                    help="scale elevator effectiveness")
+    ap.add_argument("--roll-asym", type=float, default=0.0,
+                    help="built-in rolling-moment coefficient (warped wing), e.g. 0.004")
     ap.add_argument("--gcs", nargs="?", const="127.0.0.1", default=None,
                     metavar="HOST",
                     help="stream to the ground station (UDP) and take arm/"

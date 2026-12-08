@@ -76,6 +76,14 @@
   X(orbit_bank_deg, 20.0f, 5.0f, 35.0f, "orbit bank angle")                   \
   X(orbit_time_s, 30.0f, 1.0f, 300.0f, "orbit duration")                      \
   X(taxi_time_s, 5.0f, 1.0f, 60.0f, "taxi duration")                          \
+  X(tune_time_s, 100.0f, 20.0f, 300.0f, "max time of the in-flight calibration") \
+  X(tune_leg_s, 12.0f, 4.0f, 30.0f, "straight leg length while calibrating")   \
+  /* ---- In-flight calibration (see inflight_cal.h) ---- */                 \
+  X(cal_mask, 0.0f, 0.0f, 15.0f, "learn in flight: 1 trim 2 throttle 4 roll 8 pitch") \
+  X(trim_roll, 0.0f, -0.3f, 0.3f, "aileron trim (effort, learned)")          \
+  X(trim_pitch, 0.0f, -0.3f, 0.3f, "elevator trim (effort, learned)")        \
+  X(ref_roll_eff, 2.4f, 0.1f, 50.0f, "roll rate per effort the gains suit")   \
+  X(ref_pitch_eff, 2.7f, 0.1f, 50.0f, "pitch rate per effort the gains suit") \
   /* ---- Landing ---- */                                                    \
   X(approach_sink_mps, 0.8f, 0.2f, 3.0f, "descent rate on approach")          \
   X(approach_pitch_deg, -1.0f, -8.0f, 5.0f, "pitch held while descending")   \
@@ -86,6 +94,8 @@
   X(flare_pitch_deg, 8.0f, 0.0f, 15.0f, "max pitch in flare")                 \
   X(touchdown_agl_m, 0.12f, 0.02f, 0.5f, "AGL that means wheels down")        \
   X(range_mount_m, 0.10f, 0.0f, 0.5f, "rangefinder height when on wheels")   \
+  /* ---- Sensor calibration ---- */                                         \
+  X(batt_scale, 1.0f, 0.5f, 2.0f, "battery voltage calibration factor")       \
   /* ---- Safety ---- */                                                     \
   X(batt_warn_v, 10.5f, 3.0f, 30.0f, "battery warning (3S ~3.5 V/cell)")      \
   X(batt_crit_v, 9.9f, 3.0f, 30.0f, "battery critical -> land now")           \

@@ -49,7 +49,11 @@ def main():
         mtype, data = protocol.parse_line(line)
         got[mtype] = data
     check(set(got) == {"ATT", "IMU", "ALT", "SEN", "OUT", "SYS", "RC", "EVT",
-                       "ACK"}, f"message set {sorted(got)}")
+                       "ACK", "CAL"}, f"message set {sorted(got)}")
+    c = got["CAL"]
+    check(c["mask"] == 15 and c["done"] == 3 and c["p_roll"] == 66 and
+          c["trim_roll"] == -0.042 and c["thr_cruise"] == 0.53, f"CAL {c}")
+    check(got["SYS"]["cpu_pct"] == 37, "SYS cpu")
     a = got["ATT"]
     check(a["t_ms"] == 123456 and a["roll"] == -12.3 and a["yaw"] == 271.0, "ATT")
     check(abs(a["r_dps"] - 17.2) < 0.06, "ATT gyro deg/s")

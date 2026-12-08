@@ -11,7 +11,7 @@
 
 <header id="top">
   <div class="brand">✈ AircraftControl <small>Ground Station</small></div>
-  <span class="pill demo hidden" id="demo-pill" title="Simulated data generated in the browser">DEMO DATA</span>
+  <span class="pill demo hidden" id="demo-pill" title="The real flight software flying a stand-in plane in your browser">SIMULATOR</span>
   <span class="pill" id="link-pill" title="Telemetry link"><span class="dot"></span><span id="link-text">Not connected</span></span>
   <button class="small" id="btn-connect">Connection…</button>
   <span class="pill" id="phase-pill" title="Flight phase"><span id="phase-short">—</span></span>
@@ -22,6 +22,9 @@
   </span>
   <span class="pill mono" id="flight-time" title="Time since arming">⏱ 00:00</span>
   <div class="spacer"></div>
+  <button class="annun warn-a" id="master-warning" title="Master WARNING - click to silence">MASTER<br>WARNING</button>
+  <button class="annun caut-a" id="master-caution" title="Master CAUTION - click to silence">MASTER<br>CAUTION</button>
+  <button class="small hidden" id="btn-sim" title="Simulator: weather, failures, plane differences">🧪 Simulator</button>
   <div class="seg" title="Display mode">
     <button id="mode-simple" class="on">Simple</button>
     <button id="mode-dev">Developer</button>
@@ -95,6 +98,7 @@
           <option value="2">2 · Taxi</option>
           <option value="3">3 · Circuit</option>
           <option value="4">4 · Orbit</option>
+          <option value="5">5 · Calibrate in flight</option>
         </select>
         <button id="btn-mission">Set</button>
       </div>
@@ -225,6 +229,10 @@
       </div>
     </div>
 
+    <div class="panel grid2" data-tab="calibration" id="cal-body"></div>
+
+    <div class="panel grid2" data-tab="deadreckon" id="dr-body"></div>
+
     <div class="panel" data-tab="health">
       <div class="card"><h3>Sensor & system health</h3><div class="health" id="health"></div></div>
       <div class="card"><h3>Fault flags from the flight controller</h3><table class="t" id="fault-table"></table></div>
@@ -288,8 +296,17 @@
   <p class="note" id="man-note"></p>
 </div>
 
+<div id="simpanel" class="card hidden"></div>
+
 <div id="modal" class="hidden"><div class="card" id="modal-body"></div></div>
 
+<script src="static/sim/fc_wasm.js"></script>
+<script src="static/sim/aircraft.js"></script>
+<script src="static/sim/protocol.js"></script>
+<script src="static/sim/fdm.js"></script>
+<script src="static/sim/browsersim.js"></script>
+<script src="static/warnings.js"></script>
+<script src="static/panels.js"></script>
 <script src="static/app.js"></script>
 </body>
 </html>

@@ -8,6 +8,7 @@
 #include "core/attitude_estimator.h"
 #include "core/events.h"
 #include "core/fc_math.h"
+#include "core/inflight_cal.h"
 #include "core/flight_controller.h"
 #include "core/mixer.h"
 #include "core/params.h"
@@ -432,7 +433,7 @@ static void testTelemetryEncoders() {
   memset(&o, 0, sizeof(o));
   o.throttle = 1.0f; o.aileron_left_deg = -25.0f;
   for (int i = 0; i < 5; ++i) o.servo_us[i] = 2000;
-  tlm::LinkInfo li = {10.5f, 9.9f, 1};
+  tlm::LinkInfo li = {10.5f, 9.9f, 1, 100.0f};
   char buf[tlm::kMaxLine];
   CHECK(tlm::encodeAtt(buf, sizeof(buf), st, f) > 0);
   CHECK(tlm::encodeImu(buf, sizeof(buf), st, f) > 0);
@@ -446,6 +447,80 @@ static void testTelemetryEncoders() {
   CHECK(tlm::encodeAck(buf, sizeof(buf), "set roll_kp 1.5", true, "ok") > 0);
 }
 
+// ---------------------------------------------------------------------------
+static void testInflightCal() {
+  printf("In-flight calibration: trims and effectiveness from a simple model\n");
+  Params p;
+  loadDefaultParams(p);
+  InflightCal cal;
+  cal.reset(CAL_TRIM | CAL_ROLL_GAIN, p);
+  Pid rollPid, pitchPid;
+  rollPid.setIntegrator(0.08f);
+  // First-order roll-rate model: p' = (K * effort - p) / tau, with a built-in
+  // rolling moment that needs 0.08 effort to cancel. K is twice the reference.
+  const float K = 2.0f * p.ref_roll_eff, tau = 0.08f, dt = 0.005f;
+  float rate = 0.0f, roll = 0.0f;
+  for (int i = 0; i < 200 * 120 && !cal.allDone(); ++i) {
+    Efforts e = {0.08f - 2.0f * roll - 0.2f * rate + p.trim_roll * 0.0f, 0.0f, 0.0f, 0.5f};
+    CalInput in = {true, 20.0f, roll, 0.03f, rate, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false, dt};
+    cal.update(in, p, e, rollPid, pitchPid);
+    rate += (K * (e.roll - 0.08f + p.trim_roll * 0.0f) - rate) / tau * dt;
+    roll += rate * dt;
+  }
+  CHECK(cal.allDone());
+  CHECK_NEAR(p.trim_roll, 0.08f, 0.02f);
+  CHECK_NEAR(rollPid.integrator(), 0.0f, 0.02f);  // bumpless hand-over
+  // Effectiveness measured within 25 % -> gains halved (ratio ~0.5).
+  CHECK(cal.status().roll_eff > 0.75f * K && cal.status().roll_eff < 1.25f * K);
+  CHECK(cal.status().roll_ratio > 0.4f && cal.status().roll_ratio < 0.65f);
+  // Not straight -> nothing learned.
+  InflightCal c2;
+  Params p2;
+  loadDefaultParams(p2);
+  c2.reset(CAL_TRIM, p2);
+  for (int i = 0; i < 4000; ++i) {
+    Efforts e = {0.2f, 0.0f, 0.0f, 0.5f};
+    CalInput in = {false, 20.0f, 0, 0, 0, 0, 0, 0, 0, 0, false, dt};
+    c2.update(in, p2, e, rollPid, pitchPid);
+  }
+  CHECK(!c2.allDone() && p2.trim_roll == 0.0f);
+}
+
+static void testGcsLinkRules() {
+  printf("Ground-station link: manual-control priority and timeouts\n");
+  char buf[tlm::kMaxLine], cmd[64];
+  tlm::FrameWriter w(buf, sizeof(buf));
+  tlm::GcsLink link;
+  FcSensorFrame f;
+  memset(&f, 0, sizeof(f));
+  // Heartbeats alone never inject anything (autonomous flight unaffected).
+  w.begin("HB"); w.addUInt(1); w.finish();
+  CHECK(link.onLine(buf, 1000, cmd, sizeof(cmd)) == tlm::GCS_HEARTBEAT);
+  CHECK(!link.applyToFrame(f, 1010) && f.rc_ok == 0);
+  // Take control.
+  w.begin("MAN"); w.addUInt(1); w.addInt(300); w.addInt(0); w.addInt(0); w.addUInt(600); w.finish();
+  link.onLine(buf, 1100, cmd, sizeof(cmd));
+  CHECK(link.applyToFrame(f, 1150) && f.rc_ok == 1 && f.rc_us[RC_MODE] == 2000);
+  CHECK(f.rc_us[RC_ROLL] == 1650);
+  // A real RC receiver with signal has priority.
+  FcSensorFrame g;
+  memset(&g, 0, sizeof(g));
+  g.rc_ok = 1;
+  g.rc_us[RC_MODE] = 1000;
+  CHECK(!link.applyToFrame(g, 1150) && g.rc_us[RC_MODE] == 1000);
+  // Sticks stale (> 0.5 s) but link alive -> AUTO, still "RC ok".
+  w.begin("HB"); w.addUInt(2); w.finish();
+  link.onLine(buf, 1700, cmd, sizeof(cmd));
+  memset(&f, 0, sizeof(f));
+  CHECK(!link.applyToFrame(f, 1700) && f.rc_ok == 1 && f.rc_us[RC_MODE] == 1000);
+  // Nothing for > 1 s -> RC lost.
+  memset(&f, 0, sizeof(f));
+  CHECK(!link.applyToFrame(f, 2800) && f.rc_ok == 0);
+  // Commands are passed through.
+  w.begin("CMD"); w.addStr("status"); w.finish();
+  CHECK(link.onLine(buf, 3000, cmd, sizeof(cmd)) == tlm::GCS_COMMAND && strcmp(cmd, "status") == 0);
+}
+
 int main() {
   testPidDampingSign();
   testMixerConventions();
@@ -454,8 +529,10 @@ int main() {
   testParams();
   testBenchStateMachine();
   testEventText();
+  testInflightCal();
   testTelemetryFrames();
   testTelemetryCommands();
+  testGcsLinkRules();
   testTelemetryScheduler();
   testTelemetryEncoders();
   printf("\n%d checks, %d failures\n", g_checks, g_failures);

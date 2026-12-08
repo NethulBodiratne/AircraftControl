@@ -17,6 +17,7 @@
 #include <stdint.h>
 
 #include "../core/fc_types.h"
+#include "../core/inflight_cal.h"
 
 namespace tlm {
 
@@ -53,6 +54,7 @@ struct LinkInfo {
   float batt_warn_v;
   float batt_crit_v;
   uint8_t gcs_manual;  // 1 while the ground station is flying manually
+  float cpu_pct;       // control-loop work time / period (NaN = unknown)
 };
 
 // One encoder per message type. Each returns the frame length (0 = error).
@@ -64,13 +66,14 @@ size_t encodeOut(char* buf, size_t cap, const FcStatus& s, const FcOutputs& o);
 size_t encodeSys(char* buf, size_t cap, const FcStatus& s, const FcOutputs& o,
                  const FcSensorFrame& f, const LinkInfo& li);
 size_t encodeRc(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f);
+size_t encodeCal(char* buf, size_t cap, const FcStatus& s, const fc::CalStatus& c);
 size_t encodeEvt(char* buf, size_t cap, uint32_t timeMs, uint8_t level,
                  const char* text);
 size_t encodeAck(char* buf, size_t cap, const char* cmd, bool ok, const char* text);
 
 // Telemetry messages in priority order (the scheduler favours earlier ones
 // when several are due at once).
-enum MsgId { MSG_SYS = 0, MSG_ATT, MSG_ALT, MSG_OUT, MSG_IMU, MSG_RC, MSG_SEN, MSG_COUNT };
+enum MsgId { MSG_SYS = 0, MSG_ATT, MSG_ALT, MSG_OUT, MSG_IMU, MSG_RC, MSG_SEN, MSG_CAL, MSG_COUNT };
 
 // Rate profiles: a 57600-baud telemetry radio carries ~5.7 kB/s, USB much
 // more. "Radio" uses about 2 kB/s so commands and events always fit.
@@ -129,6 +132,40 @@ bool parseGcsLine(const char* line, GcsMessage& out);
 // Converts a manual-control message into RC pulse widths that the flight
 // core already understands (the same path a real RC receiver uses).
 void manualToRc(const GcsMessage& m, uint16_t rc_us[FC_RC_CHANNELS]);
+
+// Link state shared by the firmware and the simulators: heartbeat, manual
+// control and its safety timeouts (docs/telemetry-protocol.md).
+const uint32_t kGcsLinkTimeoutMs = 1000;  // no frames -> link lost
+const uint32_t kGcsManTimeoutMs = 500;    // no stick frames -> back to auto
+
+class GcsLink {
+ public:
+  GcsLink() : lastRxMs_(0), lastManMs_(0), seen_(false), active_(false) {
+    man_.kind = GCS_NONE;
+    man_.manual_enable = 0;
+    man_.roll = man_.pitch = man_.yaw = man_.throttle = 0.0f;
+    man_.command[0] = '\0';
+  }
+  // Feeds one "$..." line. Returns its kind (GCS_NONE = invalid); for a
+  // command, copies its text into cmd.
+  GcsKind onLine(const char* line, uint32_t nowMs, char* cmd, size_t cmdCap);
+  // Manual control enters through the RC fields:
+  //  * a real RC receiver with signal (f.rc_ok already 1) has priority;
+  //  * nothing is injected until the ground station first takes control;
+  //  * stick frames older than 0.5 s -> mode switch AUTO;
+  //  * no frames for 1 s -> RC lost (failsafe landing if it was flying).
+  // Returns true while the ground station is flying.
+  bool applyToFrame(FcSensorFrame& f, uint32_t nowMs);
+  bool heard(uint32_t nowMs, uint32_t withinMs) const {
+    return lastRxMs_ != 0 && (nowMs - lastRxMs_) < withinMs;
+  }
+  bool manualActive() const { return active_; }
+
+ private:
+  uint32_t lastRxMs_, lastManMs_;
+  GcsMessage man_;
+  bool seen_, active_;
+};
 
 }  // namespace tlm
 

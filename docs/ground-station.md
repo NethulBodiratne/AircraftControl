@@ -29,9 +29,9 @@ Then click **Connection…** and choose:
   take manual control, all from the screen.
 * **Replay**: every session is logged to `ground/logs/*.tlm`. Pick one and it
   plays back at 1×, 2× or 5×.
-* **Demo**: a simulated plane inside the page, for trying the screens
-  without anything else. (Open `ground/web/index.html` directly and the demo
-  is offered too.)
+* **Simulator in the browser**: the real flight software, compiled to
+  WebAssembly, flying a stand-in plane inside the page. No Python needed:
+  opening `ground/web/index.html` directly offers it too. See below.
 
 Command-line shortcuts:
 
@@ -73,23 +73,47 @@ The ☀ button switches to a high-contrast theme for bright sunlight.
 
 ## Warnings
 
-Banners at the top, with beeps and (optionally) spoken alerts:
+Modelled on airliner alerting. Red **warnings** light MASTER WARNING, play a
+repeating triple chime and a voice callout. Amber **cautions** light MASTER
+CAUTION with a single chime. Click an annunciator to silence what is active
+now; 🔔 mutes everything. The most important alert is also written large on
+the flight display, and the airspeed tape has red (stall), amber (low) and
+red (overspeed) bands. Thresholds are in Settings; the stall speed comes from
+the weight & balance calculator.
 
-| Condition | Level |
-|---|---|
-| Battery below *warning* V/cell (Settings, default 3.5) or the flight controller's BATT_LOW | warning, beep every 12 s, "Battery low" |
-| Battery below *critical* V/cell (default 3.3) or BATT_CRIT | critical, flashing, beeps every 2.5 s, "Battery critical. Land now." |
-| Telemetry lost > 2 s | critical while armed |
-| IMU failure, upset, RC lost, take-off abort, bad config | critical |
-| Emergency landing / IMU-failure glide | critical |
-| Barometer, rangefinder or airspeed failure, flight time, not level | warning |
+| Alert | Level | Condition (airborne unless noted) | Callout / sound |
+|---|---|---|---|
+| STALL | warning | airspeed < 1.05 × stall speed (corrected for bank), or LOW_ENERGY from the flight controller (no pitot) | "Stall, stall" + stick shaker |
+| AIRSPEED LOW | caution | airspeed < 1.25 × stall speed | "Airspeed low" |
+| OVERSPEED | warning | airspeed > Vne | "Overspeed" + clacker |
+| PULL UP | warning | sinking > 1.5 m/s with < 4 s (2 s on approach) to the ground | whoop-whoop "Pull up" |
+| TERRAIN | warning | rangefinder shows the ground rising > 2 m/s below 8 m | "Terrain, terrain" |
+| TOO LOW | caution | < 3 m above ground outside take-off/landing | "Too low, terrain" |
+| SINK RATE | caution | sink > limit (3 m/s) below 50 m | "Sink rate" |
+| DON'T SINK | caution | losing height in the climb after take-off | "Don't sink" |
+| BANK ANGLE | warning | bank > limit (45°) | "Bank angle" |
+| G LIMIT | warning | load factor > limit (3 g) from the IMU | "Over G" |
+| ALTITUDE LIMIT | warning | above the maximum altitude (120 m) | "Altitude" |
+| ALTITUDE deviation | caution | > 8 m from the target in cruise/orbit | "Altitude" |
+| BATTERY CRITICAL / LOW | warning / caution | per-cell thresholds or the flight controller's flags | "Battery critical, land now" / "Battery low" |
+| MOTOR FAILURE / CHECK MOTOR | warning | high throttle but no RPM (ESC telemetry) or sinking nose-up | "Motor failure" |
+| OBSTACLE AHEAD | warning | detection within ±15° and 40 m | "Obstacle ahead" |
+| TELEMETRY LOST / weak | warning (armed) / caution | no data > 2 s / > 0.7 s | "Telemetry lost" |
+| Flight-controller faults | warning / caution | IMU, upset, control lost, take-off abort, bad config / baro, rangefinder, airspeed, flight time, not level | spoken for warnings |
+| EMERGENCY LANDING, IMU-failure glide | warning | phase | spoken |
+| CONTROL LIMIT | caution | a surface at full travel for 2 s | chime |
+| HIGH VIBRATION | caution | vertical accelerometer > 4 m/s² rms | chime |
+| GPS LOST | caution | GPS data stopped | "GPS lost" |
+| CPU busy | caution | flight computer > 80 % of each cycle | chime |
+| Advisories | info | no pitot (limited stall warning), calibration running, you are flying, recording | — |
 
-**Silence** stops the sound for that alarm until it clears and comes back.
-🔔 mutes everything.
+Also: "Take off" at the take-off roll, the cavalry-charge "Autopilot
+disconnect" when manual control takes over, and "ten, five, three, two, one"
+metre callouts on landing.
 
-The flight controller does not wait for the ground station. It has its own
-battery thresholds (`batt_warn_v`, `batt_crit_v`) and lands by itself when
-the battery is critical.
+The flight controller never waits for the ground station. It has its own
+battery thresholds and low-energy protection, and lands by itself when the
+battery is critical.
 
 ## Manual control
 
@@ -111,6 +135,53 @@ for all the rules.
 Manual control is **direct** (no stabilisation), like an RC transmitter.
 Telemetry radios add 50–200 ms of delay, so keep a real RC transmitter as
 the safety pilot. It always has priority.
+
+## Simulator in the browser
+
+`ground/web/static/sim/` contains the flight core compiled to WebAssembly
+(`sim/wasm/build.sh`) and a six-degree-of-freedom model of the stand-in plane.
+The aerodynamics are exported from the same JSBSim file the PC simulator uses
+(`sim/wasm/export_aircraft.py`); the page also models propeller and motor,
+battery, landing gear, servo lag, wind, turbulence and sensor noise. The
+screen talks to it only through the telemetry protocol, exactly as it would
+to the real plane.
+
+The **🧪 Simulator** button opens the controls:
+
+* time ×1 / ×2 / ×4, reset the plane to the runway, power-cycle the flight
+  computer;
+* wind, direction, turbulence;
+* which sensors are fitted (pitot, rangefinder, GPS, ESC telemetry, camera
+  with obstacle detector);
+* failures to inject: IMU, barometer, rangefinder, airspeed, GPS, motor, link;
+* a plane that differs from the model: mass, balance point, aileron/elevator
+  effectiveness, warped wing, battery size, link delay;
+* one-click scenarios: low battery, motor failure, gusty day, tail-heavy, weak
+  controls + warped wing.
+
+When the XFLR5 model replaces the stand-in, re-run
+`python3 sim/wasm/export_aircraft.py <name>` and both simulators fly it.
+
+**Developer → IMU dead reckoning** (simulator only) integrates the simulated
+IMU into speed and position the way an inertial navigator would, and compares
+the result with the simulator's true position. It shows how fast the error
+grows.
+
+## Wi-Fi instead of a radio
+
+Set `TELEM_UART 2` in `board_config.h` (ESP32 boards). By default the plane
+is an access point **AircraftControl** (password `flyplane1`; change it with
+`wifi ap NEWPASSWORD`). Connect the laptop to it, then in the ground station
+choose *Listen on UDP 14560*. Or put both the plane and the laptop on a phone
+or laptop hotspot with `wifi join SSID PASSWORD`. Type `wifi` on the USB
+console to see the IP address, signal strength and whether the ground
+station has been heard.
+
+Range is the limit: with the ESP32's small PCB antenna, expect roughly
+50–150 m in the open. More with an external antenna (the XIAO ESP32-S3 has a
+connector) or a field router with good antennas on the ground side. Beyond
+the link range the plane carries on with its mission, and manual control
+hands back to the autopilot.
 
 ## Camera
 
@@ -143,6 +214,27 @@ laptop is the usual approach. Recording onboard to the camera's SD card is
 another option.
 
 ### Obstacle avoidance (later)
+
+**Vision on the ground station.** The camera already streams to the laptop,
+so detection can run there (a laptop runs a small detector such as
+YOLO-nano at tens of frames per second). The catch is delay:
+
+| Step | Typical delay |
+|---|---|
+| ESP32-CAM capture + JPEG + Wi-Fi | 100–250 ms |
+| detection on the laptop | 20–60 ms |
+| command back over the link | 20–100 ms |
+| **total** | **~0.15–0.4 s → 2–6 m travelled at 15 m/s** |
+
+That works for big, slow decisions ("tree ahead in 60 m: climb or turn
+away"), not for last-second dodging. It also stops working when the link
+drops, so the onboard failsafes stay in charge. The ground station already
+accepts and draws detections (`OBS` messages); the browser simulator has a
+simulated detector and obstacles. The next step is a detector process in
+`gcs.py` plus "avoid" commands (climb / turn) that the flight core accepts
+within strict limits.
+
+The other options below put the processing on the plane:
 
 The *Camera & vision* tab already displays detections (`OBS` messages:
 class, confidence, bearing, elevation, distance) and draws boxes over the

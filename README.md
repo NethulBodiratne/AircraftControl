@@ -10,6 +10,8 @@ same code, and a ground station.
 | Simulator | `python3 sim/sil.py --mission circuit --plot` — see [docs/simulation.md](docs/simulation.md) |
 | Ground station | `python3 ground/gcs.py` — see [docs/ground-station.md](docs/ground-station.md) |
 | Fly the simulator from the ground station | `python3 sim/sil.py --gcs` + `python3 ground/gcs.py --link udp` |
+| Simulator in the browser (no install) | open `ground/web/index.html` → Start the simulator |
+| Calibration (ground, weight & balance, in flight) | [docs/inflight-calibration.md](docs/inflight-calibration.md) |
 | Telemetry protocol | [docs/telemetry-protocol.md](docs/telemetry-protocol.md) |
 | Hardware, wiring, conventions | [docs/hardware.md](docs/hardware.md), [docs/wiring.md](docs/wiring.md), [docs/conventions.md](docs/conventions.md) |
 | Real aircraft model (from XFLR5) | [docs/aero-analysis.md](docs/aero-analysis.md) |

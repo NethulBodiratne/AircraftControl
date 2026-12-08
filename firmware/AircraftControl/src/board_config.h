@@ -156,6 +156,11 @@
 //   TELEM_UART 1: a telemetry radio (e.g. 433/915 MHz SiK, 57600 baud) on a
 //                 second UART, pins TELEM_RX_PIN / TELEM_TX_PIN below.
 //                 Telemetry is then always on; the USB console still works.
+//   TELEM_UART 2: the ESP32's own Wi-Fi (no radio to buy). By default the
+//                 plane is an access point "AircraftControl" (password
+//                 flyplane1, change it with "wifi ap NEWPASSWORD"); or
+//                 "wifi join SSID PASSWORD" to join a phone/laptop hotspot.
+//                 UDP: telemetry to port 14560, commands on 14561.
 #ifndef TELEM_UART
 #define TELEM_UART 0
 #endif
@@ -176,7 +181,10 @@
 #define TELEM_TX_PIN -1
 #endif
 #if TELEM_UART == 1 && defined(ARDUINO_XIAO_ESP32S3)
-#error "XIAO ESP32-S3 has no free UART pins - use TELEM_UART 0"
+#error "XIAO ESP32-S3 has no free UART pins - use TELEM_UART 0 or 2 (Wi-Fi)"
+#endif
+#if TELEM_UART == 2 && !defined(ARDUINO_ARCH_ESP32)
+#error "TELEM_UART 2 (Wi-Fi) needs an ESP32 board"
 #endif
 
 #endif  // BOARD_CONFIG_H
