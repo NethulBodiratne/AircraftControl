@@ -1,0 +1,110 @@
+# Telemetry protocol
+
+The flight controller, the simulator and the ground station all use the
+same text protocol. The encoder and parser are implemented once in C++
+(`firmware/AircraftControl/src/link/telemetry.cpp`). The firmware uses it
+directly, and the simulator calls the same code through `sim/native/sil_api.cpp`.
+The Python side lives in `ground/protocol.py`. `tests/test_protocol.py`
+checks that the C++ and Python sides agree byte for byte.
+
+## Frame format
+
+```
+$TYPE,field1,field2,...*HH\r\n
+```
+
+* `HH` is the XOR of every character between `$` and `*`, as two hex digits
+  (the same checksum NMEA/GPS sentences use).
+* A line that does not start with `$` is ordinary console text, such as a
+  reply to `status` or a boot message. You can still read everything in a
+  plain serial monitor.
+* Frames are at most 127 characters. Numbers use a decimal point. `nan`
+  means "not available".
+* Damaged frames (wrong checksum, wrong number of fields, values out of
+  range) are dropped on both sides.
+
+## Links
+
+| Link | Baud / port | Notes |
+|---|---|---|
+| USB cable | 115200 | Bench work. The flight controller starts streaming when the ground station sends its first heartbeat. It stops 5 s after the last one, so the Arduino serial monitor stays readable. |
+| Telemetry radio (SiK 433/915 MHz etc.) | 57600 | Set `TELEM_UART 1` in `board_config.h`. Nano ESP32 pins RX0/TX0, ESP32 DevKit RX 39 / TX 15, Mega Serial1. Streams all the time so you can see the plane even if the uplink fails. The XIAO ESP32-S3 has no free pins for this. |
+| UDP | GCS listens on 14560, aircraft on 14561 | Simulator (`sim/sil.py --gcs`), or later an aircraft on Wi-Fi. |
+
+Rate profiles (one frame per control cycle at most, so a slow port can never
+stall the 200 Hz loop):
+
+| Message | Radio | USB |
+|---|---|---|
+| SYS | 2 Hz | 4 Hz |
+| ATT | 10 Hz | 25 Hz |
+| ALT, OUT | 5 Hz | 10 Hz |
+| IMU | 5 Hz | 25 Hz |
+| RC | 2 Hz | 5 Hz |
+| SEN | 1 Hz | 2 Hz |
+
+The radio profile uses about 2 kB/s of the ~5.7 kB/s a 57600-baud radio
+carries. Console command: `tlm usb` / `tlm radio` / `tlm on|off|auto`.
+
+## Aircraft → ground station
+
+All `t_ms` fields are milliseconds since the flight controller booted.
+Angles are in degrees with the aerospace sign conventions from
+[conventions.md](conventions.md).
+
+| Type | Fields |
+|---|---|
+| `ATT` | t_ms, roll, pitch, yaw, roll_sp, pitch_sp, p_dps, q_dps, r_dps |
+| `IMU` | t_ms, ax, ay, az (m/s², specific force, body FRD), gx, gy, gz (rad/s), imu_ok |
+| `ALT` | t_ms, alt, alt_sp, agl (m), vz (m/s, up +), airspeed (m/s, −1 = no sensor), range_m, range_valid |
+| `SEN` | t_ms, baro_pa, baro_temp_c, baro_ok, range_ok, diff_pa, airspeed_ok, battery_ok, imu_ok |
+| `OUT` | t_ms, armed, throttle (0..1), ail_l, ail_r, elev, rud (deg), us_ail_l, us_ail_r, us_elev, us_rud, us_esc |
+| `SYS` | t_ms, phase, mission (latched), mission_select, armed, airborne, calibrated, faults (hex), batt_v, batt_warn_v, batt_crit_v, loop_ms, rc_ok, gcs_manual |
+| `RC` | t_ms, rc_ok, ch1..ch6 (µs) |
+| `EVT` | t_ms, level (0 info, 1 warn, 2 error), text |
+| `ACK` | cmd, ok, text (reply to a `CMD`) |
+
+Reserved for hardware that v1 does not have yet. The ground station shows
+these as soon as they arrive:
+
+| Type | Fields |
+|---|---|
+| `GPS` | t_ms, fix, sats, lat, lon, alt_msl, gs (m/s), track (deg) |
+| `ESC` | t_ms, rpm, current_a, temp_c, esc_v |
+| `OBS` | t_ms, cls, conf (0..1), bearing (deg, right +), elev (deg, up +), dist_m |
+| `CAM` | t_ms, recording, photos, free_mb |
+
+Fault bits (`faults`): 0 IMU, 1 BARO, 2 RANGE, 3 AIRSPEED, 4 BATT_LOW,
+5 BATT_CRIT, 6 RC_LOST, 7 UPSET, 8 TAKEOFF_ABORT, 9 FLIGHT_TIME, 10 CONFIG,
+11 NOT_LEVEL.
+
+## Ground station → aircraft
+
+| Frame | Meaning |
+|---|---|
+| `$HB,seq*HH` | Heartbeat, 2 Hz. Any valid frame counts as "link alive". |
+| `$MAN,enable,roll,pitch,yaw,throttle*HH` | Manual sticks, 20 Hz while flying from the screen. roll/pitch/yaw −1000..1000 (roll right, nose up, nose right are positive), throttle 0..1000. |
+| `$CMD,text*HH` | Any console command (`mission 3`, `arm yes`, `disarm`, `calib`, `set roll_kp 1.2`, `save`, …). Answered with `ACK`. |
+
+### Manual control safety rules
+
+Manual frames are turned into RC pulse widths (`tlm::manualToRc`) and enter
+the flight core through the same path as a real RC receiver. All of the
+existing pilot-override logic therefore applies unchanged:
+
+1. **A real RC receiver with signal always has priority.** Ground-station
+   sticks are ignored while it is receiving.
+2. Nothing is injected until the ground station first asks for manual
+   control. A flaky telemetry link can never disturb an autonomous mission.
+3. If stick frames stop for **0.5 s** (browser frozen, tab closed, window
+   lost focus), the mode switch goes back to AUTO. The autopilot then
+   circles and holds altitude (ORBIT).
+4. If **all** frames stop for **1 s** while the ground station is flying,
+   that counts as "RC lost". The plane then does its failsafe landing
+   (descending orbit).
+5. The browser only sends sticks while the pilot has confirmed control. The
+   ground-station program stops forwarding them 0.3 s after the browser goes
+   quiet.
+
+Manual mode is direct, like an RC transmitter's "manual" mode: sticks move
+the surfaces with no stabilisation. Practise in the simulator first.

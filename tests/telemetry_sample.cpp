@@ -1,0 +1,78 @@
+// Prints one frame of every telemetry type, built from fixed values, then
+// reads ground-station frames from stdin and prints how the firmware parsed
+// them. tests/test_protocol.py uses this to check that ground/protocol.py and
+// the firmware agree byte for byte.
+#include <stdio.h>
+#include <string.h>
+
+#include "core/fc_types.h"
+#include "link/telemetry.h"
+
+int main() {
+  FcStatus st;
+  memset(&st, 0, sizeof(st));
+  st.time_ms = 123456;
+  st.phase = FC_PHASE_CRUISE;
+  st.mission = FC_MISSION_CIRCUIT;
+  st.airborne = 1;
+  st.calibrated = 1;
+  st.faults = 0x11;
+  st.roll_deg = -12.3f; st.pitch_deg = 4.5f; st.yaw_deg = 271.0f;
+  st.roll_sp_deg = -15.0f; st.pitch_sp_deg = 5.0f;
+  st.altitude_m = 25.37f; st.altitude_sp_m = 30.0f; st.agl_m = 25.1f;
+  st.climb_rate_mps = -0.42f; st.airspeed_mps = 13.6f;
+  st.battery_v = 11.48f; st.throttle = 0.62f; st.loop_dt_ms = 5.01f;
+
+  FcSensorFrame f;
+  memset(&f, 0, sizeof(f));
+  f.gyro[0] = 0.1f; f.gyro[1] = -0.02f; f.gyro[2] = 0.3f;
+  f.accel[0] = 0.5f; f.accel[1] = -0.25f; f.accel[2] = -9.81f;
+  f.imu_ok = 1;
+  f.baro_pressure_pa = 101024.5f; f.baro_temp_c = 18.2f; f.baro_ok = 1;
+  f.range_m = 7.5f; f.range_ok = 1; f.range_in_limits = 1;
+  f.diff_pressure_pa = 113.4f; f.airspeed_ok = 1;
+  f.battery_v = 11.5f; f.battery_ok = 1;
+  const uint16_t rc[FC_RC_CHANNELS] = {1500, 1520, 1100, 1490, 1000, 1500};
+  memcpy(f.rc_us, rc, sizeof(rc));
+  f.rc_ok = 1;
+  f.mission_select = 3;
+
+  FcOutputs o;
+  memset(&o, 0, sizeof(o));
+  o.armed = 1; o.throttle = 0.62f;
+  o.aileron_left_deg = 4.2f; o.aileron_right_deg = -4.2f;
+  o.elevator_deg = -2.5f; o.rudder_deg = 1.0f;
+  const uint16_t us[5] = {1580, 1420, 1450, 1520, 1620};
+  memcpy(o.servo_us, us, sizeof(us));
+
+  tlm::LinkInfo li = {10.5f, 9.9f, 0};
+  char buf[tlm::kMaxLine];
+  tlm::encodeAtt(buf, sizeof(buf), st, f); fputs(buf, stdout);
+  tlm::encodeImu(buf, sizeof(buf), st, f); fputs(buf, stdout);
+  tlm::encodeAlt(buf, sizeof(buf), st, f); fputs(buf, stdout);
+  tlm::encodeSen(buf, sizeof(buf), st, f); fputs(buf, stdout);
+  tlm::encodeOut(buf, sizeof(buf), st, o); fputs(buf, stdout);
+  tlm::encodeSys(buf, sizeof(buf), st, o, f, li); fputs(buf, stdout);
+  tlm::encodeRc(buf, sizeof(buf), st, f); fputs(buf, stdout);
+  tlm::encodeEvt(buf, sizeof(buf), st.time_ms, 1, "BATTERY LOW 10.4"); fputs(buf, stdout);
+  tlm::encodeAck(buf, sizeof(buf), "mission 3", true, "mission 3"); fputs(buf, stdout);
+  fputs("END\n", stdout);
+
+  // Ground-station frames from stdin -> parsed result.
+  char line[256];
+  while (fgets(line, sizeof(line), stdin)) {
+    line[strcspn(line, "\r\n")] = '\0';
+    tlm::GcsMessage m;
+    if (!tlm::parseGcsLine(line, m)) { puts("INVALID"); continue; }
+    switch (m.kind) {
+      case tlm::GCS_HEARTBEAT: printf("HB %u\n", (unsigned)m.seq); break;
+      case tlm::GCS_MANUAL:
+        printf("MAN %u %.3f %.3f %.3f %.3f\n", m.manual_enable, (double)m.roll,
+               (double)m.pitch, (double)m.yaw, (double)m.throttle);
+        break;
+      case tlm::GCS_COMMAND: printf("CMD %s\n", m.command); break;
+      default: puts("NONE");
+    }
+  }
+  return 0;
+}

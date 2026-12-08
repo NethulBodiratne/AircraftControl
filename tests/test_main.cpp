@@ -12,6 +12,7 @@
 #include "core/mixer.h"
 #include "core/params.h"
 #include "core/pid.h"
+#include "link/telemetry.h"
 
 static int g_failures = 0;
 static int g_checks = 0;
@@ -308,6 +309,143 @@ static void testEventText() {
   CHECK(strcmp(phaseName(FC_PHASE_FLARE), "FLARE") == 0);
 }
 
+// ---------------------------------------------------------------------------
+static void testTelemetryFrames() {
+  printf("Telemetry: frame format, checksum, number formatting\n");
+  char buf[tlm::kMaxLine];
+  tlm::FrameWriter w(buf, sizeof(buf));
+  w.begin("TST");
+  w.addInt(-42);
+  w.addFloat(-0.04f, 1);   // rounds to zero: no "-0.0"
+  w.addFloat(3.14159f, 2);
+  w.addFloat(-12.5f, 1);
+  w.addFloat(NAN, 1);
+  w.addHex(0x1A3);
+  w.addStr("a,b*c");
+  const size_t n = w.finish();
+  CHECK(n > 0);
+  CHECK(strncmp(buf, "$TST,-42,0.0,3.14,-12.5,nan,1A3,a;b;c*", 38) == 0);
+  // Checksum covers everything between '$' and '*'.
+  const char* star = strchr(buf, '*');
+  CHECK(star != nullptr);
+  char hex[3];
+  snprintf(hex, sizeof(hex), "%02X", tlm::checksum(buf + 1, star - buf - 1));
+  CHECK(star[1] == hex[0] && star[2] == hex[1]);
+  CHECK(buf[n - 2] == '\r' && buf[n - 1] == '\n');
+
+  // A frame that cannot fit is refused rather than truncated.
+  char tiny[16];
+  tlm::FrameWriter t(tiny, sizeof(tiny));
+  t.begin("LONG");
+  t.addStr("this text is far too long");
+  CHECK(t.finish() == 0);
+}
+
+static void testTelemetryCommands() {
+  printf("Telemetry: ground-station commands\n");
+  tlm::GcsMessage m;
+  // Build frames with the writer so the checksums are right.
+  char buf[tlm::kMaxLine];
+  tlm::FrameWriter w(buf, sizeof(buf));
+  w.begin("HB"); w.addUInt(17); w.finish();
+  CHECK(tlm::parseGcsLine(buf, m) && m.kind == tlm::GCS_HEARTBEAT && m.seq == 17);
+
+  w.begin("MAN"); w.addUInt(1); w.addInt(500); w.addInt(-1000); w.addInt(0);
+  w.addUInt(250); w.finish();
+  CHECK(tlm::parseGcsLine(buf, m) && m.kind == tlm::GCS_MANUAL);
+  CHECK(m.manual_enable == 1);
+  CHECK_NEAR(m.roll, 0.5f, 1e-4f);
+  CHECK_NEAR(m.pitch, -1.0f, 1e-4f);
+  CHECK_NEAR(m.throttle, 0.25f, 1e-4f);
+  uint16_t rc[FC_RC_CHANNELS];
+  tlm::manualToRc(m, rc);
+  CHECK(rc[RC_ROLL] == 1750 && rc[RC_PITCH] == 1000 && rc[RC_THROTTLE] == 1250);
+  CHECK(rc[RC_YAW] == 1500 && rc[RC_MODE] == 2000);
+  // Round trip through the flight core's own RC conversion.
+  CHECK_NEAR(rcToEffort(rc[RC_ROLL]), 0.5f, 1e-3f);
+  CHECK_NEAR(rcToThrottle(rc[RC_THROTTLE]), 0.25f, 1e-3f);
+
+  w.begin("CMD"); w.addStr("mission 3"); w.finish();
+  CHECK(tlm::parseGcsLine(buf, m) && m.kind == tlm::GCS_COMMAND);
+  CHECK(strcmp(m.command, "mission 3") == 0);
+
+  // Corrupted byte -> checksum mismatch -> rejected.
+  w.begin("MAN"); w.addUInt(1); w.addInt(0); w.addInt(0); w.addInt(0);
+  w.addUInt(900); w.finish();
+  char bad[tlm::kMaxLine];
+  strcpy(bad, buf);
+  bad[12] = (bad[12] == '0') ? '1' : '0';
+  CHECK(!tlm::parseGcsLine(bad, m));
+  // Out-of-range throttle is rejected even with a valid checksum.
+  w.begin("MAN"); w.addUInt(1); w.addInt(0); w.addInt(0); w.addInt(0);
+  w.addUInt(1500); w.finish();
+  CHECK(!tlm::parseGcsLine(buf, m));
+  // Wrong field count.
+  w.begin("MAN"); w.addUInt(1); w.addInt(0); w.finish();
+  CHECK(!tlm::parseGcsLine(buf, m));
+
+  // Line assembler: splits on newline, drops over-long lines.
+  tlm::LineAssembler la;
+  const char* stream = "hello\r\n$HB,1*";
+  int lines = 0;
+  for (const char* p = stream; *p; ++p) lines += la.feed(*p) ? 1 : 0;
+  CHECK(lines == 1);
+  for (int i = 0; i < 300; ++i) la.feed('x');
+  CHECK(!la.feed('\n'));
+  CHECK(la.feed('o') == false && la.feed('k') == false && la.feed('\n'));
+  CHECK(strcmp(la.line(), "ok") == 0);
+}
+
+static void testTelemetryScheduler() {
+  printf("Telemetry: scheduler keeps every message's rate\n");
+  tlm::Scheduler s;
+  s.setProfile(tlm::PROFILE_RADIO);
+  int count[tlm::MSG_COUNT] = {0};
+  // 10 s at 200 Hz, at most one frame per cycle.
+  for (uint32_t ms = 0; ms < 10000; ms += 5) {
+    const int id = s.due(ms);
+    if (id >= 0) {
+      ++count[id];
+      s.sent(id, ms);
+    }
+  }
+  for (int i = 0; i < tlm::MSG_COUNT; ++i) {
+    const int expected = 10000 / s.intervalMs(i);
+    CHECK(count[i] >= expected - 2 && count[i] <= expected + 2);
+  }
+}
+
+static void testTelemetryEncoders() {
+  printf("Telemetry: every encoder fits in one frame\n");
+  FcStatus st;
+  memset(&st, 0, sizeof(st));
+  st.time_ms = 4294967295u;
+  st.roll_deg = -179.9f; st.pitch_deg = 89.9f; st.yaw_deg = -359.9f;
+  st.altitude_m = -1234.56f; st.airspeed_mps = -1.0f; st.battery_v = 12.6f;
+  st.faults = 0xFFFFFFFFu; st.phase = FC_PHASE_EMERGENCY_LAND;
+  FcSensorFrame f;
+  memset(&f, 0, sizeof(f));
+  for (int i = 0; i < 3; ++i) { f.gyro[i] = -34.9f; f.accel[i] = -156.9f; }
+  f.baro_pressure_pa = 101325.0f; f.diff_pressure_pa = -9999.9f;
+  for (int i = 0; i < FC_RC_CHANNELS; ++i) f.rc_us[i] = 2000;
+  FcOutputs o;
+  memset(&o, 0, sizeof(o));
+  o.throttle = 1.0f; o.aileron_left_deg = -25.0f;
+  for (int i = 0; i < 5; ++i) o.servo_us[i] = 2000;
+  tlm::LinkInfo li = {10.5f, 9.9f, 1};
+  char buf[tlm::kMaxLine];
+  CHECK(tlm::encodeAtt(buf, sizeof(buf), st, f) > 0);
+  CHECK(tlm::encodeImu(buf, sizeof(buf), st, f) > 0);
+  CHECK(tlm::encodeAlt(buf, sizeof(buf), st, f) > 0);
+  CHECK(tlm::encodeSen(buf, sizeof(buf), st, f) > 0);
+  CHECK(tlm::encodeOut(buf, sizeof(buf), st, o) > 0);
+  CHECK(tlm::encodeSys(buf, sizeof(buf), st, o, f, li) > 0);
+  CHECK(tlm::encodeRc(buf, sizeof(buf), st, f) > 0);
+  CHECK(tlm::encodeEvt(buf, sizeof(buf), st.time_ms, 2,
+                       "a reasonably long event text for testing") > 0);
+  CHECK(tlm::encodeAck(buf, sizeof(buf), "set roll_kp 1.5", true, "ok") > 0);
+}
+
 int main() {
   testPidDampingSign();
   testMixerConventions();
@@ -316,6 +454,10 @@ int main() {
   testParams();
   testBenchStateMachine();
   testEventText();
+  testTelemetryFrames();
+  testTelemetryCommands();
+  testTelemetryScheduler();
+  testTelemetryEncoders();
   printf("\n%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

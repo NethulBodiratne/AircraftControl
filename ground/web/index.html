@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AircraftControl Ground Station</title>
+<meta name="claude:search" content="Ground-control station for a small autonomous model airplane. Shows a flight display, speed, altitude, battery warnings, motor and control-surface states, per-sensor developer tabs with live charts, camera view and manual stick control. Includes a demo mode with a simulated plane. Similar to QGroundControl or Mission Planner.">
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+
+<header id="top">
+  <div class="brand">✈ AircraftControl <small>Ground Station</small></div>
+  <span class="pill demo hidden" id="demo-pill" title="Simulated data generated in the browser">DEMO DATA</span>
+  <span class="pill" id="link-pill" title="Telemetry link"><span class="dot"></span><span id="link-text">Not connected</span></span>
+  <button class="small" id="btn-connect">Connection…</button>
+  <span class="pill" id="phase-pill" title="Flight phase"><span id="phase-short">—</span></span>
+  <span class="pill" id="armed-pill">DISARMED</span>
+  <span class="pill batt" id="batt-pill" title="Battery">
+    <span class="batt-icon"><div class="batt-fill" id="batt-fill"></div></span>
+    <span id="batt-text" class="mono">— V</span>
+  </span>
+  <span class="pill mono" id="flight-time" title="Time since arming">⏱ 00:00</span>
+  <div class="spacer"></div>
+  <div class="seg" title="Display mode">
+    <button id="mode-simple" class="on">Simple</button>
+    <button id="mode-dev">Developer</button>
+  </div>
+  <button class="small" id="btn-manual" title="Fly with keyboard, gamepad or touch">🎮 Manual</button>
+  <button class="small" id="btn-theme" title="Dark / sunlight theme">☀</button>
+  <button class="small" id="btn-mute" title="Mute alarm sounds">🔔</button>
+</header>
+<div id="alerts"></div>
+
+<main>
+<!-- ===================================================== SIMPLE MODE == -->
+<section id="simple">
+  <div class="card pfd-card">
+    <h3>Flight display <span class="tag" id="pfd-tag">attitude · speed · altitude · heading</span></h3>
+    <div class="pfd-wrap"><canvas class="fill" id="pfd"></canvas></div>
+  </div>
+
+  <div class="cards">
+    <div class="card">
+      <h3>Speed <span class="tag" id="spd-tag">—</span></h3>
+      <div class="big" id="s-speed">—<small>m/s</small></div>
+      <div class="sub" id="s-speed-sub">—</div>
+    </div>
+    <div class="card">
+      <h3>Direction <span class="tag" id="hdg-tag">relative</span></h3>
+      <div class="row" style="flex-wrap:nowrap">
+        <canvas class="compass" id="compass" width="148" height="148"></canvas>
+        <div>
+          <div class="big" id="s-heading">—<small>°</small></div>
+          <div class="sub" id="s-heading-sub">from the gyro, drifts slowly</div>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Altitude <span class="tag" id="alt-tag">—</span></h3>
+      <div class="big" id="s-alt">—<small>m</small></div>
+      <div class="sub" id="s-alt-sub">—</div>
+    </div>
+    <div class="card" id="s-batt-card">
+      <h3>Battery <span class="tag" id="batt-tag">—</span></h3>
+      <div class="big" id="s-batt">—<small>V</small></div>
+      <div class="bar" style="margin:6px 0"><div id="s-batt-bar"></div></div>
+      <div class="sub" id="s-batt-sub">—</div>
+    </div>
+    <div class="card">
+      <h3>Motor <span class="tag est" title="No RPM sensor yet: calculated from throttle, battery voltage and the motor/prop in Settings">estimated</span></h3>
+      <div class="big" id="s-thr">—<small>%</small></div>
+      <div class="bar" style="margin:6px 0"><div id="s-thr-bar"></div></div>
+      <div class="sub" id="s-motor-sub">—</div>
+    </div>
+    <div class="card">
+      <h3>Flight status</h3>
+      <div class="phase-text" id="s-phase">—</div>
+      <div class="sub" id="s-status-sub">—</div>
+      <ul class="faultlist" id="s-faults"></ul>
+    </div>
+    <div class="card surfaces" style="grid-column: 1 / -1">
+      <h3>Control surfaces <span class="tag" id="srf-tag">degrees, + = trailing edge down / rudder left</span></h3>
+      <div id="s-surfaces"></div>
+    </div>
+  </div>
+
+  <div class="card commands">
+    <div class="cmdbar">
+      <div class="group">
+        <span class="muted">Mission</span>
+        <select id="mission-sel">
+          <option value="0">0 · None (bench)</option>
+          <option value="1">1 · Calibrate</option>
+          <option value="2">2 · Taxi</option>
+          <option value="3">3 · Circuit</option>
+          <option value="4">4 · Orbit</option>
+        </select>
+        <button id="btn-mission">Set</button>
+      </div>
+      <div class="group">
+        <button id="btn-calib" title="Re-zero the sensors. Keep the plane still and level.">Calibrate</button>
+      </div>
+      <div class="group">
+        <button class="primary hold" id="btn-arm" title="Hold for 1.5 s. The propeller will spin.">Hold to ARM<span class="prog"></span></button>
+        <button class="danger" id="btn-disarm">DISARM</button>
+      </div>
+      <div class="group">
+        <button id="btn-photo2">📷 Photo</button>
+        <button id="btn-rec2">⏺ Record</button>
+      </div>
+      <div class="group muted" id="cmd-feedback" style="font-size:13px">Commands go to the flight controller over the telemetry link.</div>
+    </div>
+  </div>
+
+  <div class="card" style="grid-column: 1 / -1">
+    <h3>Camera <span class="tag" id="cam-tag-s">—</span></h3>
+    <div class="row" style="align-items:flex-start">
+      <div class="camview" style="width:min(420px,100%)" data-camview></div>
+      <div class="note" style="flex:1; min-width:220px">
+        Live view from the onboard camera (if fitted), passed through the ground station so the picture can be
+        recorded while you watch. Photos and videos are saved on this computer in <b>ground/media/</b>.
+        Set the camera's address in <b>Developer → Settings</b>.
+        <div id="cam-detect-s" style="margin-top:8px"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================== DEVELOPER MODE == -->
+<section id="dev" class="hidden">
+  <nav id="tabs"></nav>
+  <div id="panels">
+
+    <div class="panel grid2" data-tab="overview">
+      <div class="card"><h3>Flight display</h3><div class="pfd-wrap" style="position:relative;height:330px"><canvas class="fill" id="pfd2"></canvas></div></div>
+      <div class="card"><h3>All key values</h3><div class="kv" id="ov-kv"></div></div>
+      <div class="card"><h3>Attitude vs setpoint</h3><div class="chart" data-chart="att"></div></div>
+      <div class="card"><h3>Altitude</h3><div class="chart" data-chart="alt"></div></div>
+    </div>
+
+    <div class="panel grid2" data-tab="attitude">
+      <div class="card intro"><h3>Attitude estimate</h3><p class="note">Roll, pitch and yaw come from the flight controller's attitude filter (gyro + accelerometer, Mahony). Signs follow aerospace convention: <b>roll + = right wing down</b>, <b>pitch + = nose up</b>, <b>yaw + = nose right</b>. Without a magnetometer the yaw angle is relative to power-up and drifts slowly. The dashed lines are what the autopilot is asking for (setpoints).</p></div>
+      <div class="card"><h3>Roll</h3><div class="chart" data-chart="roll"></div></div>
+      <div class="card"><h3>Pitch</h3><div class="chart" data-chart="pitch"></div></div>
+      <div class="card"><h3>Yaw (relative)</h3><div class="chart" data-chart="yaw"></div></div>
+      <div class="card"><h3>Body rates (gyro)</h3><div class="chart" data-chart="rates"></div></div>
+      <div class="card span-all"><div class="kv" id="att-kv" style="grid-template-columns:repeat(6,auto)"></div></div>
+    </div>
+
+    <div class="panel grid2" data-tab="imu">
+      <div class="card intro"><h3>IMU — ICM-42688-P <span class="tag" id="imu-tag">—</span></h3><p class="note">Raw sensor readings in body axes (x forward, y right wing, z down). The accelerometer measures <b>specific force</b>, so a plane sitting level reads about <b>(0, 0, −9.81) m/s²</b>. In a steady turn |a| grows to 9.81 / cos(bank). Gyro readings are in rad/s here (deg/s on the Attitude tab). Noise that grows with throttle is motor vibration — check the mounting if it is large.</p></div>
+      <div class="card"><h3>Accelerometer (m/s²)</h3><div class="chart tall" data-chart="accel"></div></div>
+      <div class="card"><h3>Gyroscope (rad/s)</h3><div class="chart tall" data-chart="gyro"></div></div>
+      <div class="card span-all"><table class="t" id="imu-table"></table></div>
+    </div>
+
+    <div class="panel grid2" data-tab="altitude">
+      <div class="card intro"><h3>Altitude & barometer — BMP581 <span class="tag" id="baro-tag">—</span></h3><p class="note">Altitude is fused from the barometer, the accelerometer and (near the ground) the rangefinder, and is relative to the take-off point. <b>AGL</b> is height above the ground right below the plane. The barometer is affected by wind blowing on the static port, so small jumps at speed are normal.</p></div>
+      <div class="card"><h3>Altitude, setpoint, AGL (m)</h3><div class="chart tall" data-chart="alt"></div></div>
+      <div class="card"><h3>Climb rate (m/s)</h3><div class="chart tall" data-chart="vz"></div></div>
+      <div class="card"><h3>Static pressure (Pa)</h3><div class="chart" data-chart="baro"></div></div>
+      <div class="card"><h3>Values</h3><div class="kv" id="alt-kv"></div></div>
+    </div>
+
+    <div class="panel grid2" data-tab="range">
+      <div class="card intro"><h3>Rangefinder — TF-Luna (optional) <span class="tag" id="range-tag">—</span></h3><p class="note">A downward laser measures the slant distance to the ground. It is used for take-off, flare and touchdown. Valid from about <b>0.2 to 8 m</b> and while the plane is tilted less than ~40°; outside that the flight controller ignores it and uses the barometer.</p></div>
+      <div class="card"><h3>Distance (m)</h3><div class="chart tall" data-chart="range"></div></div>
+      <div class="card"><h3>Values</h3><div class="kv" id="range-kv"></div></div>
+    </div>
+
+    <div class="panel grid2" data-tab="airspeed">
+      <div class="card intro"><h3>Airspeed — MS4525DO pitot (optional) <span class="tag" id="aspd-tag">—</span></h3><p class="note">The pitot tube measures the air pressure from moving through the air: airspeed = √(2·Δp / ρ). Airspeed (not ground speed) is what keeps the wing flying, so it is the speed that matters for stall. It is zeroed automatically during the first 4 s after power-up — keep the motor off and the tube out of the wind then.</p></div>
+      <div class="card"><h3>Airspeed (m/s)</h3><div class="chart tall" data-chart="aspd"></div></div>
+      <div class="card"><h3>Values</h3><div class="kv" id="aspd-kv"></div></div>
+    </div>
+
+    <div class="panel grid2" data-tab="battery">
+      <div class="card intro"><h3>Battery <span class="tag" id="batt-tag2">—</span></h3><p class="note">Voltage measured through the divider on the flight controller. The ground station warns when the voltage per cell drops below your <b>warning</b> level and sounds an alarm below the <b>critical</b> level. The flight controller has its own thresholds (shown below) and will land by itself when the battery is critical. Voltage sags under throttle, so the percentage is approximate while the motor runs.</p></div>
+      <div class="card"><h3>Voltage (V)</h3><div class="chart tall" data-chart="batt"></div></div>
+      <div class="card"><h3>Values</h3><div class="kv" id="batt-kv"></div></div>
+    </div>
+
+    <div class="panel grid2" data-tab="motor">
+      <div class="card intro"><h3>Motor & ESC</h3><p class="note">Throttle and ESC pulse come from the flight controller. There is no RPM sensor in v1, so <b>RPM and thrust are estimated</b> from throttle, battery voltage and the motor Kv / propeller in Settings (RPM ≈ Kv · V · throttle · 0.85, thrust = C<sub>T</sub>·ρ·n²·D⁴). If an ESC with telemetry is added (ESC message), the measured values replace the estimate automatically.</p></div>
+      <div class="card"><h3>Throttle (%)</h3><div class="chart" data-chart="thr"></div></div>
+      <div class="card"><h3>Thrust (g)</h3><div class="chart" data-chart="thrust"></div></div>
+      <div class="card span-all"><div class="kv" id="motor-kv"></div></div>
+    </div>
+
+    <div class="panel grid2" data-tab="surfaces">
+      <div class="card intro"><h3>Control surfaces</h3><p class="note">Deflections in degrees with the standard convention: <b>aileron / elevator + = trailing edge down</b>, <b>rudder + = trailing edge left</b>. So "nose up" shows a negative elevator (trailing edge up) and "roll right" shows left aileron + and right aileron −. The servo pulse (µs) is what is actually sent to each servo; 1500 µs is centre.</p></div>
+      <div class="card surfaces"><h3>Diagram (top view)</h3><div id="d-surfaces"></div></div>
+      <div class="card"><h3>Deflections (°)</h3><div class="chart tall" data-chart="srf"></div></div>
+      <div class="card span-all"><table class="t" id="srf-table"></table></div>
+    </div>
+
+    <div class="panel" data-tab="rc">
+      <div class="card"><h3>RC input & ground-station control <span class="tag" id="rc-tag">—</span></h3>
+        <p class="note">Pulse widths the flight controller sees on each channel (1000–2000 µs). When you fly from this screen your sticks arrive here exactly as a real RC receiver would. <b>A real RC receiver with signal always has priority.</b> Channel 5 above 1700 µs = manual.</p>
+        <div id="rc-bars"></div>
+      </div>
+    </div>
+
+    <div class="panel grid2" data-tab="gps">
+      <div class="card intro"><h3>GPS & map <span class="tag" id="gps-tag">—</span></h3><p class="note" id="gps-note">No GPS is fitted in v1. Without it the plane knows its attitude and height but not where it is, so <b>ground speed, track and position are unavailable</b> and wind will drift the landing point. This tab fills in automatically when a GPS module is added (GPS message).</p></div>
+      <div class="card"><h3>Ground track (m from start)</h3><div class="chart tall" id="map-wrap" style="position:relative"><canvas class="fill" id="map"></canvas></div></div>
+      <div class="card"><h3>Values</h3><div class="kv" id="gps-kv"></div></div>
+    </div>
+
+    <div class="panel grid2" data-tab="camera">
+      <div class="card"><h3>Camera <span class="tag" id="cam-tag">—</span></h3>
+        <div class="camview" data-camview></div>
+        <div class="row" style="margin-top:8px">
+          <button id="btn-cam-start">Start camera</button>
+          <button id="btn-cam-stop">Stop</button>
+          <button id="btn-photo">📷 Photo</button>
+          <button id="btn-rec">⏺ Record</button>
+        </div>
+        <div class="note" id="cam-info">—</div>
+      </div>
+      <div class="card"><h3>Obstacle detection <span class="tag" id="obs-tag">—</span></h3>
+        <p class="note">When an onboard vision computer is added it reports what it sees (OBS message: class, confidence, bearing, elevation, distance). Detections are drawn over the video and listed here. The flight controller does <b>not</b> act on them yet — avoidance is a later step.</p>
+        <table class="t" id="obs-table"></table>
+      </div>
+    </div>
+
+    <div class="panel" data-tab="health">
+      <div class="card"><h3>Sensor & system health</h3><div class="health" id="health"></div></div>
+      <div class="card"><h3>Fault flags from the flight controller</h3><table class="t" id="fault-table"></table></div>
+      <div class="card"><h3>Control loop time (ms) <span class="tag">target 5 ms at 200 Hz</span></h3><div class="chart" data-chart="loop"></div></div>
+    </div>
+
+    <div class="panel" data-tab="events">
+      <div class="card"><h3>Events <span class="row" style="margin-left:auto;gap:6px"><button class="small" id="btn-ev-clear">Clear</button><button class="small" id="btn-ev-save">Save .txt</button></span></h3>
+        <div class="scroll"><table class="t" id="ev-table"><thead><tr><th>Time</th><th>Level</th><th>Event</th></tr></thead><tbody></tbody></table></div>
+      </div>
+    </div>
+
+    <div class="panel" data-tab="console">
+      <div class="card"><h3>Console <span class="row" style="margin-left:auto;gap:6px">
+        <button class="small" data-quick="help">help</button><button class="small" data-quick="status">status</button>
+        <button class="small" data-quick="sensors">sensors</button><button class="small" data-quick="params">params</button>
+        <button class="small" id="btn-con-clear">Clear</button></span></h3>
+        <div id="console-out"></div>
+        <form id="con-form" class="row" style="margin-top:8px"><input type="text" id="con-in" style="flex:1" placeholder="Type a flight-controller command, e.g. status, mission 3, set roll_kp 1.2" autocomplete="off"><button class="primary">Send</button></form>
+        <p class="note">Same commands as the USB serial console (type <b>help</b>). Arming from here needs <b>arm yes</b>.</p>
+      </div>
+    </div>
+
+    <div class="panel" data-tab="params">
+      <div class="card"><h3>Parameters <span class="row" style="margin-left:auto;gap:6px"><button class="small" id="btn-par-read">Read all</button><button class="small" id="btn-par-save">Save to flash</button></span></h3>
+        <p class="note">Tune in the simulator first. Changes are refused while armed and are lost at power-off until you press <b>Save to flash</b>.</p>
+        <div class="scroll"><table class="t" id="par-table"><thead><tr><th>Name</th><th>Value</th><th>New value</th><th>Description</th></tr></thead><tbody></tbody></table></div>
+      </div>
+    </div>
+
+    <div class="panel" data-tab="link">
+      <div class="card"><h3>Telemetry link</h3><div class="kv" id="link-kv"></div></div>
+      <div class="card"><h3>Message rates</h3><table class="t" id="rate-table"></table></div>
+    </div>
+
+    <div class="panel" data-tab="settings">
+      <div class="card"><h3>Settings</h3><div id="settings-form"></div>
+        <div class="row" style="margin-top:10px"><button class="primary" id="btn-set-save">Save settings</button><span class="muted" id="set-msg"></span></div>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+
+<!-- ================================================== MANUAL CONTROL == -->
+<div id="manual" class="card hidden">
+  <h3>Manual control <span class="tag" id="man-tag">off</span><button class="small" id="btn-man-close" style="margin-left:6px">✕</button></h3>
+  <div class="row">
+    <button class="primary" id="btn-man-engage">Take control</button>
+    <span class="muted" style="font-size:12px">Max deflection</span>
+    <input type="range" id="man-rate" min="20" max="100" value="50" style="width:110px">
+    <span class="mono" id="man-rate-v">50%</span>
+  </div>
+  <div class="sticks">
+    <div class="stick" id="stick-l"><div class="knob"></div><div class="cap">throttle ↕ · yaw ↔</div></div>
+    <div class="stick" id="stick-r"><div class="knob"></div><div class="cap">pitch ↕ · roll ↔</div></div>
+  </div>
+  <div class="kv" id="man-kv" style="grid-template-columns:repeat(4,auto)"></div>
+  <p class="keys">Keyboard: <kbd>W</kbd>/<kbd>S</kbd> nose down/up · <kbd>A</kbd>/<kbd>D</kbd> roll · <kbd>Q</kbd>/<kbd>E</kbd> yaw · <kbd>R</kbd>/<kbd>F</kbd> throttle · <kbd>Esc</kbd> or <kbd>Space</kbd> = give control back.
+  Gamepad: mode 2 (left stick throttle/yaw, right stick pitch/roll). This is direct control like an RC transmitter — small inputs.</p>
+  <p class="note" id="man-note"></p>
+</div>
+
+<div id="modal" class="hidden"><div class="card" id="modal-body"></div></div>
+
+<script src="static/app.js"></script>
+</body>
+</html>

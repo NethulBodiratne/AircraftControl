@@ -148,4 +148,35 @@
 #define I2C_CLOCK_HZ 400000
 #endif
 
+// ---------------------------------------------------------------------------
+// Ground-station telemetry link (docs/telemetry-protocol.md, ground/).
+//   TELEM_UART 0: USB serial (bench, or a laptop on a long USB cable). The
+//                 link starts when the ground station sends its first
+//                 heartbeat, so the plain serial monitor stays readable.
+//   TELEM_UART 1: a telemetry radio (e.g. 433/915 MHz SiK, 57600 baud) on a
+//                 second UART, pins TELEM_RX_PIN / TELEM_TX_PIN below.
+//                 Telemetry is then always on; the USB console still works.
+#ifndef TELEM_UART
+#define TELEM_UART 0
+#endif
+#ifndef TELEM_BAUD
+#define TELEM_BAUD 57600
+#endif
+#if defined(ARDUINO_NANO_ESP32)
+#define TELEM_RX_PIN D0   // board pins RX0 / TX0
+#define TELEM_TX_PIN D1
+#elif defined(ARDUINO_XIAO_ESP32S3)
+#define TELEM_RX_PIN -1   // no free pins: use USB (TELEM_UART 0)
+#define TELEM_TX_PIN -1
+#elif defined(ARDUINO_ARCH_ESP32)
+#define TELEM_RX_PIN 39   // input-only pin is fine for RX
+#define TELEM_TX_PIN 15
+#else
+#define TELEM_RX_PIN -1   // AVR Mega: Serial1 is fixed on pins 19 (RX) / 18 (TX)
+#define TELEM_TX_PIN -1
+#endif
+#if TELEM_UART == 1 && defined(ARDUINO_XIAO_ESP32S3)
+#error "XIAO ESP32-S3 has no free UART pins - use TELEM_UART 0"
+#endif
+
 #endif  // BOARD_CONFIG_H

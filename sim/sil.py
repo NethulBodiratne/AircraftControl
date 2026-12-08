@@ -15,6 +15,7 @@ Examples
   python3 sim/sil.py --mission circuit --no-rangefinder --airspeed
   python3 sim/sil.py --mission circuit --set roll_kp=1.5 --set pitch_kd=0.2
   python3 sim/sil.py --mission circuit --flightgear --realtime   # 3D view
+  python3 sim/sil.py --gcs     # fly it from the ground station (ground/gcs.py --link udp)
 
 Outputs go to sim/out/<name>.csv (+ .png with --plot, + .events.txt).
 """
@@ -197,6 +198,16 @@ def run(args):
         k, _, v = item.partition("=")
         core.set_param(k.strip(), float(v))
 
+    bridge = None
+    if args.gcs:
+        from gcs_bridge import GcsBridge
+        gport, sport = (int(x) for x in args.gcs_ports.split(","))
+        bridge = GcsBridge(core, args.gcs, gport, sport)
+        bridge.mission = MISSIONS[args.mission]
+        print(f"simulator streaming to the ground station at {args.gcs}:{gport} "
+              "(python3 ground/gcs.py --link udp). Ctrl+C to stop.")
+    crash_reported = False
+
     sensors = Sensors(rng, args)
     battery = Battery(args.battery_mah)
     failures = parse_failures(args.fail)
@@ -233,15 +244,21 @@ def run(args):
             frame.battery_v = battery.update(throttle, dt_fdm * steps_per_ctrl)
             frame.battery_ok = 1
             frame.arm_request = 1 if t >= args.arm_at else 0
+            if bridge:
+                bridge.poll(t)
+                bridge.apply(frame, t, args.rc)
             # Optional scripted RC pilot (only the mode switch).
             if args.rc:
                 frame.rc_ok = 0 if failures.get("rc", 1e9) <= t else 1
                 manual = any(a <= t < b for a, b in args.manual_windows)
                 frame.rc_us[4] = 2000 if manual else 1000
                 frame.rc_us[2] = 1600 if manual else 1000
+            was_armed = bool(out.armed)
             out, st = core.step(frame, int(t * 1e6) + 1000)
             for ev in core.events():
                 events.append(ev)
+                if bridge:
+                    bridge.event(ev[0], ev[1], ev[2])
                 if "mission complete" in ev[2]:
                     saw_mission_done = True
                 if args.verbose:
@@ -256,6 +273,11 @@ def run(args):
             fdm["fcs/sil/rudder-deg"] = out.rudder_deg
             fdm["fcs/throttle-cmd-norm"] = out.throttle
             throttle = out.throttle
+            if bridge:
+                bridge.after_step(t, frame, out, was_armed)
+                if crashed and not crash_reported:
+                    bridge.event(t, 2, "SIM " + crashed)
+                    crash_reported = True
             if saw_mission_done and not out.armed:
                 disarmed_after_mission = True
 
@@ -321,6 +343,8 @@ def run(args):
 
     if hasattr(run, "_tail"):
         del run._tail
+    if bridge:
+        bridge.close()
     core.close()
     end_n = rows[-1]["north_m"] if rows else 0.0
     end_e = rows[-1]["east_m"] if rows else 0.0
@@ -463,12 +487,24 @@ def build_parser():
                     help="stream to FlightGear (UDP 5550), use with --realtime")
     ap.add_argument("--plot", action="store_true")
     ap.add_argument("--name", default=None, help="output file base name")
+    ap.add_argument("--gcs", nargs="?", const="127.0.0.1", default=None,
+                    metavar="HOST",
+                    help="stream to the ground station (UDP) and take arm/"
+                         "mission/manual commands from it; implies --realtime "
+                         "and --keep-running")
+    ap.add_argument("--gcs-ports", default="14560,14561", metavar="GCS,SIM",
+                    help="UDP ports: ground station listens on GCS, simulator on SIM")
     ap.add_argument("-v", "--verbose", action="store_true")
     return ap
 
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    if args.gcs:
+        args.realtime = True
+        args.stop_when_done = False
+        if args.duration == 150.0:
+            args.duration = 3600.0
     args.manual_windows = []
     for w in args.manual:
         a, _, b = w.partition("-")
@@ -480,7 +516,11 @@ def main(argv=None):
         a, _, b = w.partition("-")
         args.glitch_windows.append((float(a), float(b)))
 
-    result, rows, events = run(args)
+    try:
+        result, rows, events = run(args)
+    except KeyboardInterrupt:
+        print("stopped")
+        return 0
 
     outdir = os.path.join(HERE, "out")
     os.makedirs(outdir, exist_ok=True)

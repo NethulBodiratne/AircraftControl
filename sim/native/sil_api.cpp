@@ -10,6 +10,7 @@
 #include "core/fc_types.h"
 #include "core/flight_controller.h"
 #include "core/params.h"
+#include "link/telemetry.h"
 
 #if defined(_WIN32)
 #define FC_EXPORT extern "C" __declspec(dllexport)
@@ -77,6 +78,7 @@ FC_EXPORT int fc_get_param(void* h, const char* name, float* value) {
 
 FC_EXPORT int fc_param_count() { return fc::paramCount(); }
 FC_EXPORT const char* fc_param_name(int i) { return fc::paramName(i); }
+FC_EXPORT const char* fc_param_description(int i) { return fc::paramDescription(i); }
 
 FC_EXPORT void fc_step(void* h, const FcSensorFrame* in, uint32_t now_us,
                        FcOutputs* out, FcStatus* status) {
@@ -100,4 +102,71 @@ FC_EXPORT int fc_poll_event(void* h, char* buf, int len) {
 
 FC_EXPORT const char* fc_phase_name(int phase) {
   return fc::phaseName(static_cast<uint8_t>(phase));
+}
+
+// ---------------------------------------------------------------------------
+// Ground-station link: the simulator streams the SAME frames as the firmware
+// (link/telemetry.cpp) so the ground station cannot tell them apart.
+// ---------------------------------------------------------------------------
+FC_EXPORT int fc_tlm_frame(void* h, int msg, const FcSensorFrame* f,
+                           const FcOutputs* o, int gcs_manual, char* buf,
+                           int cap) {
+  Sim* s = static_cast<Sim*>(h);
+  const FcStatus& st = s->fc.status();
+  const size_t c = static_cast<size_t>(cap);
+  switch (msg) {
+    case tlm::MSG_SYS: {
+      tlm::LinkInfo li;
+      li.batt_warn_v = s->fc.params().batt_warn_v;
+      li.batt_crit_v = s->fc.params().batt_crit_v;
+      li.gcs_manual = static_cast<uint8_t>(gcs_manual ? 1 : 0);
+      return static_cast<int>(tlm::encodeSys(buf, c, st, *o, *f, li));
+    }
+    case tlm::MSG_ATT: return static_cast<int>(tlm::encodeAtt(buf, c, st, *f));
+    case tlm::MSG_ALT: return static_cast<int>(tlm::encodeAlt(buf, c, st, *f));
+    case tlm::MSG_OUT: return static_cast<int>(tlm::encodeOut(buf, c, st, *o));
+    case tlm::MSG_IMU: return static_cast<int>(tlm::encodeImu(buf, c, st, *f));
+    case tlm::MSG_RC: return static_cast<int>(tlm::encodeRc(buf, c, st, *f));
+    case tlm::MSG_SEN: return static_cast<int>(tlm::encodeSen(buf, c, st, *f));
+    default: return 0;
+  }
+}
+
+FC_EXPORT int fc_tlm_event(uint32_t time_ms, int level, const char* text,
+                           char* buf, int cap) {
+  return static_cast<int>(tlm::encodeEvt(buf, static_cast<size_t>(cap), time_ms,
+                                         static_cast<uint8_t>(level), text));
+}
+
+FC_EXPORT int fc_tlm_ack(const char* cmd, int ok, const char* text, char* buf,
+                         int cap) {
+  return static_cast<int>(
+      tlm::encodeAck(buf, static_cast<size_t>(cap), cmd, ok != 0, text));
+}
+
+// Parses a ground-station frame. Returns the GcsKind (0 = invalid).
+// MAN fills vals = {enable, roll, pitch, yaw, throttle} and rc[6];
+// HB fills vals[0] = seq; CMD copies the command text.
+FC_EXPORT int fc_gcs_parse(const char* line, float* vals, uint16_t* rc,
+                           char* cmd, int cmd_cap) {
+  tlm::GcsMessage m;
+  if (!tlm::parseGcsLine(line, m)) return 0;
+  if (m.kind == tlm::GCS_MANUAL) {
+    vals[0] = m.manual_enable;
+    vals[1] = m.roll;
+    vals[2] = m.pitch;
+    vals[3] = m.yaw;
+    vals[4] = m.throttle;
+    tlm::manualToRc(m, rc);
+  } else if (m.kind == tlm::GCS_HEARTBEAT) {
+    vals[0] = static_cast<float>(m.seq);
+  } else if (m.kind == tlm::GCS_COMMAND && cmd_cap > 0) {
+    strncpy(cmd, m.command, static_cast<size_t>(cmd_cap - 1));
+    cmd[cmd_cap - 1] = '\0';
+  }
+  return static_cast<int>(m.kind);
+}
+
+FC_EXPORT void fc_request_disarm(void* h, int force) {
+  static_cast<Sim*>(h)->fc.requestDisarm(force != 0);
 }

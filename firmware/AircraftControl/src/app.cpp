@@ -19,6 +19,7 @@
 #include "hal/rc_ppm.h"
 #include "hal/servo_out.h"
 #include "hal/storage.h"
+#include "link/telemetry.h"
 
 #if defined(ARDUINO_ARCH_AVR)
 #include <avr/wdt.h>
@@ -49,6 +50,25 @@ uint32_t gMaxLoopUs = 0;
 bool gWasArmed = false;
 const uint32_t kPeriodUs = 1000000UL / CONTROL_RATE_HZ;
 
+// ---- Ground-station link ----
+#if TELEM_UART == 1
+#define TLM_PORT Serial1
+#else
+#define TLM_PORT Serial
+#endif
+tlm::Scheduler gTlmSched;
+enum TlmMode { TLM_AUTO = 0, TLM_ON, TLM_OFF };
+TlmMode gTlmMode = TLM_AUTO;
+uint32_t gLastHbMs = 0;          // last valid frame from the ground station
+uint32_t gLastManMs = 0;         // last manual-control frame
+tlm::GcsMessage gGcsMan;         // latest manual-control frame
+bool gGcsManualSeen = false;     // ground station has taken control this boot
+bool gGcsManualActive = false;   // ground station is flying right now
+uint32_t gTlmDropped = 0;        // frames skipped because the port was busy
+const uint32_t kGcsLinkTimeoutMs = 1000;  // no frames -> link lost
+const uint32_t kGcsManTimeoutMs = 500;    // no stick frames -> back to auto
+const uint32_t kTlmAutoTimeoutMs = 5000;  // USB: stop streaming without a GCS
+
 // --------------------------------------------------------------------------
 // Event output: console + flight log
 // --------------------------------------------------------------------------
@@ -59,9 +79,28 @@ void printTime(Print& out, uint32_t ms) {
   out.print(buf);
 }
 
+bool telemetryActive();
+void sendTelemetryFrame(const char* buf, size_t len, bool important);
+
 void onEvent(void*, uint32_t timeMs, fc::EventId id, float value) {
   char text[64];
   fc::eventText(id, text, sizeof(text));
+  if (telemetryActive()) {
+    char full[96];
+    if (id == fc::EV_PHASE) {
+      snprintf(full, sizeof(full), "%s %s", text,
+               fc::phaseName(static_cast<uint8_t>(value)));
+    } else {
+      // No %f on AVR: print value with 3 decimals by hand.
+      const long milli = static_cast<long>(value * 1000.0f + (value < 0 ? -0.5f : 0.5f));
+      const long a = milli < 0 ? -milli : milli;
+      snprintf(full, sizeof(full), "%s %s%ld.%03ld", text, milli < 0 ? "-" : "",
+               a / 1000, a % 1000);
+    }
+    char frame[tlm::kMaxLine];
+    const size_t n = tlm::encodeEvt(frame, sizeof(frame), timeMs, fc::eventLevel(id), full);
+    sendTelemetryFrame(frame, n, true);
+  }
   printTime(Serial, timeMs);
   const uint8_t lvl = fc::eventLevel(id);
   Serial.print(lvl == 2 ? F("ERROR ") : (lvl == 1 ? F("WARN  ") : F("")));
@@ -164,6 +203,27 @@ void readSensors() {
   gFrame.battery_ok = gFrame.battery_v > 2.0f ? 1 : 0;
 
   gFrame.rc_ok = gRc.read(gFrame.rc_us, FC_RC_CHANNELS) ? 1 : 0;
+
+  // Ground-station manual control enters through the RC path, so the flight
+  // core's existing pilot-override and RC-loss logic applies unchanged:
+  //  * a real RC receiver, when it has signal, always has priority;
+  //  * stick frames stop for 0.5 s  -> mode switch AUTO (orbit, hold altitude);
+  //  * all frames stop for 1 s      -> "RC lost": failsafe landing if the
+  //                                    ground station was flying.
+  // Nothing is injected until the ground station first asks for manual
+  // control, so a flaky telemetry link never affects an autonomous mission.
+  gGcsManualActive = false;
+  if (!gFrame.rc_ok && gGcsManualSeen) {
+    const uint32_t ms = millis();
+    const bool linkAlive = gLastHbMs != 0 && (ms - gLastHbMs) < kGcsLinkTimeoutMs;
+    if (linkAlive) {
+      tlm::GcsMessage m = gGcsMan;
+      if (gLastManMs == 0 || (ms - gLastManMs) >= kGcsManTimeoutMs) m.manual_enable = 0;
+      tlm::manualToRc(m, gFrame.rc_us);
+      gFrame.rc_ok = 1;
+      gGcsManualActive = m.manual_enable != 0;
+    }
+  }
   gFrame.mission_select = readMissionSwitches();
   gFrame.arm_request =
       ((PIN_ARM_SWITCH >= 0 && digitalRead(PIN_ARM_SWITCH) == LOW) ||
@@ -248,9 +308,83 @@ void printTelemetryAvr() {
 #endif
 
 // --------------------------------------------------------------------------
+// Ground-station telemetry (docs/telemetry-protocol.md)
+// --------------------------------------------------------------------------
+bool telemetryActive() {
+  if (gTlmMode == TLM_ON) return true;
+  if (gTlmMode == TLM_OFF) return false;
+#if TELEM_UART == 1
+  return true;  // radio: always stream so the plane is visible even if the uplink fails
+#else
+  return gLastHbMs != 0 && (millis() - gLastHbMs) < kTlmAutoTimeoutMs;
+#endif
+}
+
+void sendTelemetryFrame(const char* buf, size_t len, bool important) {
+  if (len == 0) return;
+  // Never block the control loop on a slow port. availableForWrite() == 0
+  // can also mean "not implemented" on some cores, so only trust non-zero.
+  const int room = TLM_PORT.availableForWrite();
+  if (room > 0 && static_cast<size_t>(room) < len && !important) {
+    ++gTlmDropped;
+    return;
+  }
+  TLM_PORT.write(reinterpret_cast<const uint8_t*>(buf), len);
+}
+
+void pollTelemetry() {
+  if (!telemetryActive()) return;
+  const uint32_t ms = millis();
+  const int id = gTlmSched.due(ms);
+  if (id < 0) return;
+  const FcStatus& s = gFc.status();
+  char buf[tlm::kMaxLine];
+  size_t n = 0;
+  switch (id) {
+    case tlm::MSG_SYS: {
+      tlm::LinkInfo li;
+      li.batt_warn_v = gFc.params().batt_warn_v;
+      li.batt_crit_v = gFc.params().batt_crit_v;
+      li.gcs_manual = gGcsManualActive ? 1 : 0;
+      n = tlm::encodeSys(buf, sizeof(buf), s, gOut, gFrame, li);
+      break;
+    }
+    case tlm::MSG_ATT: n = tlm::encodeAtt(buf, sizeof(buf), s, gFrame); break;
+    case tlm::MSG_ALT: n = tlm::encodeAlt(buf, sizeof(buf), s, gFrame); break;
+    case tlm::MSG_OUT: n = tlm::encodeOut(buf, sizeof(buf), s, gOut); break;
+    case tlm::MSG_IMU: n = tlm::encodeImu(buf, sizeof(buf), s, gFrame); break;
+    case tlm::MSG_RC: n = tlm::encodeRc(buf, sizeof(buf), s, gFrame); break;
+    case tlm::MSG_SEN: n = tlm::encodeSen(buf, sizeof(buf), s, gFrame); break;
+    default: break;
+  }
+  sendTelemetryFrame(buf, n, false);
+  gTlmSched.sent(id, ms);
+}
+
+void handleCommand(char* line);
+
+void handleGcsLine(const char* line) {
+  tlm::GcsMessage m;
+  if (!tlm::parseGcsLine(line, m)) return;  // corrupted: ignore silently
+  const uint32_t ms = millis();
+  gLastHbMs = ms;  // any valid frame proves the link is alive
+  if (m.kind == tlm::GCS_MANUAL) {
+    gGcsMan = m;
+    gLastManMs = ms;
+    if (m.manual_enable) gGcsManualSeen = true;
+  } else if (m.kind == tlm::GCS_COMMAND) {
+    char cmd[sizeof(m.command)];
+    memcpy(cmd, m.command, sizeof(cmd));
+    handleCommand(m.command);  // replies on the USB console as usual
+    char buf[tlm::kMaxLine];
+    sendTelemetryFrame(buf, tlm::encodeAck(buf, sizeof(buf), cmd, true, "done"), true);
+  }
+}
+
+// --------------------------------------------------------------------------
 // Console
 // --------------------------------------------------------------------------
-char gLine[64];
+char gLine[96];
 uint8_t gLineLen = 0;
 
 void printStatus() {
@@ -305,6 +439,7 @@ void printHelp() {
   Serial.println(F("  servotest        move surfaces to check directions"));
   Serial.println(F("  mission N        0 none,1 calib,2 taxi,3 circuit,4 orbit"));
   Serial.println(F("  arm yes | disarm bench arming (MOTOR WILL RUN!)"));
+  Serial.println(F("  tlm on|off|auto | tlm usb|radio   ground-station link"));
 #if FC_PARAM_TABLE
   Serial.println(F("  params | get NAME | set NAME VALUE | save | defaults"));
 #endif
@@ -357,6 +492,14 @@ void handleCommand(char* line) {
     } else {
       Serial.println(F("type 'arm yes' to confirm"));
     }
+  } else if (!strcmp(cmd, "tlm") && a1) {
+    if (!strcmp(a1, "on")) gTlmMode = TLM_ON;
+    else if (!strcmp(a1, "off")) gTlmMode = TLM_OFF;
+    else if (!strcmp(a1, "auto")) gTlmMode = TLM_AUTO;
+    else if (!strcmp(a1, "usb")) gTlmSched.setProfile(tlm::PROFILE_USB);
+    else if (!strcmp(a1, "radio")) gTlmSched.setProfile(tlm::PROFILE_RADIO);
+    Serial.print(F("telemetry ")); Serial.print(telemetryActive() ? F("on") : F("off"));
+    Serial.print(F(", dropped frames ")); Serial.println(gTlmDropped);
   } else if (!strcmp(cmd, "disarm")) {
     gConsoleArm = false;
     gFc.requestDisarm(false);
@@ -411,18 +554,34 @@ void handleCommand(char* line) {
   }
 }
 
+void dispatchLine(char* line) {
+  if (line[0] == '$') handleGcsLine(line);  // ground-station frame
+  else handleCommand(line);                 // typed console command
+}
+
 void pollConsole() {
   while (Serial.available()) {
     const char c = static_cast<char>(Serial.read());
     if (c == '\r') continue;
     if (c == '\n') {
       gLine[gLineLen] = '\0';
-      if (gLineLen) handleCommand(gLine);
+      if (gLineLen) dispatchLine(gLine);
       gLineLen = 0;
     } else if (gLineLen < sizeof(gLine) - 1) {
       gLine[gLineLen++] = c;
     }
   }
+#if TELEM_UART == 1
+  static tlm::LineAssembler radio;
+  while (Serial1.available()) {
+    if (radio.feed(static_cast<char>(Serial1.read()))) {
+      char line[tlm::kMaxLine];
+      strncpy(line, radio.line(), sizeof(line) - 1);
+      line[sizeof(line) - 1] = '\0';
+      dispatchLine(line);
+    }
+  }
+#endif
 }
 
 }  // namespace
@@ -430,6 +589,17 @@ void pollConsole() {
 // ==========================================================================
 void setup() {
   Serial.begin(115200);
+#if TELEM_UART == 1
+#if defined(ARDUINO_ARCH_ESP32)
+  Serial1.setTxBufferSize(1024);  // a full telemetry burst never blocks
+  Serial1.begin(TELEM_BAUD, SERIAL_8N1, TELEM_RX_PIN, TELEM_TX_PIN);
+#else
+  Serial1.begin(TELEM_BAUD);
+#endif
+  gTlmSched.setProfile(tlm::PROFILE_RADIO);
+#else
+  gTlmSched.setProfile(tlm::PROFILE_USB);
+#endif
 #if defined(ARDUINO_ARCH_AVR)
   wdt_disable();
 #endif
@@ -541,6 +711,8 @@ void loop() {
 #endif
   }
   (void)div25;
+
+  pollTelemetry();
 
   ++gCycle;
   const uint32_t used = micros() - now;

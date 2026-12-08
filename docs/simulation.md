@@ -58,6 +58,7 @@ speed and surfaces).
 | `--vibration 0.6` | more motor vibration on the IMU |
 | `--battery-mah 150` | small battery to trigger low‑battery handling |
 | `--fail imu@40` (`baro`, `range`, `airspeed`, `rc`) | sensor dies at t = 40 s |
+| `--gcs` | real time, streams telemetry to the ground station and takes arm / mission / manual commands from it (`python3 ground/gcs.py --link udp`) |
 | `--manual 30-40` | RC pilot override switch ON from 30 s to 40 s |
 | `--glitch 30-30.6` | full aileron "servo glitch" to test upset recovery |
 | `--set roll_kp=1.5` | try a parameter value (same names as the console) |

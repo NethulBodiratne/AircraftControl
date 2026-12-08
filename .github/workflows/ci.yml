@@ -18,8 +18,12 @@ jobs:
         run: cmake -S . -B build && cmake --build build -j
       - name: Unit tests
         run: ctest --test-dir build --output-on-failure
+      - name: Telemetry protocol (firmware C++ vs ground station Python)
+        run: python3 tests/test_protocol.py
       - name: Flight regression (fixed scenarios + 20 random)
         run: python3 sim/regression.py --monte-carlo 20
+      - name: Ground-station link against the simulator
+        run: python3 tests/test_gcs_link.py
 
   firmware:
     runs-on: ubuntu-latest

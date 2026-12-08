@@ -1,0 +1,420 @@
+// telemetry.cpp - see telemetry.h and docs/telemetry-protocol.md.
+#include "telemetry.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../core/events.h"
+
+namespace tlm {
+
+namespace {
+const float kRadToDeg = 57.2957795f;
+
+int hexVal(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  return -1;
+}
+
+// Splits "a,b,c" in place. Returns the number of fields.
+int splitFields(char* s, char* fields[], int maxFields) {
+  int n = 0;
+  fields[n++] = s;
+  for (char* p = s; *p && n < maxFields; ++p) {
+    if (*p == ',') {
+      *p = '\0';
+      fields[n++] = p + 1;
+    }
+  }
+  return n;
+}
+
+bool toFloat(const char* s, float lo, float hi, float& out) {
+  if (!*s) return false;
+  char* end = nullptr;
+  const double v = strtod(s, &end);
+  if (end == s || *end != '\0') return false;
+  if (!(v >= static_cast<double>(lo) && v <= static_cast<double>(hi))) return false;  // also rejects NaN
+  out = static_cast<float>(v);
+  return true;
+}
+}  // namespace
+
+uint8_t checksum(const char* s, size_t n) {
+  uint8_t c = 0;
+  for (size_t i = 0; i < n; ++i) c ^= static_cast<uint8_t>(s[i]);
+  return c;
+}
+
+// ---------------------------------------------------------------------------
+FrameWriter::FrameWriter(char* buf, size_t cap)
+    : buf_(buf), cap_(cap), len_(0), ok_(cap > 8), first_(true) {}
+
+void FrameWriter::put(char c) {
+  // Keep room for "*HH\r\n" + NUL.
+  if (len_ + 6 >= cap_) {
+    ok_ = false;
+    return;
+  }
+  buf_[len_++] = c;
+}
+
+void FrameWriter::sep() {
+  if (!first_) put(',');
+  first_ = false;
+}
+
+void FrameWriter::begin(const char* type) {
+  len_ = 0;
+  ok_ = cap_ > 8;
+  first_ = true;
+  put('$');
+  for (const char* p = type; *p; ++p) put(*p);
+  first_ = false;
+}
+
+void FrameWriter::addUInt(uint32_t v) {
+  sep();
+  char tmp[11];
+  int n = 0;
+  do {
+    tmp[n++] = static_cast<char>('0' + v % 10);
+    v /= 10;
+  } while (v && n < 10);
+  while (n) put(tmp[--n]);
+}
+
+void FrameWriter::addInt(int32_t v) {
+  if (v < 0) {
+    sep();
+    put('-');
+    first_ = true;  // the digits follow without another comma
+    addUInt(static_cast<uint32_t>(-(v + 1)) + 1u);
+  } else {
+    addUInt(static_cast<uint32_t>(v));
+  }
+}
+
+void FrameWriter::addFloat(float v, uint8_t decimals) {
+  // Hand-written so it also works on AVR, whose printf has no %f.
+  if (!isfinite(v)) {
+    addStr("nan");
+    return;
+  }
+  if (decimals > 4) decimals = 4;
+  uint32_t scale = 1;
+  for (uint8_t i = 0; i < decimals; ++i) scale *= 10;
+  const float limit = 2.0e9f / static_cast<float>(scale);
+  if (v > limit) v = limit;
+  if (v < -limit) v = -limit;
+  const bool neg = v < 0.0f;
+  const uint32_t scaled =
+      static_cast<uint32_t>(fabsf(v) * static_cast<float>(scale) + 0.5f);
+  const uint32_t whole = scaled / scale;
+  const uint32_t frac = scaled % scale;
+  sep();
+  if (neg && scaled != 0) put('-');
+  first_ = true;
+  addUInt(whole);
+  if (decimals) {
+    put('.');
+    uint32_t div = scale / 10;
+    while (div) {
+      put(static_cast<char>('0' + (frac / div) % 10));
+      div /= 10;
+    }
+  }
+}
+
+void FrameWriter::addHex(uint32_t v) {
+  sep();
+  static const char kHex[] = "0123456789ABCDEF";
+  bool started = false;
+  for (int shift = 28; shift >= 0; shift -= 4) {
+    const uint8_t nib = (v >> shift) & 0xF;
+    if (nib || started || shift == 0) {
+      put(kHex[nib]);
+      started = true;
+    }
+  }
+}
+
+void FrameWriter::addStr(const char* s) {
+  sep();
+  for (const char* p = s; *p; ++p) {
+    char c = *p;
+    if (c == ',' || c == '*' || c == '$') c = ';';
+    if (c == '\r' || c == '\n') c = ' ';
+    put(c);
+  }
+}
+
+size_t FrameWriter::finish() {
+  if (!ok_) return 0;
+  const uint8_t cs = checksum(buf_ + 1, len_ - 1);
+  static const char kHex[] = "0123456789ABCDEF";
+  buf_[len_++] = '*';
+  buf_[len_++] = kHex[cs >> 4];
+  buf_[len_++] = kHex[cs & 0xF];
+  buf_[len_++] = '\r';
+  buf_[len_++] = '\n';
+  buf_[len_] = '\0';
+  return len_;
+}
+
+// ---------------------------------------------------------------------------
+// Encoders. Field lists must match docs/telemetry-protocol.md and
+// ground/protocol.py.
+// ---------------------------------------------------------------------------
+size_t encodeAtt(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f) {
+  FrameWriter w(buf, cap);
+  w.begin("ATT");
+  w.addUInt(s.time_ms);
+  w.addFloat(s.roll_deg, 1);
+  w.addFloat(s.pitch_deg, 1);
+  w.addFloat(s.yaw_deg, 1);
+  w.addFloat(s.roll_sp_deg, 1);
+  w.addFloat(s.pitch_sp_deg, 1);
+  w.addFloat(f.gyro[0] * kRadToDeg, 1);
+  w.addFloat(f.gyro[1] * kRadToDeg, 1);
+  w.addFloat(f.gyro[2] * kRadToDeg, 1);
+  return w.finish();
+}
+
+size_t encodeImu(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f) {
+  FrameWriter w(buf, cap);
+  w.begin("IMU");
+  w.addUInt(s.time_ms);
+  for (int i = 0; i < 3; ++i) w.addFloat(f.accel[i], 2);
+  for (int i = 0; i < 3; ++i) w.addFloat(f.gyro[i], 3);
+  w.addUInt(f.imu_ok);
+  return w.finish();
+}
+
+size_t encodeAlt(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f) {
+  FrameWriter w(buf, cap);
+  w.begin("ALT");
+  w.addUInt(s.time_ms);
+  w.addFloat(s.altitude_m, 2);
+  w.addFloat(s.altitude_sp_m, 1);
+  w.addFloat(s.agl_m, 2);
+  w.addFloat(s.climb_rate_mps, 2);
+  w.addFloat(s.airspeed_mps, 1);
+  w.addFloat(f.range_m, 2);
+  w.addUInt(f.range_ok && f.range_in_limits ? 1 : 0);
+  return w.finish();
+}
+
+size_t encodeSen(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f) {
+  FrameWriter w(buf, cap);
+  w.begin("SEN");
+  w.addUInt(s.time_ms);
+  w.addFloat(f.baro_pressure_pa, 1);
+  w.addFloat(f.baro_temp_c, 1);
+  w.addUInt(f.baro_ok);
+  w.addUInt(f.range_ok);
+  w.addFloat(f.diff_pressure_pa, 1);
+  w.addUInt(f.airspeed_ok);
+  w.addUInt(f.battery_ok);
+  w.addUInt(f.imu_ok);
+  return w.finish();
+}
+
+size_t encodeOut(char* buf, size_t cap, const FcStatus& s, const FcOutputs& o) {
+  FrameWriter w(buf, cap);
+  w.begin("OUT");
+  w.addUInt(s.time_ms);
+  w.addUInt(o.armed);
+  w.addFloat(o.throttle, 3);
+  w.addFloat(o.aileron_left_deg, 1);
+  w.addFloat(o.aileron_right_deg, 1);
+  w.addFloat(o.elevator_deg, 1);
+  w.addFloat(o.rudder_deg, 1);
+  for (int i = 0; i < 5; ++i) w.addUInt(o.servo_us[i]);
+  return w.finish();
+}
+
+size_t encodeSys(char* buf, size_t cap, const FcStatus& s, const FcOutputs& o,
+                 const FcSensorFrame& f, const LinkInfo& li) {
+  FrameWriter w(buf, cap);
+  w.begin("SYS");
+  w.addUInt(s.time_ms);
+  w.addStr(fc::phaseName(s.phase));
+  w.addUInt(s.mission);
+  w.addUInt(f.mission_select);
+  w.addUInt(o.armed);
+  w.addUInt(s.airborne);
+  w.addUInt(s.calibrated);
+  w.addHex(s.faults);
+  w.addFloat(s.battery_v, 2);
+  w.addFloat(li.batt_warn_v, 2);
+  w.addFloat(li.batt_crit_v, 2);
+  w.addFloat(s.loop_dt_ms, 2);
+  w.addUInt(f.rc_ok);
+  w.addUInt(li.gcs_manual);
+  return w.finish();
+}
+
+size_t encodeRc(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f) {
+  FrameWriter w(buf, cap);
+  w.begin("RC");
+  w.addUInt(s.time_ms);
+  w.addUInt(f.rc_ok);
+  for (int i = 0; i < FC_RC_CHANNELS; ++i) w.addUInt(f.rc_us[i]);
+  return w.finish();
+}
+
+size_t encodeEvt(char* buf, size_t cap, uint32_t timeMs, uint8_t level,
+                 const char* text) {
+  FrameWriter w(buf, cap);
+  w.begin("EVT");
+  w.addUInt(timeMs);
+  w.addUInt(level);
+  w.addStr(text);
+  return w.finish();
+}
+
+size_t encodeAck(char* buf, size_t cap, const char* cmd, bool ok, const char* text) {
+  FrameWriter w(buf, cap);
+  w.begin("ACK");
+  w.addStr(cmd);
+  w.addUInt(ok ? 1 : 0);
+  w.addStr(text);
+  return w.finish();
+}
+
+// ---------------------------------------------------------------------------
+Scheduler::Scheduler() {
+  for (int i = 0; i < MSG_COUNT; ++i) next_[i] = 0;
+  setProfile(PROFILE_RADIO);
+}
+
+void Scheduler::setProfile(Profile p) {
+  //                              SYS  ATT  ALT  OUT  IMU   RC   SEN
+  static const uint16_t radio[] = {500, 100, 200, 200, 200, 500, 1000};
+  static const uint16_t usb[]   = {250,  40, 100, 100,  40, 200,  500};
+  const uint16_t* t = (p == PROFILE_USB) ? usb : radio;
+  for (int i = 0; i < MSG_COUNT; ++i) interval_[i] = t[i];
+}
+
+int Scheduler::due(uint32_t nowMs) {
+  int best = -1;
+  int32_t bestLate = -1;
+  for (int i = 0; i < MSG_COUNT; ++i) {
+    const int32_t late = static_cast<int32_t>(nowMs - next_[i]);
+    // Normalise lateness by the interval so slow messages are not starved.
+    if (late >= 0) {
+      const int32_t score = late * 16 / (interval_[i] ? interval_[i] : 1);
+      if (score > bestLate) {
+        bestLate = score;
+        best = i;
+      }
+    }
+  }
+  return best;
+}
+
+void Scheduler::sent(int id, uint32_t nowMs) {
+  if (id < 0 || id >= MSG_COUNT) return;
+  next_[id] += interval_[id];
+  // If far behind (port was busy or just started), re-sync instead of bursting.
+  if (static_cast<int32_t>(nowMs - next_[id]) > static_cast<int32_t>(interval_[id])) {
+    next_[id] = nowMs + interval_[id];
+  }
+}
+
+// ---------------------------------------------------------------------------
+bool LineAssembler::feed(char c) {
+  if (c == '\r') return false;
+  if (c == '\n') {
+    const bool ready = !overflow_ && len_ > 0;
+    buf_[len_] = '\0';
+    if (!ready) len_ = 0;
+    overflow_ = false;
+    if (ready) {
+      // Caller reads line() now; reset happens on the next byte.
+      len_ = 0;
+      return true;
+    }
+    return false;
+  }
+  if (len_ + 1 < sizeof(buf_)) {
+    buf_[len_++] = c;
+    buf_[len_] = '\0';
+  } else {
+    overflow_ = true;
+  }
+  return false;
+}
+
+bool parseGcsLine(const char* line, GcsMessage& out) {
+  memset(&out, 0, sizeof(out));
+  out.kind = GCS_NONE;
+  if (!line || line[0] != '$') return false;
+  const char* star = strchr(line, '*');
+  if (!star) return false;
+  const size_t bodyLen = static_cast<size_t>(star - line - 1);
+  if (bodyLen == 0 || bodyLen >= kMaxLine) return false;
+  const int h1 = hexVal(star[1]);
+  const int h2 = (h1 >= 0) ? hexVal(star[2]) : -1;
+  if (h1 < 0 || h2 < 0) return false;
+  if (checksum(line + 1, bodyLen) != static_cast<uint8_t>(h1 * 16 + h2)) return false;
+
+  char body[kMaxLine];
+  memcpy(body, line + 1, bodyLen);
+  body[bodyLen] = '\0';
+
+  char* fields[8];
+  if (strncmp(body, "CMD,", 4) == 0) {
+    // The command text may itself contain spaces but never commas.
+    const char* text = body + 4;
+    const size_t n = strlen(text);
+    if (n == 0 || n >= sizeof(out.command)) return false;
+    memcpy(out.command, text, n + 1);
+    out.kind = GCS_COMMAND;
+    return true;
+  }
+  const int nf = splitFields(body, fields, 8);
+  if (strcmp(fields[0], "HB") == 0) {
+    if (nf != 2) return false;
+    float seq;
+    if (!toFloat(fields[1], 0.0f, 4.0e9f, seq)) return false;
+    out.seq = static_cast<uint32_t>(seq);
+    out.kind = GCS_HEARTBEAT;
+    return true;
+  }
+  if (strcmp(fields[0], "MAN") == 0) {
+    if (nf != 6) return false;
+    float en, r, p, y, t;
+    if (!toFloat(fields[1], 0.0f, 1.0f, en) ||
+        !toFloat(fields[2], -1000.0f, 1000.0f, r) ||
+        !toFloat(fields[3], -1000.0f, 1000.0f, p) ||
+        !toFloat(fields[4], -1000.0f, 1000.0f, y) ||
+        !toFloat(fields[5], 0.0f, 1000.0f, t)) {
+      return false;
+    }
+    out.manual_enable = en > 0.5f ? 1 : 0;
+    out.roll = r / 1000.0f;
+    out.pitch = p / 1000.0f;
+    out.yaw = y / 1000.0f;
+    out.throttle = t / 1000.0f;
+    out.kind = GCS_MANUAL;
+    return true;
+  }
+  return false;
+}
+
+void manualToRc(const GcsMessage& m, uint16_t rc_us[FC_RC_CHANNELS]) {
+  // Channel order matches fc::RcChannel: roll, pitch, throttle, yaw, mode, aux.
+  rc_us[0] = static_cast<uint16_t>(1500.0f + 500.0f * m.roll + 0.5f);
+  rc_us[1] = static_cast<uint16_t>(1500.0f + 500.0f * m.pitch + 0.5f);
+  rc_us[2] = static_cast<uint16_t>(1000.0f + 1000.0f * m.throttle + 0.5f);
+  rc_us[3] = static_cast<uint16_t>(1500.0f + 500.0f * m.yaw + 0.5f);
+  rc_us[4] = m.manual_enable ? 2000 : 1000;
+  rc_us[5] = 1500;
+}
+
+}  // namespace tlm
