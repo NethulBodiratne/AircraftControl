@@ -134,8 +134,12 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
     // glide down: motor stops, the plane circles down and lands without a crash
     let crash = null, st = {}, maxThr = 0;
     const sim = await BrowserSim.create((l) => { const [t, d] = Protocol.parseLine(l); st[t] = d; }, (e) => { crash = e.text; });
+    // (OUT and SYS are sent at different rates: only count OUT frames made
+    // after the switch to EMLAND, not one still in flight from before it.)
+    let emT = null;
     let hb = 0; const run = (s) => { for (let i = 0; i < s * 20; i++) { sim.advance(0.05); if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++));
-      if (st.SYS && st.SYS.phase === "EMLAND" && st.OUT) maxThr = Math.max(maxThr, st.OUT.throttle); } };
+      if (st.SYS && st.SYS.phase === "EMLAND" && emT === null) emT = st.SYS.t_ms;
+      if (emT !== null && st.SYS && st.SYS.phase === "EMLAND" && st.OUT && st.OUT.t_ms > emT + 150) maxThr = Math.max(maxThr, st.OUT.throttle); } };
     run(3); sim.rx(Protocol.command("set target_alt_m 25")); sim.rx(Protocol.command("mission 4")); run(0.5); sim.rx(Protocol.command("arm yes"));
     run(35); sim.rx(Protocol.command("glide"));
     for (let i = 0; i < 120 && !(st.SYS && !st.SYS.armed); i++) run(1);
