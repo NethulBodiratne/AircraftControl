@@ -262,7 +262,8 @@ static void testBenchStateMachine() {
   d.s.mission_select = FC_MISSION_CIRCUIT;
   d.s.arm_request = 1;
   d.run(16.0f);
-  CHECK(d.events[EV_TAKEOFF_ABORT] == 1);
+  // (a bench that does not accelerate fails the acceleration check first)
+  CHECK(d.events[EV_TAKEOFF_ABORT] + d.events[EV_TO_WEAK_ACCEL] == 1);
   CHECK(d.out.throttle == 0.0f);
 
   // Moving during calibration restarts it.
@@ -625,8 +626,53 @@ static void testSensorManager() {
   CHECK(sm2.status().mag_active == 2);
 }
 
+// Take-off speeds and the fly-by-wire stick shaping.
+static void testTakeoffAndFbw() {
+  printf("Take-off speeds (V1/VR/V2) and fly-by-wire shaping\n");
+  fc::Params p;
+  fc::loadDefaultParams(p);
+  fc::TakeoffSpeeds t = fc::computeTakeoffSpeeds(p, 1.225f);
+  // VS = sqrt(2 m g / (rho S CLmax)) for the defaults (0.85 kg, 0.29 m2, 1.1)
+  CHECK_NEAR(t.vs, sqrtf(2.0f * 0.85f * 9.80665f / (1.225f * 0.29f * 1.1f)), 0.01f);
+  CHECK_NEAR(t.vr, 1.1f * t.vs, 0.01f);
+  CHECK_NEAR(t.v2, 1.2f * t.vs, 0.01f);
+  CHECK(t.v1 > 0.0f && t.v1 <= t.vr);
+  CHECK(t.runwayOk && t.distRequired < p.runway_length_m);
+  // A shorter runway lowers V1; too short refuses.
+  p.runway_length_m = 7.0f;
+  fc::TakeoffSpeeds t2 = fc::computeTakeoffSpeeds(p, 1.225f);
+  CHECK(t2.v1 < t.v1);
+  p.runway_length_m = 3.0f;
+  CHECK(!fc::computeTakeoffSpeeds(p, 1.225f).runwayOk);
+  p.runway_length_m = 10.0f;
+  // Grass needs more runway than asphalt.
+  p.runway_mu = 0.12f;
+  CHECK(fc::computeTakeoffSpeeds(p, 1.225f).distRequired > t.distRequired);
+  p.runway_mu = 0.05f;
+  // Stick shaping: deadband, expo, full deflection stays full.
+  CHECK(fc::FlyByWire::shape(0.02f, 0.3f) == 0.0f);
+  CHECK_NEAR(fc::FlyByWire::shape(1.0f, 0.3f), 1.0f, 1e-5f);
+  CHECK_NEAR(fc::FlyByWire::shape(-1.0f, 0.3f), -1.0f, 1e-5f);
+  CHECK(fc::FlyByWire::shape(0.5f, 0.3f) < 0.5f);
+  // Stabilized law: centred sticks hold the altitude after 0.3 s.
+  fc::FlyByWire f;
+  fc::PilotInput in = {0, 0, 0, 0.4f};
+  fc::FbwCommand c = f.update(in, p, true, 20.0f, 0.0f, 0.02f);
+  CHECK(c.stabilized && !c.holdAlt);
+  for (int i = 0; i < 20; ++i) c = f.update(in, p, true, 20.0f, 0.0f, 0.02f);
+  CHECK(c.holdAlt && fabsf(c.altSp - 20.0f) < 0.01f);
+  in.roll = 1.0f; in.pitch = 1.0f;
+  c = f.update(in, p, true, 20.0f, 0.0f, 0.02f);
+  CHECK_NEAR(c.bankSp, p.fbw_bank_max_deg * 0.01745329f, 1e-4f);
+  CHECK(!c.holdAlt && fabsf(c.vzSp - p.climb_max_mps) < 1e-4f);
+  // On the ground: direct.
+  c = f.update(in, p, false, 0.0f, 0.0f, 0.02f);
+  CHECK(!c.stabilized && c.roll == 1.0f);
+}
+
 int main() {
   testSensorManager();
+  testTakeoffAndFbw();
   testPidDampingSign();
   testMixerConventions();
   testAttitudeEstimator();

@@ -68,6 +68,12 @@ int main() {
   rs.mag_active = 1; rs.mag1_ok = 1; rs.mag2_ok = 1; rs.mag1_norm = 1.02f; rs.mag2_norm = 0.97f;
   rs.mag_hdg_deg = -123.4f; rs.mag_hdg_diff_deg = 4.5f; rs.magcal = 1; rs.magcal_pct = 75;
   tlm::encodeRed(buf, sizeof(buf), st, rs, 1.0f); fputs(buf, stdout);
+  fc::FlightController::TakeoffInfo ti;
+  memset(&ti, 0, sizeof(ti));
+  ti.speeds.vs = 6.5f; ti.speeds.v1 = 2.9f; ti.speeds.vr = 7.2f; ti.speeds.v2 = 7.8f;
+  ti.speeds.accel0 = 8.3f; ti.speeds.distRequired = 7.6f; ti.speeds.runwayOk = true;
+  ti.rollSpeed = 5.5f; ti.rollDist = 3.1f; ti.gear = 4; ti.gearSw = 2; ti.touchdownVz = -0.12f; ti.fbwStab = 1; ti.accelRatio = 0.93f;
+  tlm::encodeTko(buf, sizeof(buf), st, ti, 10.0f, 1.0f); fputs(buf, stdout);
   tlm::encodeEvt(buf, sizeof(buf), st.time_ms, 1, "BATTERY LOW 10.4"); fputs(buf, stdout);
   tlm::encodeAck(buf, sizeof(buf), "mission 3", true, "mission 3"); fputs(buf, stdout);
   fputs("END\n", stdout);

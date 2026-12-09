@@ -57,6 +57,10 @@ The mission is picked with the console (`mission 3`) and saved in flash.
   (address 0x10). It needs a 5 V supply; its I/O is 3.3 V.
 * **BMP581**: address 0x47 (the driver also tries 0x46).
 * **ICM‑42688‑P on I2C** (XIAO): address 0x68 (AP_AD0 low).
+* **Folding landing gear** (only with `gear_type 2`; Nano ESP32): gear servo
+  on **D1** (1000 µs up, 2000 µs down, `GEAR_UP_US`/`GEAR_DOWN_US`), down-lock
+  microswitch from **D0** to GND (closed = down and locked). Without a switch
+  set `PIN_GEAR_DOWN -1`; the gear then counts as down after `gear_transit_s`.
 * **Redundant sensors** (all on the same I2C bus, all optional; see
   [redundancy.md](redundancy.md)):
   * **ICM‑20948 backup IMU**: address **0x69** (AD0 high) so it never

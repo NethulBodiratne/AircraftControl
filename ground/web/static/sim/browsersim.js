@@ -13,9 +13,11 @@
   const FDM_HZ = 400, FC_EVERY = 2;              // physics 400 Hz, flight core 200 Hz
   // name, MsgId, interval s (USB profile), interval s (power saving) - as tlm::Scheduler
   const TLM = [["SYS", 0, 0.25, 1.0], ["ATT", 1, 0.04, 0.25], ["ALT", 2, 0.1, 0.5], ["OUT", 3, 0.1, 1.0],
-    ["IMU", 4, 0.04, 2.0], ["RC", 5, 0.2, 2.0], ["SEN", 6, 0.5, 4.0], ["CAL", 7, 0.5, 4.0], ["SPD", 8, 1.0, 4.0], ["RED", 9, 0.5, 4.0]];
+    ["IMU", 4, 0.04, 2.0], ["RC", 5, 0.2, 2.0], ["SEN", 6, 0.5, 4.0], ["CAL", 7, 0.5, 4.0], ["SPD", 8, 1.0, 4.0], ["RED", 9, 0.5, 4.0], ["TKO", 10, 0.5, 4.0]];
   // Sensor periods (s), normal / power saving - as app.cpp kRatesNormal / kRatesSave
-  const RATES = { normal: { baro: 0.02, range: 0.01, aspd: 0.02 }, save: { baro: 0.1, range: 0.1, aspd: 0.1 } };
+  const RATES = { normal: { baro: 0.02, range: 0.01, aspd: 0.02, imu2: 0.01 }, save: { baro: 0.1, range: 0.1, aspd: 0.1, imu2: 0.1 },
+    // on the ground with nothing to do: just above the health timeouts
+    idle: { baro: 0.2, range: 0.2, aspd: 0.2, imu2: 0.08 } };
   // Earth's field at the simulated field, gauss, NED (about 0.5 G, dip 66 deg)
   const EARTH_FIELD = [0.2, 0.0, 0.45];
   // Magnetometer errors: hard iron (G), soft iron (scale), current
@@ -37,7 +39,7 @@
   ];
 
   // "On the flight path": a tall tree straight ahead on the climb-out.
-  const PATH = [{ n: 105, e: 0, h: 17, r: 4, cls: "tree" }];
+  const PATH = [{ n: 75, e: 0, h: 17, r: 4, cls: "tree" }];
   const CAM = { hfov: 90, aspect: 16 / 9, range: 150 };  // wide-angle camera, 640x360
 
   let wasmModule = null;
@@ -79,10 +81,26 @@
         vibration: 0.15, linkDelayMs: 40, lossPct: 0,
         massScale: 1, cgShift: 0, ailEffect: 1, elevEffect: 1, rollAsym: 0,
         fail: { imu: false, baro: false, range: false, airspeed: false, gps: false, motor: false, link: false,
-          imu2: false, baro2: false, mag1: false, mag2: false, imuFreeze: false, magNoise: false },
+          imu2: false, baro2: false, mag1: false, mag2: false, imuFreeze: false, magNoise: false, gearStuck: false },
       };
       this.queueOut = []; this.queueIn = [];
+      this._aircraftParams();
       this.resetAircraft();
+    }
+    // The stand-in airframe's data, so the flight computer computes the
+    // right take-off speeds for it (the real plane's values are the defaults).
+    _aircraftParams() {
+      const A = window.AIRCRAFT, X = this.fc.X;
+      const clMax = Math.max(...A.aero.CL_alpha_table.map((r) => r[1]));
+      const set = (name, v) => { this.pidx = {}; this._param(name); if (this.pidx[name] >= 0) X.fc_param_set_at(this.pidx[name], v); };
+      set("mass_kg", A.mass * (this.opts.massScale || 1));
+      set("wing_area_m2", A.S);
+      set("cl_max", clMax);
+      set("static_thrust_n", 9.0);
+      set("prop_speed_mps", 28.0);
+      set("tail_dragger", 0);  // the stand-in has a nose wheel
+      set("runway_length_m", 30);  // the stand-in needs more room than the real plane
+      this.pidx = {};
     }
     static async create(onLine, onSimEvent) {
       return new BrowserSim(await newFlightComputer(), onLine, onSimEvent);
@@ -113,6 +131,7 @@
     // saved ones come back.
     async powerCycle() {
       this.fc = await newFlightComputer();
+      this._aircraftParams();
       this._restore(this.saved);
       this.queueIn = []; this.queueOut = [];
       this.resetAircraft();
@@ -137,7 +156,7 @@
       this.k = 0;
       const gs = () => FDM.gauss();
       this.bias = { g: [gs() * 0.01, gs() * 0.01, gs() * 0.01], a: [gs() * 0.08, gs() * 0.08, gs() * 0.08] };
-      this.baroDrift = 0; this.baro2Drift = 0; this.tumbleUntil = 0; this.next = {};
+      this.wasFlying = false; this.gearPos = null; this.baroDrift = 0; this.baro2Drift = 0; this.tumbleUntil = 0; this.next = {};
       this.bias2 = { g: [gs() * 0.01, gs() * 0.01, gs() * 0.01], a: [gs() * 0.1, gs() * 0.1, gs() * 0.1] };
       this.baro2Offset = 35 + gs() * 10;   // the two barometers never read the same this.crashSent = false;
       this.last = { baro: -1, range: -1, aspd: -1, batt: -1, gps: -1, esc: -1, obs: -1, imu2: -1, mag: -1, baro2: -1 };
@@ -190,6 +209,9 @@
       const held = this.t < (this.holdUntil || 0) && this.ac.parked;
       const keep = held ? { pos: this.ac.pos.slice(), q: this.ac.q.slice() } : null;
       this.ac.step(dt);
+      if (!this.ac.onGround && -this.ac.pos[2] > 1) this.wasFlying = true;
+      if (this.wasFlying && this.ac.onGround && (this.gearPos ?? 1) < 0.99 && !this.ac.crashed)
+        this.ac.crashed = "belly landing: the gear was not down";
       if (keep) { this.ac.pos = keep.pos; this.ac.q = keep.q; this.ac.vel = [0, 0, 0]; this.ac.w = [0, 0, 0]; }
       this.t += dt;
       this.k++;
@@ -226,8 +248,23 @@
         X.fc_set_imu(g[0], g[1], g[2], acc[0], acc[1], acc[2], f.imu ? 0 : 1);
       }
       // Power saving follows the flight controller's parameter
-      if (t - (this.last.ps || -9) > 0.5) { this.last.ps = t; this.powerSave = this._param("power_save") > 0.5; }
-      const R = this.powerSave ? RATES.save : RATES.normal;
+      if (t - (this.last.ps || -9) > 0.5) {
+        this.last.ps = t;
+        this.idle = X.fc_out(6) > 0.5;
+        this.powerSave = this._param("power_save") > 0.5 || this.idle;
+        this.gearType = this._param("gear_type");
+      }
+      const R = this.idle ? RATES.idle : this.powerSave ? RATES.save : RATES.normal;
+      // Retractable gear: travels in 1.5 s; the down-lock switch closes at the end.
+      if (this.gearType > 1.5) {
+        const want = X.fc_out(5) > 0.5 && !f.gearStuck ? 1 : 0;
+        this.gearPos = this.gearPos == null ? 1 : this.gearPos;
+        this.gearPos = Math.max(0, Math.min(1, this.gearPos + Math.sign(want - this.gearPos) * dt / 1.5));
+        X.fc_set_gear_sw(this.gearPos >= 1 ? 1 : 0);
+      } else {
+        this.gearPos = 1;
+        X.fc_set_gear_sw(2);
+      }
       // Barometer 50 Hz (10 Hz power saving)
       const alt = -ac.pos[2], hMsl = 70 + alt;
       let baroNew = 0;
@@ -282,7 +319,7 @@
       const X = this.fc.X, ac = this.ac, o = this.opts, f = o.fail, n = FDM.gauss;
       if (o.fitImu2) {
         let isNew = 0;
-        if (t - this.last.imu2 >= R.range) {
+        if (t - this.last.imu2 >= R.imu2) {
           this.last.imu2 = t; isNew = 1;
           const vib = o.vibration * ac.act.thr;
           this.g2 = ac.w.map((v, i) => v + this.bias2.g[i] + n() * (0.004 + 0.025 * vib));

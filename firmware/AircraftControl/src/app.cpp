@@ -41,6 +41,9 @@ hal::RangefinderTfLuna gRange;
 hal::AirspeedMs4525 gAirspeed;
 hal::RcPpm gRc;
 hal::ServoOut gServos;
+#if defined(ARDUINO_ARCH_ESP32)
+hal::SingleServo gGearServo;  // retractable landing gear
+#endif
 hal::FlightLog gLog;
 
 FcSensorFrame gFrame;
@@ -63,6 +66,12 @@ uint32_t gMaxLoopUs = 0;
 float gCpuPct = 0.0f;       // share of the control period spent working (filtered)
 bool gWasArmed = false;
 const uint32_t kPeriodUs = 1000000UL / CONTROL_RATE_HZ;
+// On the ground with nothing to do, the loop runs at kIdleHz and every
+// sensor at its slowest rate that still keeps the health checks happy.
+const uint32_t kIdleHz = 25;
+uint32_t gLoopHz = CONTROL_RATE_HZ;
+uint32_t gPeriodUs = kPeriodUs;
+bool gIdle = false;
 
 // ---- Ground-station link ----
 #if TELEM_UART == 1
@@ -218,9 +227,12 @@ bool readCurrentAmps(float* amps) {
 // Sensor polling rates (Hz). Power saving keeps the IMU and the control loop
 // at full rate (the plane must still be flown) and slows everything else to
 // the least that keeps the estimators and the health timeouts (500 ms) happy.
-struct SensorRates { uint16_t baro, range, airspeed, battery; };
-const SensorRates kRatesNormal = {50, 100, 50, 50};
-const SensorRates kRatesSave = {10, 10, 10, 5};
+struct SensorRates { uint16_t baro, range, airspeed, battery, imu2; };
+const SensorRates kRatesNormal = {50, 100, 50, 50, 100};
+const SensorRates kRatesSave = {10, 10, 10, 5, 10};
+// Idle: just above the health timeouts (baro/range/airspeed 500 ms, backup
+// IMU 100 ms): 5 Hz and 12.5 Hz on the 25 Hz idle loop.
+const SensorRates kRatesIdle = {5, 5, 5, 5, 12};
 bool gPowerSave = false;
 
 uint8_t readMissionSwitches() {
@@ -238,11 +250,13 @@ void readSensors() {
   gFrame.imu_ok = gImu.ok() ? 1 : 0;
 
   // Slower I2C sensors are staggered so no cycle reads them all.
-  const SensorRates& r = gPowerSave ? kRatesSave : kRatesNormal;
-  const uint32_t div50 = CONTROL_RATE_HZ / r.baro;        // barometer
-  const uint32_t div100 = CONTROL_RATE_HZ / r.range;      // rangefinder
-  const uint32_t divAs = CONTROL_RATE_HZ / r.airspeed;    // airspeed
-  const uint32_t divBat = CONTROL_RATE_HZ / r.battery;    // battery V and A
+  const SensorRates& r = gIdle ? kRatesIdle : (gPowerSave ? kRatesSave : kRatesNormal);
+  const uint32_t div50 = gLoopHz / r.baro;        // barometer
+  const uint32_t div100 = gLoopHz / r.range;      // rangefinder
+  const uint32_t divAs = gLoopHz / r.airspeed;    // airspeed
+  const uint32_t divBat = gLoopHz / r.battery;    // battery V and A
+  const uint32_t divImu2 = gLoopHz / r.imu2 ? gLoopHz / r.imu2 : 1;  // backup IMU
+  (void)divImu2;  // (no backup IMU on the Nano)
   gFrame.baro_new = 0;
   gFrame.range_new = 0;
   gFrame.airspeed_new = 0;
@@ -260,7 +274,7 @@ void readSensors() {
   // Redundant sensors stay powered and are read all the time (they are the
   // cross-check); in power-save mode they are read slowly, not switched off.
   gFrame.imu2_new = gFrame.mag1_new = gFrame.mag2_new = gFrame.baro2_new = 0;
-  if (gImu2Present && (gCycle % div100) == 0)
+  if (gImu2Present && (gCycle % divImu2) == 0)
     gFrame.imu2_new = gImu2.read(gFrame.gyro2, gFrame.accel2) ? 1 : 0;
   gFrame.imu2_ok = (gImu2Present && gImu2.ok()) ? 1 : 0;
   if ((gCycle % div50) == (div50 > 4 ? 4 : 0)) {
@@ -278,6 +292,8 @@ void readSensors() {
   }
   gFrame.baro2_ok = (gBaro2Present && gBaro2.ok()) ? 1 : 0;
 #endif
+  // Landing-gear down-lock switch (closed to GND = down and locked).
+  gFrame.gear_sw = PIN_GEAR_DOWN < 0 ? 2 : (digitalRead(PIN_GEAR_DOWN) == LOW ? 1 : 0);
 
   if (gRangePresent && (gCycle % div100) == (div100 > 1 ? 1 : 0)) {
     float d;
@@ -345,6 +361,9 @@ void setErrorLed(bool on) {
 
 void applyOutputs() {
   for (uint8_t i = 0; i < hal::kMaxServos; ++i) gServos.write(i, gOut.servo_us[i]);
+#if defined(ARDUINO_ARCH_ESP32)
+  if (gFc.params().gear_type > 1.5f) gGearServo.write(gOut.gear_down ? GEAR_DOWN_US : GEAR_UP_US);
+#endif
   bool status = gOut.status_led != 0;
   if (gPowerSave && gOut.armed) status = false;  // no point lighting it in the air
   if (PIN_ERROR_LED < 0 && gOut.error_led) {
@@ -466,7 +485,7 @@ void pollTelemetry() {
       li.batt_crit_v = gFc.params().batt_crit_v;
       li.gcs_manual = gGcsManualActive ? 1 : 0;
       li.cpu_pct = gCpuPct;
-      li.power_save = gPowerSave ? 1 : 0;
+      li.power_save = gIdle ? 2 : (gPowerSave ? 1 : 0);
       n = tlm::encodeSys(buf, sizeof(buf), s, gOut, gFrame, li);
       break;
     }
@@ -480,6 +499,10 @@ void pollTelemetry() {
     case tlm::MSG_SPD:
       n = tlm::encodeSpd(buf, sizeof(buf), s, gFc.calStatus(), gFc.params().cruise_obj,
                          gFc.params().cruise_speed_mps);
+      break;
+    case tlm::MSG_TKO:
+      n = tlm::encodeTko(buf, sizeof(buf), s, gFc.takeoff(), gFc.params().runway_length_m,
+                         gFc.params().fbw_mode);
       break;
 #if FC_REDUNDANCY
     case tlm::MSG_RED:
@@ -592,6 +615,8 @@ void printHelp() {
   Serial.println(F("  aszero           re-zero the airspeed sensor (no wind on it)"));
   Serial.println(F("  avoid climb|left|right|off   obstacle avoidance (in flight)"));
   Serial.println(F("  glide                        motor off, circle down and land"));
+  Serial.println(F("  gear up|down                 retractable gear (manual flying)"));
+  Serial.println(F("  fbw stab|direct              manual flying: stabilized or direct"));
 #if FC_REDUNDANCY
   Serial.println(F("  magcal start|stop            compass calibration (turn the plane around)"));
   Serial.println(F("  magmot start|stop            compass motor test (PROPELLER SPINS)"));
@@ -679,6 +704,14 @@ void handleCommand(char* line) {
       gAszeroUntilMs = millis() + 3000;
       Serial.println(F("zeroing airspeed for 3 s - keep wind off the pitot"));
     }
+  } else if (!strcmp(cmd, "gear") && a1) {
+    const bool down = !strcmp(a1, "down");
+    Serial.println(gFc.requestGear(down) ? (down ? F("gear going down") : F("gear going up"))
+                                         : F("refused: fixed gear, or not flying manually"));
+  } else if (!strcmp(cmd, "fbw") && a1) {
+    const bool stab = !strcmp(a1, "stab") || !strcmp(a1, "on") || !strcmp(a1, "1");
+    gFc.params().fbw_mode = stab ? 1.0f : 0.0f;
+    Serial.println(stab ? F("manual flying: stabilized") : F("manual flying: direct"));
 #if FC_REDUNDANCY
   } else if (!strcmp(cmd, "magcal") && a1) {
     const bool start = !strcmp(a1, "start");
@@ -851,6 +884,10 @@ void setup() {
       PIN_SERVO_AIL_L, PIN_SERVO_AIL_R, PIN_SERVO_ELEV, PIN_SERVO_RUD, PIN_ESC};
   const uint16_t initialUs[hal::kMaxServos] = {1500, 1500, 1500, 1500, 1000};
   gServos.begin(servoPins, initialUs);
+#if defined(ARDUINO_ARCH_ESP32)
+  gGearServo.begin(PIN_GEAR_SERVO, GEAR_DOWN_US);  // power up with the gear down
+#endif
+  if (PIN_GEAR_DOWN >= 0) pinMode(PIN_GEAR_DOWN, INPUT_PULLUP);
 
   pinMode(PIN_STATUS_LED, OUTPUT);
   if (PIN_ERROR_LED >= 0) pinMode(PIN_ERROR_LED, OUTPUT);
@@ -933,9 +970,9 @@ void loop() {
   pollConsole();
   const uint32_t now = micros();
   if (static_cast<int32_t>(now - gNextCycleUs) < 0) return;  // not time yet
-  gNextCycleUs += kPeriodUs;
-  if (static_cast<int32_t>(now - gNextCycleUs) > static_cast<int32_t>(4 * kPeriodUs)) {
-    gNextCycleUs = now + kPeriodUs;  // fell far behind: re-sync
+  gNextCycleUs += gPeriodUs;
+  if (static_cast<int32_t>(now - gNextCycleUs) > static_cast<int32_t>(4 * gPeriodUs)) {
+    gNextCycleUs = now + gPeriodUs;  // fell far behind: re-sync
   }
 #if defined(ARDUINO_ARCH_AVR)
   wdt_reset();
@@ -945,10 +982,25 @@ void loop() {
   const bool save = gFc.params().power_save > 0.5f;
   if (save != gPowerSave) {
     gPowerSave = save;
-    gTlmSched.setProfile(save ? tlm::PROFILE_SAVE : gBaseProfile);
+    gTlmSched.setProfile(save || gIdle ? tlm::PROFILE_SAVE : gBaseProfile);
 #if defined(ARDUINO_ARCH_ESP32)
     // 160 MHz is plenty for the 200 Hz loop; check SYS.cpu_pct.
-    setCpuFrequencyMhz(save ? 160 : 240);
+    setCpuFrequencyMhz(gIdle ? 80 : (save ? 160 : 240));
+#endif
+  }
+  // Ground idle: nothing armed, nothing running -> slowest rates until a
+  // mission starts (the arm request ends it at once).
+  const bool idle = gFc.idle() && !gFrame.arm_request && !gServoTest;
+  if (idle != gIdle) {
+    gIdle = idle;
+    gLoopHz = idle ? kIdleHz : CONTROL_RATE_HZ;
+    gPeriodUs = 1000000UL / gLoopHz;
+    gCycle = 0;
+    gTlmSched.setProfile(idle || gPowerSave ? tlm::PROFILE_SAVE : gBaseProfile);
+    if (gRangePresent) gRange.setFrameRate(idle ? 5 : 100);
+#if defined(ARDUINO_ARCH_ESP32)
+    setCpuFrequencyMhz(idle ? 80 : (gPowerSave ? 160 : 240));
+    if (WiFi.getMode() == WIFI_STA) WiFi.setSleep(idle);  // modem sleep on the ground
 #endif
   }
   readSensors();
@@ -992,5 +1044,5 @@ void loop() {
   ++gCycle;
   const uint32_t used = micros() - now;
   if (used > gMaxLoopUs) gMaxLoopUs = used;
-  gCpuPct += (100.0f * used / kPeriodUs - gCpuPct) * 0.01f;
+  gCpuPct += (100.0f * used / gPeriodUs - gCpuPct) * 0.01f;
 }

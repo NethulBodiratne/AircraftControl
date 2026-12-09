@@ -49,6 +49,20 @@ void FlightController::begin() {
   batteryA_ = -1.0f;
   motorFailSinceMs_ = 0;
   magYawInit_ = false;
+  fbw_.reset();
+  memset(&fbwCmd_, 0, sizeof(fbwCmd_));
+  memset(&tk_, 0, sizeof(tk_));
+  tk_.speeds = computeTakeoffSpeeds(p_, 1.225f);
+  tkCalcMs_ = 0;
+  rollAccelSum_ = rollPredSum_ = 0.0f;
+  rollAccelN_ = 0;
+  v1Passed_ = v2Reached_ = accelChecked_ = runwayEndWarned_ = false;
+  touchdownPitch_ = 0.0f;
+  gearCmdDown_ = gearPilotDown_ = true;
+  gearMoveMs_ = 0;
+  gearRetries_ = 0;
+  lastGearDownCmd_ = true;
+  baroTempC_ = 20.0f;
 #if FC_REDUNDANCY
   smgr_.reset();
 #endif
@@ -227,6 +241,86 @@ void FlightController::requestAirspeedZero() {
 #endif
 }
 
+bool FlightController::requestGear(bool down) {
+  if (p_.gear_type < 1.5f) return false;
+  if (down) {
+    gearPilotDown_ = true;
+    gearCmdDown_ = true;
+    return true;
+  }
+  if (!airborne_ || phase_ != FC_PHASE_MANUAL) return false;  // never on the ground
+  gearPilotDown_ = false;
+  return true;
+}
+
+bool FlightController::gearReady() const {
+  return p_.gear_type < 1.5f || tk_.gear == 4;
+}
+
+float FlightController::airDensity() const {
+  if (pressureLp_ > 50000.0f && pressureLp_ < 110000.0f)
+    return pressureLp_ / (287.05f * (baroTempC_ + 273.15f));
+  return 1.225f;
+}
+
+// Retractable landing gear: up after take-off, down for every landing.
+void FlightController::updateGear(const FcSensorFrame& s) {
+  if (p_.gear_type < 0.5f) { tk_.gear = 0; return; }
+  if (p_.gear_type < 1.5f) { tk_.gear = 1; return; }
+  const float h = aglFromRange_ ? agl_ : alt_.altitude();
+  // Up once clear of the ground in the climb or a holding pattern.
+  if ((phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE) &&
+      h > p_.gear_up_agl_m && !landingStarted_)
+    gearCmdDown_ = false;
+  bool down;
+  if (!airborne_) {
+    down = true;  // weight on wheels: never retract
+    gearCmdDown_ = gearPilotDown_ = true;
+  } else if (phase_ == FC_PHASE_MANUAL) {
+    down = gearPilotDown_;
+    if (!down && h < 0.5f * p_.gear_up_agl_m && alt_.climbRate() < -0.5f) {
+      gearPilotDown_ = true;
+      down = true;
+      emit(EV_GEAR_AUTO_DOWN, h);
+    }
+  } else if (phase_ == FC_PHASE_APPROACH || phase_ == FC_PHASE_FLARE ||
+             phase_ == FC_PHASE_EMERGENCY_LAND || phase_ == FC_PHASE_GLIDE_FAILSAFE ||
+             phase_ == FC_PHASE_RECOVERY || landingStarted_) {
+    down = true;
+  } else {
+    down = gearCmdDown_;  // downwind leg sets it (startLandingCircuit/CRUISE)
+  }
+  const bool wasDown = lastGearDownCmd_;
+  if (down != wasDown) {
+    gearMoveMs_ = nowMs_;
+    lastGearDownCmd_ = down;
+  }
+  const bool moving = nowMs_ - gearMoveMs_ < static_cast<uint32_t>(p_.gear_transit_s * 1000.0f);
+  uint8_t st;
+  if (down) {
+    const bool locked = s.gear_sw == 1 || (s.gear_sw == 2 && !moving);
+    if (locked) st = 4;
+    else if (moving) st = 3;
+    else st = 5;  // should be down by now, switch says no
+  } else {
+    st = moving ? 3 : 2;
+  }
+  if (st != tk_.gear) {
+    if (st == 4 && airborne_) emit(EV_GEAR_DOWN);
+    if (st == 2) emit(EV_GEAR_UP);
+  }
+  tk_.gear = st;
+  tk_.gearSw = s.gear_sw;
+}
+
+bool FlightController::idle() const {
+  return !armed_ && phase_ == FC_PHASE_DISARMED && !armHolding_ && !calibRequested_
+#if FC_REDUNDANCY
+         && !smgr_.magCalRunning() && !smgr_.magMotRunning()
+#endif
+      ;
+}
+
 bool FlightController::requestGlide() {
   if (!armed_ || !airborne_) {
     emit(EV_GLIDE_REFUSED);
@@ -314,6 +408,14 @@ void FlightController::update(const FcSensorFrame& raw, uint32_t nowUs,
   updateEstimates(s, dt);
   runSafetyChecks(s);
   runStateMachine(s, dt);
+  updateGear(s);
+  // Take-off speeds: refreshed every second on the ground (density follows
+  // the barometer), frozen from the start of the roll.
+  if (!armed_ && nowMs_ - tkCalcMs_ > 1000) {
+    tkCalcMs_ = nowMs_;
+    tk_.speeds = computeTakeoffSpeeds(p_, airDensity());
+  }
+  tk_.fbwStab = (phase_ == FC_PHASE_MANUAL && fbwCmd_.stabilized) ? 1 : 0;
   checkCrash(s);
   applyAvoidance();
 
@@ -326,6 +428,7 @@ void FlightController::update(const FcSensorFrame& raw, uint32_t nowUs,
   runInflightCal(dt, e);
   memset(&out, 0, sizeof(out));
   mix(p_, e, armed_, out);
+  out.gear_down = lastGearDownCmd_ ? 1 : 0;
 #if FC_REDUNDANCY
   if (smgr_.magMotRunning()) {
     if (armed_) {
@@ -481,6 +584,7 @@ void FlightController::updateEstimates(const FcSensorFrame& s, float dt) {
     pressureLp_ = (pressureLp_ <= 0.0f)
                       ? s.baro_pressure_pa
                       : pressureLp_ + (s.baro_pressure_pa - pressureLp_) * 0.05f;
+    if (s.baro_temp_c > -40.0f && s.baro_temp_c < 85.0f) baroTempC_ = s.baro_temp_c;
   }
 
   // While parked, keep the altitude locked at zero and track slow
@@ -505,9 +609,10 @@ void FlightController::updateEstimates(const FcSensorFrame& s, float dt) {
       lastRangeAgl_ = maxf(h, 0.0f);
       aglFromRange_ = true;
     } else if (lastRangeAgl_ >= 0.0f && lastRangeAgl_ < 0.35f) {
-      // Reading fell BELOW the sensor's minimum range: we are on/near the
-      // ground (e.g. TF-Luna cannot see closer than 0.2 m).
-      lastRangeAgl_ = 0.0f;
+      // Reading fell BELOW the sensor's minimum range (TF-Luna: 0.2 m): we
+      // are in the last few centimetres. Coast on the climb rate down to 0
+      // instead of jumping to 0, so touchdown is not declared early.
+      lastRangeAgl_ = maxf(0.0f, lastRangeAgl_ + minf(alt_.climbRate(), 0.0f) * dt);
       aglFromRange_ = true;
     } else {
       lastRangeAgl_ = -1.0f;  // above max range
@@ -740,6 +845,8 @@ void FlightController::startLandingCircuit() {
 
 void FlightController::disarm() {
   glideForced_ = false;
+  gearRetries_ = 0;
+  gearCmdDown_ = gearPilotDown_ = true;
   lowEnergy_ = false;
   lowEnergySinceMs_ = lowEnergyOkSinceMs_ = 0;
   faults_ &= ~static_cast<uint32_t>(FC_FAULT_LOW_ENERGY);
@@ -842,6 +949,13 @@ bool FlightController::tryArm(const FcSensorFrame& s) {
   const bool flightMission = (s.mission_select == FC_MISSION_CIRCUIT ||
                               s.mission_select == FC_MISSION_ORBIT ||
                               s.mission_select == FC_MISSION_TUNE);
+  if (flightMission && !manualStart && p_.gear_type > 0.5f) {
+    tk_.speeds = computeTakeoffSpeeds(p_, airDensity());
+    if (!tk_.speeds.runwayOk) {
+      reasons |= FC_FAULT_CONFIG;
+      emit(EV_RUNWAY_SHORT, tk_.speeds.distRequired);
+    }
+  }
   if (!manualStart && !flightMission && s.mission_select != FC_MISSION_TAXI) {
     reasons |= FC_FAULT_CONFIG;  // no flyable mission selected
   }
@@ -985,8 +1099,12 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
 
   // Ground contact detection while airborne.
   if (airborne_ && phase_ != FC_PHASE_MANUAL) {
-    const bool low = aglFromRange_ ? (agl_ <= p_.touchdown_agl_m)
-                                   : (alt < 0.25f && vz > -0.3f);
+    // With the rangefinder: wheels down when the height is (nearly) zero, or
+    // low and no longer sinking - not at touchdown_agl while still coming
+    // down, which would end the flare a few centimetres early.
+    const bool low = aglFromRange_
+                         ? (agl_ <= 0.03f || (agl_ <= p_.touchdown_agl_m && vz > -0.1f))
+                         : (alt < 0.5f && vz > -0.08f);  // barometer: stopped sinking
     const bool landingPhase = phase_ == FC_PHASE_FLARE ||
                               phase_ == FC_PHASE_APPROACH ||
                               phase_ == FC_PHASE_EMERGENCY_LAND ||
@@ -1008,6 +1126,8 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       if (nowMs_ - touchdownCandidateMs_ > 150) {
         airborne_ = false;
         emit(EV_TOUCHDOWN, vz);
+        tk_.touchdownVz = vz;
+        touchdownPitch_ = att_.pitch();
         quietSinceMs_ = 0;
         setPhase(FC_PHASE_ROLLOUT);
       }
@@ -1054,11 +1174,89 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       controlsActive_ = true;
       yawMode_ = YAW_STEER;
       thrTarget_ = p_.thr_climb;
+      if (tp < dt * 1.5f) {  // first cycle of the roll
+        tk_.rollSpeed = tk_.rollDist = 0.0f;
+        rollAccelSum_ = rollPredSum_ = 0.0f;
+        rollAccelN_ = 0;
+        v1Passed_ = v2Reached_ = accelChecked_ = runwayEndWarned_ = false;
+        tk_.speeds = computeTakeoffSpeeds(p_, airDensity());
+        emit(EV_TO_SPEEDS, tk_.speeds.vr);
+      }
       if (fullPowerMs_ == 0 && thrCur_ >= p_.thr_climb - 0.02f)
         fullPowerMs_ = nowMs_;
+      // Ground speed from the accelerometer (the IMU's forward specific
+      // force minus the gravity component of the pitch attitude), pulled
+      // toward the airspeed once that reads something.
+      {
+        const float ax = accel_[0] + kGravity * sinf(att_.pitch());
+        tk_.rollSpeed = maxf(0.0f, tk_.rollSpeed + ax * dt);
+        if (airspeedHealthy_ && airspeed_ > 4.0f)
+          tk_.rollSpeed += (airspeed_ - tk_.rollSpeed) * clampf(dt * 1.0f, 0.0f, 1.0f);
+        tk_.rollDist += tk_.rollSpeed * dt;
+        if (!accelChecked_ && thrCur_ > 0.05f) {
+          // measured vs predicted for the throttle reached so far
+          rollAccelSum_ += ax;
+          // thrust grows roughly with the square of the throttle
+          const float tf = thrCur_ / maxf(p_.thr_climb, 0.1f);
+          rollPredSum_ += groundAccel(p_, tk_.speeds.rho, tk_.rollSpeed, tf * tf);
+          ++rollAccelN_;
+        }
+      }
+      const float v = tk_.rollSpeed;
+      const TakeoffSpeeds& ts = tk_.speeds;
+      if (!v1Passed_ && v >= ts.v1 && ts.v1 > 0.0f) {
+        v1Passed_ = true;
+        emit(EV_V1, v);
+      }
+      // Below V1 the runway left can still stop the plane: abort on any
+      // sign of trouble. Above V1 the take-off continues.
+      bool abortNow = false;
+      if (!v1Passed_ && !rotated_) {
+        // Acceleration check: 1 s into the roll, or at 60 % of V1 if that
+        // comes first - always before V1.
+        if (!accelChecked_ && rollAccelN_ > 10 && (tp > 1.0f || v > 0.6f * ts.v1)) {
+          accelChecked_ = true;
+          const float ratio = rollPredSum_ > 0.1f ? rollAccelSum_ / rollPredSum_ : 1.0f;
+          if (ratio < 0.55f) {
+            tk_.accelRatio = ratio;
+            emit(EV_TO_WEAK_ACCEL, ratio);
+            abortNow = true;
+          } else {
+            tk_.accelRatio = ratio;
+            // Re-plan with the thrust actually measured.
+            const float vr = ts.vr;
+            tk_.speeds = computeTakeoffSpeeds(p_, ts.rho, ratio);
+            tk_.speeds.vr = vr;  // rotate speed is aerodynamic: unchanged
+          }
+        }
+        if (batteryA_ >= 0.0f && p_.motor_fail_a > 0.0f && fullPowerMs_ != 0 &&
+            nowMs_ - fullPowerMs_ > 500 && batteryA_ < p_.motor_fail_a) {
+          emit(EV_TO_NO_CURRENT, batteryA_);
+          abortNow = true;
+        }
+        const float hdgErr = absf(wrapPi(headingRef_ - att_.yaw())) * kRadToDeg;
+        if (hdgErr > 35.0f) {
+          emit(EV_TO_VEER, hdgErr);
+          abortNow = true;
+        }
+      }
+      if (abortNow) {  // (the reason was reported above)
+        faults_ |= FC_FAULT_TAKEOFF_ABORT;
+        thrTarget_ = 0.0f;
+        thrCur_ = 0.0f;
+        setPhase(FC_PHASE_ROLLOUT);
+        break;
+      }
+      if (!runwayEndWarned_ && p_.gear_type > 0.5f && tk_.rollDist > p_.runway_length_m) {
+        runwayEndWarned_ = true;
+        emit(EV_RUNWAY_END, tk_.rollDist);
+      }
       if (!rotated_) {
-        const bool spd = airspeedHealthy_ && airspeed_ >= p_.rotate_speed_mps;
-        const bool tim = !airspeedHealthy_ && fullPowerMs_ != 0 &&
+        const bool spd = p_.vspeeds_auto > 0.5f
+                             ? v >= ts.vr
+                             : (airspeedHealthy_ && airspeed_ >= p_.rotate_speed_mps);
+        const bool tim = p_.vspeeds_auto < 0.5f && !airspeedHealthy_ &&
+                         fullPowerMs_ != 0 &&
                          static_cast<float>(nowMs_ - fullPowerMs_) * 0.001f >=
                              p_.rotate_time_s;
         if (spd || tim) rotated_ = true;
@@ -1075,6 +1273,10 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
     }
 
     case FC_PHASE_CLIMB:
+      if (!v2Reached_ && airspeedHealthy_ && airspeed_ >= tk_.speeds.v2) {
+        v2Reached_ = true;
+        emit(EV_V2, airspeed_);
+      }
       controlsActive_ = true;
       yawMode_ = YAW_DAMPER;
       useHeading_ = true;
@@ -1197,6 +1399,7 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
           legStartMs_ = nowMs_;
         }
       } else if (leg_ == LEG_DOWNWIND) {
+        gearCmdDown_ = true;  // lower the gear on downwind: time to confirm it
         hdgSp_ = wrapPi(headingRef_ + kPi);
         const float legLen = missionTimeUp_ ? minf(p_.cruise_time_s, 8.0f)
                                             : p_.cruise_time_s;
@@ -1212,9 +1415,23 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
           rollSp_ = p_.orbit_bank_deg * kDegToRad;
         }
         if (absf(err) < 8.0f * kDegToRad) {
-          landingStarted_ = true;
-          resetControllers();
-          setPhase(FC_PHASE_APPROACH);
+          if (!gearReady() && gearRetries_ < 2) {
+            // Gear not confirmed down: go around for another circuit and
+            // cycle the gear (up, then down again on downwind).
+            ++gearRetries_;
+            emit(EV_GEAR_UNSAFE, gearRetries_);
+            gearCmdDown_ = false;
+            leg_ = LEG_TURN_DOWNWIND;
+            legStartMs_ = nowMs_;
+          } else {
+            if (!gearReady()) {
+              emit(EV_GEAR_BELLY);
+              glideForced_ = true;  // motor off: the folding prop survives
+            }
+            landingStarted_ = true;
+            resetControllers();
+            setPhase(FC_PHASE_APPROACH);
+          }
         }
       }
       break;
@@ -1234,27 +1451,52 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       // up and the wing cannot be dragged into a stall.
       powerForSink_ = true;
       thrTarget_ = p_.thr_approach;
-      if (agl_ <= p_.flare_agl_m) {
+      // Start the flare high enough to take the sink rate off smoothly:
+      // at least flare_agl_m, more when coming down fast.
+      if (agl_ <= maxf(p_.flare_agl_m, -vz * p_.flare_tau_s)) {
+        // Start the climb-rate loop from the attitude held now: no jolt.
+        vzPid_.setIntegrator(maxf(0.0f, att_.pitch() - p_.pitch_trim_deg * kDegToRad));
         setPhase(FC_PHASE_FLARE);
       }
       break;
 
-    case FC_PHASE_FLARE:
+    case FC_PHASE_FLARE: {
       controlsActive_ = true;
       yawMode_ = YAW_DAMPER;
       useHeading_ = false;
       rollSp_ = 0.0f;
       useVz_ = true;
-      vzSp_ = -p_.flare_sink_mps;
+      // Exponential flare: the sink rate is the height (rangefinder, or the
+      // barometer without one) divided by flare_tau_s, so the descent eases
+      // off smoothly to flare_sink_mps at the wheels.
+      {
+        const float h = maxf(0.0f, (aglFromRange_ ? agl_ : alt) - p_.touchdown_agl_m);
+        vzSp_ = -clampf(h / p_.flare_tau_s, p_.flare_sink_mps * 0.5f,
+                        maxf(p_.approach_sink_mps, 1.0f));
+      }
       pitchMinLim_ = 0.0f;
       pitchMaxLim_ = p_.flare_pitch_deg * kDegToRad;
-      thrTarget_ = 0.0f;
+      // A little power until the wheels touch keeps the speed from
+      // bleeding off before they are down (no drop); cut at touchdown.
+      // (Normal landings only: a glide-down keeps the motor off.)
+      thrTarget_ = (landingStarted_ && !glideForced_ && !(faults_ & FC_FAULT_MOTOR))
+                       ? 0.5f * p_.thr_approach : 0.0f;
+      // With airspeed: add power if the speed falls below 1.2 x stall
+      // speed, so the wing can still arrest the sink (a power-on landing).
+      if (thrTarget_ > 0.0f && airspeedHealthy_)
+        thrTarget_ = clampf(thrTarget_ + 0.4f * (1.2f * tk_.speeds.vs - airspeed_),
+                            thrTarget_, 0.8f * p_.thr_climb);
       break;
+    }
 
     case FC_PHASE_ROLLOUT:
       controlsActive_ = true;
       yawMode_ = YAW_STEER;
-      pitchSp_ = 0.0f;
+      // Lower the nose wheel gently over 1.5 s instead of dropping it; a
+      // tail dragger keeps the stick back so the tail stays down.
+      pitchSp_ = p_.tail_dragger > 0.5f
+                     ? p_.pitch_max_deg * kDegToRad
+                     : maxf(0.0f, touchdownPitch_) * maxf(0.0f, 1.0f - tp / 1.5f);
       thrTarget_ = 0.0f;
       thrCur_ = 0.0f;
       {
@@ -1366,14 +1608,37 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       thrCur_ = 0.0f;
       break;
 
-    case FC_PHASE_MANUAL:
+    case FC_PHASE_MANUAL: {
       controlsActive_ = true;
-      manualRoll_ = rcToEffort(s.rc_us[RC_ROLL]);
-      manualPitch_ = rcToEffort(s.rc_us[RC_PITCH]);
-      manualYaw_ = rcToEffort(s.rc_us[RC_YAW]);
-      manualThr_ = rcToThrottle(s.rc_us[RC_THROTTLE]);
+      // Every pilot input goes through the fly-by-wire layer.
+      const PilotInput pin = {rcToEffort(s.rc_us[RC_ROLL]),
+                              rcToEffort(s.rc_us[RC_PITCH]),
+                              rcToEffort(s.rc_us[RC_YAW]),
+                              rcToThrottle(s.rc_us[RC_THROTTLE])};
+      fbwCmd_ = fbw_.update(pin, p_, airborne_, alt, vz, dt);
+      manualRoll_ = fbwCmd_.roll;
+      manualPitch_ = fbwCmd_.pitch;
+      manualYaw_ = fbwCmd_.yaw;
+      manualThr_ = fbwCmd_.throttle;
       thrTarget_ = manualThr_;
+      if (fbwCmd_.stabilized) {
+        yawMode_ = YAW_DAMPER;
+        rollSp_ = fbwCmd_.bankSp;
+        if (fbwCmd_.holdAlt) {
+          useAlt_ = true;
+          altSp_ = fbwCmd_.altSp;
+        } else {
+          useVz_ = true;
+          vzSp_ = fbwCmd_.vzSp;
+        }
+        pitchMinLim_ = fbwCmd_.pitchMin;
+        pitchMaxLim_ = fbwCmd_.pitchMax;
+        // Close to the ground: no more nose-up than a landing flare (tail
+        // clearance), whatever the stick says.
+        if (agl_ < 1.5f) pitchMaxLim_ = minf(pitchMaxLim_, p_.flare_pitch_deg * kDegToRad);
+      }
       break;
+    }
 
     default:
       // Phases that only exist while disarmed: nothing to fly.
@@ -1410,7 +1675,7 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
     return;
   }
 
-  if (phase_ == FC_PHASE_MANUAL) {
+  if (phase_ == FC_PHASE_MANUAL && !fbwCmd_.stabilized) {
     e.roll = manualRoll_;
     e.pitch = manualPitch_;
     e.yaw = manualYaw_;
@@ -1441,29 +1706,45 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
   // ---- Longitudinal: altitude -> climb rate -> pitch -> elevator ----
   const float alt = alt_.altitude();
   const float vz = alt_.climbRate();
+  // Climb-out at V2: speed above V2 + 2 m/s is turned into a steeper
+  // climb (up to 2.5 x the normal climb rate) instead of more speed.
+  float climbMax = avoidKind_ == 1 ? maxf(p_.climb_max_mps, p_.avoid_climb_mps)
+                                   : p_.climb_max_mps;
+  if (phase_ == FC_PHASE_CLIMB && airspeedHealthy_ && airborne_)
+    climbMax *= 1.0f + clampf((airspeed_ - (tk_.speeds.v2 + 2.0f)) / 4.0f, 0.0f, 1.5f);
   if (useAlt_) {
     useVz_ = true;
-    vzSp_ = clampf(p_.alt_kp * (altSp_ - alt), -p_.sink_max_mps,
-                   avoidKind_ == 1 ? maxf(p_.climb_max_mps, p_.avoid_climb_mps)
-                                   : p_.climb_max_mps);
+    vzSp_ = clampf(p_.alt_kp * (altSp_ - alt), -p_.sink_max_mps, climbMax);
   }
   float pitchSp = pitchSp_;
   if (useVz_ && powerForSink_) {
     // Small pitch trim on top of the fixed descent attitude, throttle does
     // the real work (see APPROACH).
+    // Low on the approach the sink rate must be right before the flare, so
+    // pitch gets more say there (twice the trim range below 3 m).
+    const float sinkTrim = alt < 3.0f ? 0.07f : 0.035f;
     pitchSp = p_.approach_pitch_deg * kDegToRad +
-              clampf(0.3f * p_.vz_kp * (vzSp_ - vz), -0.035f, 0.035f);
+              clampf((alt < 3.0f ? 0.6f : 0.3f) * p_.vz_kp * (vzSp_ - vz), -sinkTrim, sinkTrim);
+    // With airspeed: hold VREF = 1.3 x stall speed on the approach (nose
+    // down when slow), so the flare starts with energy to spare.
+    if (airspeedHealthy_ && phase_ == FC_PHASE_APPROACH)
+      pitchSp += clampf(0.08f * (airspeed_ - 1.3f * tk_.speeds.vs), -0.1f, 0.07f);
   } else if (useVz_) {
     // Bank needs extra lift: add a little nose-up in turns.
     const float cr = cosf(roll);
     const float turnPitch = (cr > 0.5f) ? (1.0f / cr - 1.0f) * 0.15f : 0.15f;
-    const PidGains vzG = {p_.vz_kp, p_.vz_ki, 0.0f, 0.2f, pitchMinLim_ - 0.1f,
+    // Four times the gain in the flare: the last metre needs a quick answer.
+    const float vzKp = phase_ == FC_PHASE_FLARE ? 4.0f * p_.vz_kp : p_.vz_kp;
+    const PidGains vzG = {vzKp, p_.vz_ki, 0.0f, 0.2f, pitchMinLim_ - 0.1f,
                           pitchMaxLim_ + 0.1f};
     pitchSp = p_.pitch_trim_deg * kDegToRad + turnPitch +
               vzPid_.update(vzG, vzSp_ - vz, 0.0f, dt);
-    // Stall protection when airspeed is known.
-    if (airspeedHealthy_ && airspeed_ < p_.rotate_speed_mps)
-      pitchSp = minf(pitchSp, p_.pitch_trim_deg * kDegToRad);
+    // Stall protection when airspeed is known: below V2 (1.2 x stall
+    // speed) the nose is lowered in proportion to the speed missing.
+    // (Not in the flare: bleeding the speed off there is the point.)
+    if (airspeedHealthy_ && airborne_ && phase_ != FC_PHASE_FLARE && airspeed_ < tk_.speeds.v2)
+      pitchSp = minf(pitchSp, p_.pitch_trim_deg * kDegToRad +
+                                  0.08f * (airspeed_ - tk_.speeds.v2));
   }
   if (lowEnergy_) pitchSp = minf(pitchSp, (p_.pitch_trim_deg + 2.0f) * kDegToRad);
   pitchSp = clampf(pitchSp, pitchMinLim_, pitchMaxLim_);
@@ -1520,15 +1801,33 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
   } else {
     e.yaw = 0.0f;
   }
+  if (phase_ == FC_PHASE_MANUAL && fbwCmd_.stabilized)
+    e.yaw = clampf(e.yaw + fbwCmd_.yawAdd, -1.0f, 1.0f);
 
   // ---- Throttle ----
+  // Motor deliberately off (glide-down, motor failure, gear-up landing):
+  // no protection may start it again.
+  const bool motorOffLanding = glideForced_ || (faults_ & FC_FAULT_MOTOR) ||
+                               phase_ == FC_PHASE_GLIDE_FAILSAFE ||
+                               (phase_ == FC_PHASE_EMERGENCY_LAND && p_.glide_failsafe > 0.5f);
+  // Speed floor ("alpha floor"): in powered flight below 1.1 x stall speed
+  // the throttle goes to climb power whatever was asked, manual included.
+  const bool poweredPhase = phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_CRUISE ||
+                            phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE ||
+                            (phase_ == FC_PHASE_MANUAL && fbwCmd_.stabilized);
+  if (poweredPhase && airborne_ && airspeedHealthy_ && !motorOffLanding &&
+      airspeed_ < 1.1f * tk_.speeds.vs) {
+    thrCur_ = slew(thrCur_, maxf(thrCur_, p_.thr_climb), 2.0f * p_.thr_slew_per_s * dt);
+    e.throttle = thrCur_;
+    return;
+  }
   if (powerForSink_ && useVz_) {
     const PidGains tg = {p_.sink_thr_kp, p_.sink_thr_ki, 0.0f, 0.4f, -1.0f,
                          1.0f};
     const float t = thrTarget_ + sinkThrPid_.update(tg, vzSp_ - vz, 0.0f, dt);
     thrCur_ = slew(thrCur_, clampf(t, 0.0f, p_.thr_climb),
                    p_.thr_slew_per_s * dt);
-  } else if (lowEnergy_) {
+  } else if (lowEnergy_ && !motorOffLanding) {
     thrCur_ = slew(thrCur_, maxf(thrTarget_, p_.thr_climb), 2.0f * p_.thr_slew_per_s * dt);
   } else if (useSpeed_ && airspeedHealthy_) {
     const PidGains sg = {p_.spd_kp, p_.spd_ki, 0.0f, 0.3f, -0.5f, 0.5f};

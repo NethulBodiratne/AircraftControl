@@ -347,7 +347,7 @@ void SensorManager::process(const FcSensorFrame& in, FcSensorFrame& out,
   }
   float h1 = g1 ? tiltHeading(m1, roll, pitch) : 0.0f;
   float h2 = g2 ? tiltHeading(m2, roll, pitch) : 0.0f;
-  if (g1 && g2) {
+  if (g1 && g2 && calibrated) {  // uncalibrated headings mean nothing
     st_.mag_hdg_diff_deg = wrapPi(h1 - h2) * kRadToDeg;
     if (absf(wrapPi(h1 - h2)) > kMagDisagree) magDisagreeS_ += dt;
     else magDisagreeS_ = maxf(0.0f, magDisagreeS_ - 2.0f * dt);

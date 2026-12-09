@@ -119,6 +119,8 @@ void command(char* line) {
     reply("  avoid climb|left|right|off");
   reply("  glide                     motor off, circle down and land");
   reply("  magcal start|stop         compass calibration (turn the plane around)");
+  reply("  gear up|down              retractable gear (manual flying)");
+  reply("  fbw stab|direct           manual flying: stabilized or direct");
   reply("  magmot start|stop         compass motor test (propeller spins)");
   reply("  powersave on|off          minimum sensor and telemetry rates");
   } else if (eq(cmd, "status")) {
@@ -214,6 +216,14 @@ void command(char* line) {
   } else if (eq(cmd, "aszero")) {
     gFc.requestAirspeedZero();
     reply("zeroing airspeed for 3 s");
+  } else if (eq(cmd, "gear") && argv[1]) {
+    const bool down = eq(argv[1], "down");
+    reply(gFc.requestGear(down) ? (down ? "gear going down" : "gear going up")
+                                : "refused: fixed gear, or not flying manually");
+  } else if (eq(cmd, "fbw") && argv[1]) {
+    const bool stab = eq(argv[1], "stab") || eq(argv[1], "on") || eq(argv[1], "1");
+    gFc.params().fbw_mode = stab ? 1.0f : 0.0f;
+    reply(stab ? "manual flying: stabilized" : "manual flying: direct");
   } else if (eq(cmd, "magcal") && argv[1]) {
     const bool start = eq(argv[1], "start");
     const bool ok = gFc.requestMagCal(start);
@@ -293,6 +303,8 @@ EXPORT void fc_set_mag(int which, float x, float y, float z, int ok, int isNew) 
   if (which == 2) { gFrame.mag2_ok = ok ? 1 : 0; gFrame.mag2_new = isNew ? 1 : 0; }
   else { gFrame.mag1_ok = ok ? 1 : 0; gFrame.mag1_new = isNew ? 1 : 0; }
 }
+EXPORT void fc_set_gear_sw(int v) { gFrame.gear_sw = static_cast<uint8_t>(v); }
+
 EXPORT void fc_set_baro2(float pa, int ok, int isNew) {
   gFrame.baro2_pa = pa;
   gFrame.baro2_ok = ok ? 1 : 0;
@@ -335,6 +347,8 @@ EXPORT float fc_out(int i) {
     case 2: return gOut.elevator_deg;
     case 3: return gOut.rudder_deg;
     case 4: return gOut.throttle;
+    case 5: return gOut.gear_down;
+    case 6: return gFc.idle() ? 1.0f : 0.0f;
     default: return 0.0f;
   }
 }
@@ -350,7 +364,7 @@ EXPORT int fc_tlm(int msg, float cpuPct) {
       li.batt_crit_v = gFc.params().batt_crit_v;
       li.gcs_manual = gGcsManual ? 1 : 0;
       li.cpu_pct = cpuPct;
-      li.power_save = gFc.params().power_save > 0.5f ? 1 : 0;
+      li.power_save = gFc.idle() ? 2 : (gFc.params().power_save > 0.5f ? 1 : 0);
       return static_cast<int>(tlm::encodeSys(gIo, c, st, gOut, gFrame, li));
     }
     case tlm::MSG_ATT: return static_cast<int>(tlm::encodeAtt(gIo, c, st, gFrame));
@@ -365,6 +379,9 @@ EXPORT int fc_tlm(int msg, float cpuPct) {
                                              gFc.params().cruise_speed_mps));
     case tlm::MSG_RED:
       return static_cast<int>(tlm::encodeRed(gIo, c, st, gFc.redundancy(), gFc.params().as_src));
+    case tlm::MSG_TKO:
+      return static_cast<int>(tlm::encodeTko(gIo, c, st, gFc.takeoff(), gFc.params().runway_length_m,
+                                             gFc.params().fbw_mode));
     default: return 0;
   }
 }

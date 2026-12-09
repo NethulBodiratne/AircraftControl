@@ -23,6 +23,17 @@ class ServoOut {
   uint16_t us_[kMaxServos];
 };
 
+#if defined(ARDUINO_ARCH_ESP32)
+// One extra 50 Hz output (retractable landing gear) on its own LEDC channel.
+class SingleServo {
+ public:
+  void begin(int8_t pin, uint16_t initialUs);
+  void write(uint16_t us);
+ private:
+  int8_t pin_ = -1;
+};
+#endif
+
 }  // namespace hal
 
 #endif  // HAL_SERVO_OUT_H

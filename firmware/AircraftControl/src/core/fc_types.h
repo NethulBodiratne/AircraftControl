@@ -99,6 +99,10 @@ typedef struct FcSensorFrame {
   uint8_t baro2_ok;
   uint8_t baro2_new;
   float baro2_pa;
+  // Landing gear down-lock switch: 0 = not down, 1 = down and locked,
+  // 2 = no switch fitted (the gear counts as down after gear_transit_s).
+  uint8_t gear_sw;
+  uint8_t _pad2[3];
 } FcSensorFrame;
 
 // Outputs computed by the flight core.
@@ -114,7 +118,8 @@ typedef struct FcOutputs {
   uint8_t armed;
   uint8_t error_led;      // 1 = solid on
   uint8_t status_led;     // blink pattern state (1 = on this cycle)
-  uint8_t _pad[3];
+  uint8_t gear_down;      // retractable gear command: 1 = down, 0 = up
+  uint8_t _pad[2];
 } FcOutputs;
 
 // Mission IDs (selected by DIP switches before arming).

@@ -45,6 +45,7 @@ stall the 200 Hz loop):
 | SEN, CAL | 1 Hz | 2 Hz | 0.25 Hz |
 | SPD | 0.5 Hz | 1 Hz | 0.25 Hz |
 | RED | 1 Hz | 2 Hz | 0.25 Hz |
+| TKO | 1 Hz | 2 Hz | 0.25 Hz |
 
 The radio profile uses about 2 kB/s of the ~5.7 kB/s a 57600-baud radio
 carries; power saving about 0.6 kB/s. Console commands: `tlm usb` /
@@ -66,10 +67,11 @@ Angles are in degrees with the aerospace sign conventions from
 | `ALT` | t_ms, alt, alt_sp, agl (m), vz (m/s, up +), airspeed (m/s, −1 = no sensor), range_m, range_valid |
 | `SEN` | t_ms, baro_pa, baro_temp_c, baro_ok, range_ok, diff_pa, airspeed_ok, battery_ok, imu_ok — the readings the controller actually used (after the redundancy layer: e.g. diff_pa from the two barometers when as_src = 1) |
 | `OUT` | t_ms, armed, throttle (0..1), ail_l, ail_r, elev, rud (deg), us_ail_l, us_ail_r, us_elev, us_rud, us_esc |
-| `SYS` | t_ms, phase, mission (latched), mission_select, armed, airborne, calibrated, faults (hex), batt_v, batt_warn_v, batt_crit_v, loop_ms, rc_ok, gcs_manual, cpu_pct (share of each control period spent working; `nan` in simulators), batt_a (A from the current sensor, −1 = none), psave (1 = power saving) |
+| `SYS` | t_ms, phase, mission (latched), mission_select, armed, airborne, calibrated, faults (hex), batt_v, batt_warn_v, batt_crit_v, loop_ms, rc_ok, gcs_manual, cpu_pct (share of each control period spent working; `nan` in simulators), batt_a (A from the current sensor, −1 = none), psave (0 normal, 1 power saving, 2 ground idle) (1 = power saving) |
 | `CAL` | t_ms, mask, done (bits: 1 trim, 2 throttle, 4 roll, 8 pitch), p_trim, p_thr, p_roll, p_pitch (progress %), test (0, 1 roll doublet, 2 pitch doublet), trim_roll, trim_pitch, thr_cruise, roll_eff, pitch_eff (rad/s per unit effort), roll_ratio, pitch_ratio (gain scale applied), p_speed (progress %), speed_best (m/s, 0 = not yet / no airspeed) — see [inflight-calibration.md](inflight-calibration.md) |
 | `SPD` | t_ms, n (points measured), power_measured (1 = current sensor, 0 = throttle estimate), objective (0 range, 1 endurance), cruise_speed (m/s, the current parameter), v1, p1 … v5, p5 (airspeed m/s, power W or relative) |
 | `RED` | t_ms, imu_act (0 none, 1 main, 2 backup), imu1_ok, imu2_ok (2 = not fitted), imu_dis (IMUs disagree), gyro_diff (°/s), baro_src (0 none, 1 static, 2 pitot barometer), baro1_ok, baro2_ok (2 = not fitted), as_src (0 differential sensor, 1 two barometers), mag_act (0 gyro only, 1 boom, 2 backup), mag1_ok, mag2_ok, mag1_n, mag2_n (field strength / calibrated field), mag_hdg (°), hdg_diff (boom − backup, °), mag_dis, magcal (0 idle, 1 running, 2 done, 3 failed), magcal_pct, magmot (0 idle, 1 running, 2 done, 3 stopped), magmot_pct — see [redundancy.md](redundancy.md) |
+| `TKO` | t_ms, vs, v1, vr, v2 (m/s), accel0 (predicted m/s² at the start of the roll), d_req (m needed incl. rotation), runway (m), rwy_ok, v_roll (m/s estimated on the roll), dist (m rolled), gear (0 none, 1 fixed, 2 up, 3 moving, 4 down, 5 not confirmed), gear_sw (0 open, 1 down, 2 no switch), td_vz (m/s at the last touchdown), fbw (fbw_mode), fbw_stab (1 while flying stabilized manual), a_ratio (measured / predicted roll acceleration) — see [takeoff-landing.md](takeoff-landing.md) |
 | `RC` | t_ms, rc_ok, ch1..ch6 (µs) |
 | `EVT` | t_ms, level (0 info, 1 warn, 2 error), text |
 | `ACK` | cmd, ok, text (reply to a `CMD`) |

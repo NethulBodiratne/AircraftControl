@@ -197,6 +197,12 @@ def run(args):
     rng = random.Random(args.seed)
     fdm = setup_fdm(args)
     core = FlightCore()
+    # The JSBSim stand-in airframe (trainer3d): nose wheel, its own data for
+    # the take-off speeds (the parameter defaults describe the real plane).
+    for k, v in (("tail_dragger", 0), ("mass_kg", 0.85), ("wing_area_m2", 0.18),
+                 ("cl_max", 1.12), ("static_thrust_n", 9.0), ("prop_speed_mps", 28.0),
+                 ("runway_length_m", 30.0)):
+        core.set_param(k, v)
     for item in args.set or []:
         k, _, v = item.partition("=")
         core.set_param(k.strip(), float(v))

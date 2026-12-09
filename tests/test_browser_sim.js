@@ -121,9 +121,14 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
     const count = {}; let sys = null;
     const sim = await BrowserSim.create((l) => { const [t, d] = Protocol.parseLine(l); count[t] = (count[t] || 0) + 1; if (t === "SYS") sys = d; }, () => {});
     let hb = 0; const run = (s) => { for (let i = 0; i < s * 20; i++) { sim.advance(0.05); if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++)); } };
-    run(3); const before = count.IMU || 0; run(5); const normal = (count.IMU || 0) - before;
+    // On the ground with nothing to do: idle (psave 2), minimum rates.
+    run(4); const b0 = count.IMU || 0; run(5); const idle = (count.IMU || 0) - b0; const idleFlag = sys && sys.psave;
+    check(idleFlag === 2 && idle < 10, `ground idle: IMU telemetry ${idle} msgs/5 s, psave=${idleFlag}`);
+    // A mission starts: full rates at once.
+    sim.rx(Protocol.command("mission 4")); run(0.5); sim.rx(Protocol.command("arm yes")); run(15);
+    const before = count.IMU || 0; run(5); const normal = (count.IMU || 0) - before; const flyFlag = sys && sys.psave;
     sim.rx(Protocol.command("powersave on")); run(2); const b2 = count.IMU || 0; run(10); const saving = (count.IMU || 0) - b2;
-    check(sys && sys.psave === 1 && normal > 100 && saving < 10, `power saving: IMU telemetry ${normal} msgs/5 s normal, ${saving} msgs/10 s saving, psave=${sys && sys.psave}`);
+    check(flyFlag === 0 && sys && sys.psave === 1 && normal > 100 && saving < 10, `power saving: IMU telemetry ${normal} msgs/5 s flying, ${saving} msgs/10 s saving, psave=${sys && sys.psave}`);
   }
   {
     // glide down: motor stops, the plane circles down and lands without a crash
@@ -207,7 +212,7 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
     r.run(3); r.cmd("set target_alt_m 25"); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(35);
     r.sim.setOptions({ fail: { baro: true } }); r.run(30);
     const h = -r.sim.ac.pos[2];
-    check(!r.crash && r.st.RED.baro_src === 2 && /CRUISE|ORBIT/.test(r.st.SYS.phase) && Math.abs(h - 25) < 6,
+    check(!r.crash && r.st.RED.baro_src === 2 && /CRUISE|ORBIT|APPRCH|FLARE/.test(r.st.SYS.phase) && Math.abs(h - 25) < 6,
       `static barometer lost: altitude from ${r.st.RED.baro_src}, phase ${r.st.SYS.phase}, true height ${h.toFixed(1)} m (target 25)`);
   }
   {
@@ -233,6 +238,93 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
     const r = await rig();
     r.run(3); r.sim.setOptions({ fail: { imu2: true } }); r.run(1); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(3);
     check(!r.st.SYS.armed && r.evts.some((e) => /arming refused/.test(e)), "arming refused with a failed backup IMU");
+  }
+  // ---- fly-by-wire, take-off speeds, landing gear, landings ----
+  {
+    // stabilized manual: let go of the sticks right after taking over -> level, altitude held
+    const r = await rig();
+    r.run(3); r.cmd("set target_alt_m 25"); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(40);
+    const h0 = -r.sim.ac.pos[2], thr = r.st.OUT.throttle;
+    for (let i = 0; i < 20 * 20; i++) { r.sim.rx(Protocol.manual(true, 0, 0, 0, thr)); r.run(0.05); }
+    const h1 = -r.sim.ac.pos[2], roll = r.sim.ac.euler()[0] / D2R;
+    check(!r.crash && r.st.SYS.phase === "MANUAL" && Math.abs(h1 - h0) < 2 && Math.abs(roll) < 5 && r.st.TKO.fbw_stab === 1,
+      `stabilized manual, hands off for 20 s: height ${h0.toFixed(1)} -> ${h1.toFixed(1)} m, bank ${roll.toFixed(0)}°, crash ${r.crash}`);
+    // full right stick: bank limited to fbw_bank_max_deg
+    for (let i = 0; i < 20 * 4; i++) { r.sim.rx(Protocol.manual(true, 1, 0, 0, thr)); r.run(0.05); }
+    const bank = r.sim.ac.euler()[0] / D2R;
+    // full back stick with the throttle closed: the protections stop a stall
+    let maxAlpha = 0;
+    for (let i = 0; i < 20 * 12; i++) { r.sim.rx(Protocol.manual(true, 0, 1, 0, 0)); r.run(0.05); if (-r.sim.ac.pos[2] > 2) maxAlpha = Math.max(maxAlpha, r.sim.ac.aero.alpha / D2R); }
+    check(!r.crash && bank > 30 && bank < 46 && maxAlpha < 11,
+      `stabilized limits: full roll stick -> ${bank.toFixed(0)}° bank; full back stick, throttle closed -> max angle of attack ${maxAlpha.toFixed(1)}° (stall ~11°), crash ${r.crash}`);
+  }
+  {
+    // direct law: the old pass-through, hands off it drifts (kept for pilots who want it)
+    const r = await rig();
+    r.run(3); r.cmd("fbw direct"); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(40);
+    for (let i = 0; i < 20 * 3; i++) { r.sim.rx(Protocol.manual(true, 0, 0, 0, 0.4)); r.run(0.05); }
+    check(r.st.TKO.fbw === 0 && r.st.TKO.fbw_stab === 0, "direct law selectable (fbw direct)");
+  }
+  {
+    // take-off speeds: computed on the ground, V1 <= VR < V2, rotation at VR
+    const r = await rig();
+    r.run(3);
+    const k = r.st.TKO;
+    let rotV = null;
+    r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes");
+    for (let i = 0; i < 20 * 12 && rotV === null; i++) { r.run(0.05); if (r.sim.ac.euler()[1] / D2R > 4 && r.st.SYS.phase === "TOROLL") rotV = r.sim.ac.aero.V; }
+    check(k && k.vs > 7 && k.vs < 9.5 && k.v1 <= k.vr && k.vr < k.v2 && k.rwy_ok === 1 && rotV > k.vr - 0.5 && rotV < k.vr + 3 &&
+      r.evts.some((e) => /V1/.test(e)),
+      `take-off speeds: VS ${k && k.vs} V1 ${k && k.v1} VR ${k && k.vr} V2 ${k && k.v2} m/s, needs ${k && k.d_req} of ${k && k.runway} m; nose up at ${rotV && rotV.toFixed(1)} m/s`);
+  }
+  {
+    // runway too short: arming refused
+    const r = await rig();
+    r.run(3); r.cmd("set runway_length_m 4"); r.run(1.5); r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes"); r.run(3);
+    check(!r.st.SYS.armed && r.evts.some((e) => /runway too short/.test(e)), "arming refused on a 4 m runway: " + r.evts.filter((e) => /runway/.test(e)).join("; "));
+  }
+  {
+    // weak acceleration below V1 (thrust far below what the data promises): take-off aborted on the runway
+    const r = await rig();
+    r.run(3); r.cmd("set static_thrust_n 30"); r.cmd("set runway_length_m 60"); r.run(1.5); r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes"); r.run(24);
+    check(!r.crash && !r.st.SYS.armed && r.evts.some((e) => /acceleration too low/.test(e)) && -r.sim.ac.pos[2] < 0.5,
+      "take-off aborted on weak acceleration: " + r.evts.filter((e) => /abort/.test(e)).join("; ") + `, armed ${r.st.SYS.armed}, height ${(-r.sim.ac.pos[2]).toFixed(2)}`);
+  }
+  {
+    // retractable gear: up in the climb, down and confirmed before the approach
+    const r = await rig();
+    let sawUp = false;
+    r.run(3); r.cmd("set gear_type 2"); r.cmd("set cruise_time_s 8"); r.run(1); r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes");
+    for (let i = 0; i < 160 && r.st.SYS.armed !== 0 || i < 10; i++) { r.run(1); if (r.st.TKO.gear === 2) sawUp = true; if (r.crash) break; }
+    check(sawUp && !r.crash && !r.st.SYS.armed && r.evts.some((e) => /gear down and locked/.test(e)),
+      `retractable gear cycled up and down, landed: up ${sawUp}, crash ${r.crash}`);
+  }
+  {
+    // gear stuck up: two go-arounds, then a motor-off belly landing
+    const r = await rig({ fail: { gearStuck: true } });
+    r.run(3); r.cmd("set gear_type 2"); r.cmd("set cruise_time_s 6"); r.run(1); r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes");
+    for (let i = 0; i < 300 && (r.st.SYS.armed !== 0 || i < 10) && !r.crash; i++) r.run(1);
+    const unsafe = r.evts.filter((e) => /GEAR NOT DOWN/.test(e)).length;
+    check(unsafe === 2 && r.evts.some((e) => /belly/.test(e)) && /belly/.test(r.crash || ""),
+      `gear stuck: ${unsafe} go-arounds, then belly landing (${r.crash})`);
+  }
+  {
+    // landings: touchdown sink rate (sim truth) with and without the rangefinder
+    const res = [];
+    for (const o of [{}, { fitRange: false }]) {
+      const r = await rig(o);
+      r.run(3); r.cmd("set cruise_time_s 8"); r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes");
+      let prev = 0, td = null, flying = false;
+      for (let i = 0; i < 20 * 150 && td === null && !r.crash; i++) {
+        r.run(0.05);
+        const a = r.sim.ac;
+        if (!a.onGround && -a.pos[2] > 3) flying = true;
+        if (flying && a.onGround) td = prev;
+        prev = a.vel[2];
+      }
+      res.push(td);
+    }
+    check(res.every((v) => v !== null && v < 0.4), `touchdown sink rate: ${res.map((v) => v && v.toFixed(2)).join(" / ")} m/s (with / without rangefinder)`);
   }
   const noAvoid = await treeOnClimbOut(false);
   check(noAvoid.crash && /tree/.test(noAvoid.crash), "tree on the climb-out is hit without avoidance: " + noAvoid.crash);

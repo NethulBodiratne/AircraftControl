@@ -118,6 +118,29 @@
   X(as_src, 0.0f, 0.0f, 1.0f, "airspeed from: 0 differential sensor, 1 pitot barometer minus static barometer") \
   X(as_zero_pa, 0.0f, -2000.0f, 2000.0f, "pitot minus static barometer at zero airspeed (aszero)") \
   X(motor_fail_a, 1.0f, 0.0f, 20.0f, "motor failure: below this current at high throttle (0 = off)") \
+  /* ---- Fly-by-wire (manual flying through the flight controller) ---- */ \
+  X(fbw_mode, 1.0f, 0.0f, 1.0f, "manual: 0 direct (sticks move the surfaces), 1 stabilized") \
+  X(fbw_bank_max_deg, 40.0f, 10.0f, 60.0f, "stabilized: bank at full roll stick") \
+  X(fbw_pitch_max_deg, 18.0f, 5.0f, 30.0f, "stabilized: highest nose-up attitude") \
+  X(fbw_pitch_min_deg, -20.0f, -40.0f, -5.0f, "stabilized: lowest nose-down attitude") \
+  X(fbw_expo, 0.3f, 0.0f, 0.9f, "stick expo: softer around the centre") \
+  X(fbw_thr_slew, 1.5f, 0.2f, 10.0f, "throttle change per second at most (manual)") \
+  /* ---- Take-off performance: V1, VR, V2 ---- */ \
+  X(vspeeds_auto, 1.0f, 0.0f, 1.0f, "1 = compute V1/VR/V2 from the runway and aircraft data") \
+  X(runway_length_m, 10.0f, 2.0f, 1000.0f, "usable runway length") \
+  X(runway_mu, 0.05f, 0.01f, 0.4f, "rolling resistance: 0.03 smooth, 0.05 hard, 0.1 short grass") \
+  X(mass_kg, 0.85f, 0.1f, 20.0f, "take-off mass") \
+  X(wing_area_m2, 0.29f, 0.02f, 5.0f, "wing area") \
+  X(cl_max, 1.1f, 0.5f, 2.0f, "maximum lift coefficient") \
+  X(cd0, 0.05f, 0.01f, 0.3f, "drag coefficient on the ground roll") \
+  X(static_thrust_n, 7.5f, 0.5f, 100.0f, "static thrust at take-off throttle") \
+  X(prop_speed_mps, 25.0f, 5.0f, 100.0f, "airspeed at which the propeller stops pulling") \
+  /* ---- Landing gear ---- */ \
+  X(gear_type, 1.0f, 0.0f, 2.0f, "0 none (hand launch), 1 fixed, 2 retractable") \
+  X(gear_transit_s, 2.0f, 0.3f, 10.0f, "retractable gear: travel time up or down") \
+  X(gear_up_agl_m, 6.0f, 2.0f, 50.0f, "retract above this height after take-off") \
+  X(tail_dragger, 1.0f, 0.0f, 1.0f, "1 = tail wheel (mains ahead of the CG), 0 = nose wheel") \
+  X(flare_tau_s, 1.2f, 0.2f, 3.0f, "flare: sink rate = height / tau (exponential flare)") \
   X(mag_use, 1.0f, 0.0f, 1.0f, "use the magnetometers for heading once calibrated") \
   X(mag_field, 0.0f, 0.0f, 2.0f, "Earth field strength after calibration, gauss (0 = not calibrated)") \
   X(mag_decl_deg, 0.0f, -180.0f, 180.0f, "magnetic declination added to the heading") \

@@ -743,10 +743,12 @@ function renderTop() {
   $("#phase-pill").className = "pill " + (ph === "EMLAND" || ph === "GLIDEFS" || ph === "RECOVER" ? "crit" : ph === "MANUAL" ? "warn" : "");
   const ap = $("#armed-pill");
   ap.textContent = sys && sys.armed ? "ARMED" : "DISARMED"; ap.className = "pill " + (sys && sys.armed ? "armed" : "");
-  const ps = !!(sys && sys.psave);
+  const ps = !!(sys && sys.psave), idle = sys && sys.psave === 2;
   $("#psave-pill").classList.toggle("hidden", !ps);
-  $("#btn-psave").classList.toggle("on", ps);
-  $("#btn-psave").textContent = ps ? "⚡ Power saving ON" : "⚡ Power saving";
+  $("#psave-pill").textContent = idle ? "GROUND IDLE" : "⚡ SAVING";
+  $("#psave-pill").title = idle ? "Nothing armed or running: sensors at their slowest rates until a mission starts" : "Power saving on";
+  $("#btn-psave").classList.toggle("on", sys && sys.psave === 1);
+  $("#btn-psave").textContent = sys && sys.psave === 1 ? "⚡ Power saving ON" : "⚡ Power saving";
   const b = battInfo(), bp = $("#batt-pill");
   if (b) {
     $("#batt-text").textContent = `${b.v.toFixed(2)} V · ${b.pct.toFixed(0)}%`;
@@ -820,7 +822,7 @@ function renderSimple() {
 
 // ---- developer tabs --------------------------------------------------------
 const TABS = [
-  ["sep", "Flight"], ["overview", "Overview"], ["attitude", "Attitude"],
+  ["sep", "Flight"], ["overview", "Overview"], ["attitude", "Attitude"], ["takeoff", "Take-off & landing"],
   ["sep", "Sensors"], ["imu", "IMU"], ["redundancy", "Redundancy & compass"], ["altitude", "Altitude & baro"], ["range", "Rangefinder"], ["airspeed", "Airspeed"], ["battery", "Battery"], ["gps", "GPS & map"], ["camera", "Camera & vision"],
   ["sep", "Outputs"], ["motor", "Motor & ESC"], ["surfaces", "Control surfaces"], ["rc", "RC & manual input"],
   ["sep", "System"], ["calibration", "Calibration"], ["deadreckon", "Dead reckoning"], ["health", "Health & faults"], ["events", "Events"], ["console", "Console"], ["params", "Parameters"], ["link", "Link"], ["settings", "Settings"],
@@ -836,7 +838,7 @@ function showTab(id) {
   curTab = id; store("tab", id);
   $$("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === id));
   $$(".panel").forEach((p) => p.classList.toggle("on", p.dataset.tab === id));
-  if (id === "params" && !Object.keys(S.params).length && (S.link.connected || S.demo)) sendCmd("params");
+  if ((id === "params" || id === "takeoff") && !Object.keys(S.params).length && (S.link.connected || S.demo)) sendCmd("params");
   if (id === "calibration" && !$("#cal-body").innerHTML) buildCalibration();
   if (id === "deadreckon" && !$("#dr-body").innerHTML) buildDeadReckoning();
 }
@@ -925,7 +927,7 @@ function renderDev() {
         ["Flight controller flags", (sys.faults & 32 ? "CRITICAL " : "") + (sys.faults & 16 ? "LOW" : "") || "none"], ["Capacity (setting)", S.settings.battery_mah + " mAh"],
         ["Current", num(sys.batt_a) && sys.batt_a >= 0 ? sys.batt_a.toFixed(2) + " A" : "no current sensor"],
         ["Power", num(sys.batt_a) && sys.batt_a >= 0 ? (sys.batt_a * b.v).toFixed(1) + " W" : "—"],
-        ["Power saving", sys.psave ? "ON (slow sensors and telemetry)" : "off"]] : [["Battery", "no data"]]));
+        ["Power saving", sys.psave === 2 ? "ground idle (slowest rates until a mission starts)" : sys.psave ? "ON (slow sensors and telemetry)" : "off"]] : [["Battery", "no data"]]));
       break;
     case "motor":
       setText("motor-kv", kv([["Throttle", out ? (out.throttle * 100).toFixed(1) + " %" : "—"], ["ESC pulse", fmt(out && out.us_esc, 0, "µs")],
@@ -959,6 +961,7 @@ function renderDev() {
     case "camera": renderObs(); break;
     case "health": renderHealth(); break;
     case "redundancy": renderRedundancy(); break;
+    case "takeoff": renderTakeoff(); break;
     case "link": {
       const L = S.link;
       setText("link-kv", kv([["Link", S.demo ? "demo (in browser)" : L.connected ? esc(L.description) : "not connected"], ["Status", esc(L.status || "—")],
@@ -971,6 +974,27 @@ function renderDev() {
     }
   }
 }
+
+// Take-off speeds, runway, landing gear, last touchdown.
+const GEAR_TXT = ["none (hand launch)", "fixed", "UP", "moving", "DOWN, locked", "NOT CONFIRMED"];
+function renderTakeoff() {
+  const k = msg("TKO");
+  if (!k) { setText("tko-kv", kv([["Take-off data", "none yet (needs firmware with the TKO message)"]])); return; }
+  setText("tko-kv", kv([
+    ["VS stall", `${fmt(k.vs, 1)} m/s`], ["V1 decision", `${fmt(k.v1, 1)} m/s`], ["VR rotate", `${fmt(k.vr, 1)} m/s`], ["V2 climb", `${fmt(k.v2, 1)} m/s`],
+    ["Runway needed", `${fmt(k.d_req, 1)} of ${fmt(k.runway, 0)} m ${k.rwy_ok ? "" : "— <b>TOO SHORT</b>"}`],
+    ["Acceleration at start", `${fmt(k.accel0, 1)} m/s²`],
+    ["Last roll", k.dist > 0 ? `${fmt(k.dist, 1)} m, ${fmt(k.v_roll, 1)} m/s; thrust ${k.a_ratio ? Math.round(k.a_ratio * 100) + " % of the data" : "—"}` : "—"],
+  ]));
+  const p = (n) => paramValue(n);
+  setText("tko-ac", kv([["Mass", fmtP(p("mass_kg"), 3, " kg")], ["Wing area", fmtP(p("wing_area_m2"), 3, " m²")], ["CL max", fmtP(p("cl_max"), 2, "")],
+    ["Static thrust", fmtP(p("static_thrust_n"), 1, " N")], ["Tail wheel", p("tail_dragger") == null ? "—" : (p("tail_dragger") > 0.5 ? "yes" : "no (nose wheel)")]]));
+  setText("gear-kv", kv([["Gear", GEAR_TXT[k.gear] || "?"], ["Down-lock switch", ["open", "closed (down)", "not fitted"][k.gear_sw] || "—"],
+    ["Last touchdown", k.td_vz ? `${fmt(-k.td_vz, 2)} m/s sink` : "—"]]));
+  const len = $("#rwy-len"); if (len && document.activeElement !== len && !len.dataset.touched) len.value = k.runway;
+}
+function fmtP(v, d, unit) { return v == null ? "—" : (+v).toFixed(d) + unit; }
+function paramValue(name) { return S.params && S.params[name] ? S.params[name].value : null; }
 
 // Redundant sensors: which one flies, health, cross-checks, compass procedures.
 function renderRedundancy() {
@@ -1381,6 +1405,14 @@ function renderManualPanel() {
   panel.classList.toggle("engaged", manual.engaged);
   const active = sys && sys.gcs_manual;
   setTag("man-tag", manual.engaged ? (active ? "YOU HAVE CONTROL" : "requesting…") : "autopilot", manual.engaged ? (active ? "warn" : "") : "ok");
+  const tk = msg("TKO");
+  if (tk) {
+    $("#btn-fbw-stab").className = "small" + (tk.fbw ? " on" : "");
+    $("#btn-fbw-direct").className = "small" + (tk.fbw ? "" : " warnbtn");
+    const gb = $("#btn-man-gear");
+    gb.classList.toggle("hidden", !(tk.gear >= 2));
+    gb.textContent = tk.gear === 4 ? "Gear up" : tk.gear === 2 ? "Gear down" : "Gear …";
+  }
   const eb = $("#btn-man-engage");
   eb.textContent = manual.engaged ? "Give control back (Esc)" : "Take control";
   eb.className = manual.engaged ? "danger" : "primary";
@@ -1513,6 +1545,18 @@ function setupUI() {
     if (confirm("Glide down now?\n\nThe motor stops and the plane circles down and lands where it is. Use it when something is wrong and you want the plane on the ground.")) sendCmd("glide");
   };
   $("#btn-magcal").onclick = () => sendCmd("magcal start");
+  $("#rwy-len").oninput = () => { $("#rwy-len").dataset.touched = "1"; };
+  $("#btn-rwy").onclick = () => {
+    const L = +$("#rwy-len").value;
+    if (L >= 2 && L <= 1000) { sendCmd("set runway_length_m " + L); delete $("#rwy-len").dataset.touched; }
+    sendCmd("set runway_mu " + $("#rwy-surf").value);
+  };
+  $("#btn-rwy-save").onclick = () => sendCmd("save");
+  $("#btn-gear-up").onclick = () => sendCmd("gear up");
+  $("#btn-gear-down").onclick = () => sendCmd("gear down");
+  $("#btn-fbw-stab").onclick = () => sendCmd("fbw stab");
+  $("#btn-fbw-direct").onclick = () => { if (confirm("Direct control: the sticks move the surfaces with no stabilization. The plane will not hold itself level. Switch?")) sendCmd("fbw direct"); };
+  $("#btn-man-gear").onclick = () => { const k = msg("TKO"); sendCmd(k && k.gear === 4 ? "gear up" : "gear down"); };
   $("#btn-magcal-stop").onclick = () => sendCmd("magcal stop");
   $("#btn-magmot").onclick = () => {
     if (confirm("Compass motor test\n\nTHE PROPELLER WILL SPIN UP TO 60 % for about 10 seconds while the plane is disarmed.\nHold the plane firmly, keep hands and the camera cable clear of the propeller.\n\nStart?")) sendCmd("magmot start");

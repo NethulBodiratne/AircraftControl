@@ -19,6 +19,8 @@
 #include "params.h"
 #include "pid.h"
 #include "sensor_manager.h"
+#include "fly_by_wire.h"
+#include "takeoff_perf.h"
 
 namespace fc {
 
@@ -60,6 +62,23 @@ class FlightController {
   bool requestAvoid(int kind);
   // Ground-station "glide": motor off, circle down and land, now.
   bool requestGlide();
+  // Retractable gear, pilot command (manual flying only, or "down" any time).
+  bool requestGear(bool down);
+  // Nothing to fly and nothing running: the app may poll at minimum rates.
+  bool idle() const;
+
+  // Take-off performance and landing-gear state for telemetry.
+  struct TakeoffInfo {
+    TakeoffSpeeds speeds;
+    float rollSpeed;      // m/s estimated during the roll
+    float rollDist;       // m rolled
+    uint8_t gear;         // 0 none, 1 fixed, 2 up, 3 moving, 4 down, 5 not confirmed
+    uint8_t gearSw;       // as FcSensorFrame.gear_sw
+    float touchdownVz;    // m/s at the last touchdown (- = down)
+    uint8_t fbwStab;      // 1 when manual flying is stabilized
+    float accelRatio;     // last take-off roll: measured / predicted acceleration
+  };
+  const TakeoffInfo& takeoff() const { return tk_; }
   int avoidActive() const { return avoidKind_; }
 
   // ---- redundant sensors (sensor_manager.h) ----
@@ -136,6 +155,23 @@ class FlightController {
   bool rcEverSeen_;
   float batteryV_;
   float batteryA_;      // A from the current sensor, < 0 if none
+  // fly-by-wire, take-off performance, landing gear
+  FlyByWire fbw_;
+  FbwCommand fbwCmd_;
+  TakeoffInfo tk_;
+  uint32_t tkCalcMs_;
+  float rollAccelSum_, rollPredSum_;
+  uint32_t rollAccelN_;
+  bool v1Passed_, v2Reached_, accelChecked_, runwayEndWarned_;
+  float touchdownPitch_;
+  bool gearCmdDown_, gearPilotDown_;
+  uint32_t gearMoveMs_;
+  uint8_t gearRetries_;
+  bool lastGearDownCmd_;
+  float baroTempC_;
+  void updateGear(const FcSensorFrame& s);
+  bool gearReady() const;
+  float airDensity() const;
   uint32_t motorFailSinceMs_;  // high throttle with no current since
   bool magYawInit_;
 #if FC_REDUNDANCY

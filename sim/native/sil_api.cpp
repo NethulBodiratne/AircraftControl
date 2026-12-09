@@ -122,7 +122,7 @@ FC_EXPORT int fc_tlm_frame(void* h, int msg, const FcSensorFrame* f,
       li.batt_crit_v = s->fc.params().batt_crit_v;
       li.gcs_manual = static_cast<uint8_t>(gcs_manual ? 1 : 0);
       li.cpu_pct = NAN;  // PC simulator: not meaningful
-      li.power_save = s->fc.params().power_save > 0.5f ? 1 : 0;
+      li.power_save = s->fc.idle() ? 2 : (s->fc.params().power_save > 0.5f ? 1 : 0);
       return static_cast<int>(tlm::encodeSys(buf, c, st, *o, *f, li));
     }
     case tlm::MSG_ATT: return static_cast<int>(tlm::encodeAtt(buf, c, st, *f));
@@ -140,6 +140,10 @@ FC_EXPORT int fc_tlm_frame(void* h, int msg, const FcSensorFrame* f,
     case tlm::MSG_RED:
       return static_cast<int>(tlm::encodeRed(buf, c, st, s->fc.redundancy(),
                                              s->fc.params().as_src));
+    case tlm::MSG_TKO:
+      return static_cast<int>(tlm::encodeTko(buf, c, st, s->fc.takeoff(),
+                                             s->fc.params().runway_length_m,
+                                             s->fc.params().fbw_mode));
     default: return 0;
   }
 }

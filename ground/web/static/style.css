@@ -247,3 +247,4 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
 .legend i, i.swatch { display:inline-block; width:12px; height:3px; margin-right:6px; vertical-align:middle; border-radius:2px; }
 #btn-psave.on { background: color-mix(in srgb, var(--ok) 20%, var(--panel)); border-color: var(--ok); }
 #psave-pill { border-color: var(--ok); color: var(--ok); }
+#manual button.small.on { background: var(--accent); color: #fff; border-color: var(--accent); }

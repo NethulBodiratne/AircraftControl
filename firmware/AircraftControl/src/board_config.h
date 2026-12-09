@@ -35,6 +35,22 @@
 #define IMU_ROTATION IMU_ROT_TOP_UP_X_FWD
 #endif
 
+// Retractable landing gear (gear_type = 2): servo output and an optional
+// down-lock switch to GND (closed = gear down and locked). -1 = not fitted.
+#ifndef PIN_GEAR_SERVO
+#if defined(ARDUINO_ARDUINO_NANO_ESP32)
+#define PIN_GEAR_SERVO D1
+#define PIN_GEAR_DOWN  D0
+#else
+#define PIN_GEAR_SERVO -1
+#define PIN_GEAR_DOWN  -1
+#endif
+#endif
+#ifndef GEAR_UP_US
+#define GEAR_UP_US   1000
+#define GEAR_DOWN_US 2000
+#endif
+
 // Redundant sensors (ESP32 boards; left out on the Nano for RAM). All on
 // I2C. Axis maps say which chip axis lies along the aircraft's forward,
 // right and down axes (hal/orient.h) - so any of these boards may stand on

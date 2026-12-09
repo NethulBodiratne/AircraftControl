@@ -33,7 +33,7 @@ const SIMFIELDS = [
     ["fail.airspeed", "Airspeed", "check"], ["fail.gps", "GPS", "check"], ["fail.motor", "Motor", "check"],
     ["fail.link", "Telemetry link (out of range)", "check"],
     ["fail.imuFreeze", "Main IMU freezes (stuck values)", "check"], ["fail.imu2", "Backup IMU", "check"], ["fail.baro2", "Pitot barometer", "check"],
-    ["fail.mag1", "Boom compass", "check"], ["fail.mag2", "Backup compass", "check"], ["fail.magNoise", "Magnet near the boom compass", "check"]]],
+    ["fail.mag1", "Boom compass", "check"], ["fail.mag2", "Backup compass", "check"], ["fail.magNoise", "Magnet near the boom compass", "check"], ["fail.gearStuck", "Retractable gear stuck up (set gear_type 2)", "check"]]],
   ["This plane differs from the model", [
     ["massScale", "Mass ×", "range", 0.6, 1.8, 0.05], ["cgShift", "CG moved aft (cm)", "range", -4, 5, 0.5],
     ["ailEffect", "Aileron effect ×", "range", 0.3, 1.6, 0.05], ["elevEffect", "Elevator effect ×", "range", 0.3, 1.6, 0.05],

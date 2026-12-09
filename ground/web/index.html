@@ -165,6 +165,24 @@
       <div class="card span-all"><table class="t" id="imu-table"></table></div>
     </div>
 
+    <div class="panel grid2" data-tab="takeoff">
+      <div class="card intro"><h3>Take-off and landing</h3><p class="note">Before every take-off the flight computer works out the plane's <b>stall speed VS</b>, <b>V1</b> (decision speed: the fastest it can still stop on the runway left), <b>VR</b> (rotate, 1.1 × VS) and <b>V2</b> (safe climb speed, 1.2 × VS) from the runway below and the aircraft data. It refuses to arm if the runway is too short. On the roll it checks the acceleration against the prediction and aborts below V1 if the motor is weak, gives no current or the plane veers off; above V1 it always continues. It rotates at VR and climbs at V2 or faster.</p></div>
+      <div class="card"><h3>Take-off speeds</h3><div class="kv" id="tko-kv"></div></div>
+      <div class="card"><h3>Runway</h3>
+        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+          <label>Length <input type="number" id="rwy-len" min="2" max="1000" step="1" style="width:70px"> m</label>
+          <label>Surface <select id="rwy-surf"><option value="0.03">smooth / tarmac</option><option value="0.05">hard, rough</option><option value="0.08">short grass</option><option value="0.12">long grass</option></select></label>
+          <button id="btn-rwy">Send</button><button class="small" id="btn-rwy-save">Save on the plane</button>
+        </div>
+        <p class="note">Usable length from where the plane starts rolling. Default 10 m. Without wheel brakes the plane needs much more room to stop than to take off, so V1 is low.</p>
+      </div>
+      <div class="card"><h3>Aircraft data used</h3><div class="kv" id="tko-ac"></div><p class="note">Change these in Parameters (mass_kg, wing_area_m2, cl_max, static_thrust_n, prop_speed_mps) after weighing the plane and a thrust test. The take-off check compares the real acceleration with this data and re-plans.</p></div>
+      <div class="card"><h3>Landing gear and touchdown</h3><div class="kv" id="gear-kv"></div>
+        <div class="row" style="gap:6px"><button id="btn-gear-up">Gear up</button><button id="btn-gear-down">Gear down</button></div>
+        <p class="note">Retractable gear (gear_type 2) goes up above gear_up_agl_m after take-off and down on the downwind leg; the autopilot will not start an approach until the down-lock confirms it. Twice it goes around and cycles the gear; after that it lands on the belly with the motor off. The buttons work only while flying manually ("down" always).</p>
+      </div>
+    </div>
+
     <div class="panel grid2" data-tab="redundancy">
       <div class="card intro"><h3>Redundant sensors</h3><p class="note">The plane carries a <b>backup IMU</b> (a different chip from the main one), a <b>second barometer</b> on the pitot tube and <b>two compasses</b> (one in the tail boom, away from the power wires, and one inside the backup IMU). All of them stay on and are compared continuously. A sensor that stops, freezes or reads impossible values is dropped at once and the other takes over without a jump. When two healthy sensors simply disagree, the flight controller cannot know which is right: it keeps the main one, reports it here and refuses to arm.</p></div>
       <div class="card"><h3>Which sensor is in use</h3><div class="kv" id="red-kv"></div></div>
@@ -314,13 +332,18 @@
     <input type="range" id="man-rate" min="20" max="100" value="50" style="width:110px">
     <span class="mono" id="man-rate-v">50%</span>
   </div>
+  <div class="row" style="gap:6px;margin:4px 0">
+    <span class="muted" style="font-size:12px">Fly-by-wire</span>
+    <button class="small" id="btn-fbw-stab">Stabilized</button><button class="small" id="btn-fbw-direct">Direct</button>
+    <button class="small" id="btn-man-gear">Gear</button>
+  </div>
   <div class="sticks">
     <div class="stick" id="stick-l"><div class="knob"></div><div class="cap">throttle ↕ · yaw ↔</div></div>
     <div class="stick" id="stick-r"><div class="knob"></div><div class="cap">pitch ↕ · roll ↔</div></div>
   </div>
   <div class="kv" id="man-kv" style="grid-template-columns:repeat(4,auto)"></div>
   <p class="keys">Keyboard: <kbd>W</kbd>/<kbd>S</kbd> nose down/up · <kbd>A</kbd>/<kbd>D</kbd> roll · <kbd>Q</kbd>/<kbd>E</kbd> yaw · <kbd>R</kbd>/<kbd>F</kbd> throttle · <kbd>Esc</kbd> or <kbd>Space</kbd> = give control back.
-  Gamepad: mode 2 (left stick throttle/yaw, right stick pitch/roll). This is direct control like an RC transmitter — small inputs.</p>
+  Gamepad: mode 2 (left stick throttle/yaw, right stick pitch/roll).<br><b>Stabilized</b> (default): the roll stick asks for a bank angle, the pitch stick for a climb or sink rate; let go and the plane flies level at the height it is at. It will not let the wing stall or bank past 40°. <b>Direct</b>: the sticks move the surfaces, like an RC transmitter — small inputs.</p>
   <p class="note" id="man-note"></p>
 </div>
 

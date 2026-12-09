@@ -73,7 +73,21 @@
   X(EV_MAGMOT_START, 1, "compass motor test: propeller spins up - hold the plane") \
   X(EV_MAGMOT_DONE, 0, "compass motor test done - worst interference gauss/A") \
   X(EV_MAGMOT_ABORT, 1, "compass motor test stopped") \
-  X(EV_ASZERO_DONE, 0, "airspeed zeroed - offset Pa")
+  X(EV_ASZERO_DONE, 0, "airspeed zeroed - offset Pa") \
+  X(EV_RUNWAY_SHORT, 2, "arming refused: runway too short - needs m") \
+  X(EV_TO_SPEEDS, 0, "take-off roll: rotate at VR m/s") \
+  X(EV_V1, 0, "V1 - committed to take off, m/s") \
+  X(EV_V2, 0, "V2 - safe climb speed reached, m/s") \
+  X(EV_TO_WEAK_ACCEL, 2, "take-off aborted: acceleration too low (ratio)") \
+  X(EV_TO_NO_CURRENT, 2, "take-off aborted: motor gives no current") \
+  X(EV_TO_VEER, 2, "take-off aborted: veering off the runway, deg") \
+  X(EV_RUNWAY_END, 1, "runway length passed before lift-off, m") \
+  X(EV_GEAR_UP, 0, "gear up") \
+  X(EV_GEAR_DOWN, 0, "gear down and locked") \
+  X(EV_GEAR_UNSAFE, 2, "GEAR NOT DOWN - going around, attempt") \
+  X(EV_GEAR_BELLY, 2, "gear still not down - landing on the belly, motor off") \
+  X(EV_GEAR_AUTO_DOWN, 1, "gear lowered automatically: low and descending") \
+  X(EV_FBW_MODE, 0, "manual flying: 0 direct, 1 stabilized")
 
 namespace fc {
 

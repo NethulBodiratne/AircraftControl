@@ -18,6 +18,13 @@ bool RangefinderTfLuna::begin(uint8_t addr) {
   return ok_;
 }
 
+bool RangefinderTfLuna::setFrameRate(uint16_t hz) {
+  if (!ok_) return false;
+  const bool a = i2cWrite(addr_, 0x26, static_cast<uint8_t>(hz & 0xFF));
+  const bool b = i2cWrite(addr_, 0x27, static_cast<uint8_t>(hz >> 8));
+  return a && b;
+}
+
 bool RangefinderTfLuna::read(float* distanceM, bool* inLimits) {
   uint8_t b[4];
   if (!i2cRead(addr_, REG_DIST_LOW, b, 4)) {
