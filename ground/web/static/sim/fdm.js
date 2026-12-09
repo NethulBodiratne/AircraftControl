@@ -101,7 +101,8 @@
       };
       actStep("ail_l", A["left-aileron-actuator"]); actStep("ail_r", A["right-aileron-actuator"]);
       actStep("elev", A["elevator-actuator"]); actStep("rud", A["rudder-actuator"]);
-      this.act.thr += (Math.max(0, Math.min(1, this.cmd.thr)) - this.act.thr) * Math.min(1, A["throttle-actuator"].lag * dt);
+      // -1..0 = reverse (a bidirectional ESC on the ground)
+      this.act.thr += (Math.max(-1, Math.min(1, this.cmd.thr)) - this.act.thr) * Math.min(1, A["throttle-actuator"].lag * dt);
 
       // ---- turbulence: Gauss-Markov gusts ----
       if (o.turbulence > 0) {
@@ -155,21 +156,24 @@
 
       // ---- propulsion: brushless motor + propeller tables + battery ----
       const P = m.prop, mot = m.motor, kvRad = mot.kv * 2 * Math.PI / 60;
-      const n = this.omegaProp / (2 * Math.PI);
-      const J = n > 1 ? Math.max(0, vAir[0]) / (n * P.D) : 0;
+      // The propeller may turn backwards (reverse thrust): a fixed-pitch
+      // blade then pushes about half as hard as forwards.
+      const om = this.omegaProp, aom = Math.abs(om), n = aom / (2 * Math.PI);
+      const J = n > 1 && om > 0 ? Math.max(0, vAir[0]) / (n * P.D) : 0;
       const Ct = interp(P.Ct, J), Cp = interp(P.Cp, J);
-      const thrust = Ct * rho * n * n * Math.pow(P.D, 4);
-      const Qprop = this.omegaProp > 1 ? Cp * rho * n * n * n * Math.pow(P.D, 5) / this.omegaProp : 0;
-      const thr = o.motorFail ? 0 : this.act.thr;
+      const thrust = (om >= 0 ? 1 : -0.5) * Ct * rho * n * n * Math.pow(P.D, 4);
+      const Qprop = aom > 1 ? Math.sign(om) * Cp * rho * n * n * n * Math.pow(P.D, 5) / aom : 0;
+      const thr = o.motorFail ? 0 : this.act.thr, dir = thr < 0 ? -1 : 1, mag = Math.abs(thr);
       let I = 0, Qm = 0;
-      if (thr > 0.01) {
-        I = Math.max(0, Math.min(60, (thr * this.battV - this.omegaProp / kvRad) / mot.R));
-        Qm = Math.max(0, I - mot.i0) / kvRad;
+      if (mag > 0.01) {
+        I = Math.max(0, Math.min(60, (mag * this.battV - dir * om / kvRad) / mot.R));
+        Qm = dir * Math.max(0, I - mot.i0) / kvRad;
       }
-      this.omegaProp = Math.max(0, this.omegaProp + (Qm - Qprop) / (P.I + 4e-5) * dt);
+      this.omegaProp = om + (Qm - Qprop) / (P.I + 4e-5) * dt;
+      if (mag <= 0.01 && Math.abs(this.omegaProp) < 1) this.omegaProp = 0;
       F = add(F, [thrust, 0, 0]);
       M = add(M, [-Qprop, 0, 0]);   // reaction torque of a right-hand propeller
-      this.current = thr * I + 0.35;  // ESC input current + avionics
+      this.current = mag * I + 0.35;  // ESC input current + avionics
       this.usedAs += this.current * dt;
       const ocv = interp(LIPO, this.soc() * 100);
       this.battV += (o.cells * ocv - this.current * 0.05 - this.battV) * Math.min(1, dt * 5);

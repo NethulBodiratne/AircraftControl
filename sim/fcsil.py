@@ -65,8 +65,8 @@ class SensorFrame(ctypes.Structure):
         ("baro2_ok", ctypes.c_uint8),
         ("baro2_new", ctypes.c_uint8),
         ("baro2_pa", ctypes.c_float),
-        ("gear_sw", ctypes.c_uint8),
-        ("_pad2", ctypes.c_uint8 * 3),
+        ("gear_fb", ctypes.c_uint16),
+        ("_pad2", ctypes.c_uint8 * 2),
     ]
 
 

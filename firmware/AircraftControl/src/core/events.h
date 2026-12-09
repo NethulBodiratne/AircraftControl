@@ -87,6 +87,9 @@
   X(EV_GEAR_UNSAFE, 2, "GEAR NOT DOWN - going around, attempt") \
   X(EV_GEAR_BELLY, 2, "gear still not down - landing on the belly, motor off") \
   X(EV_GEAR_AUTO_DOWN, 1, "gear lowered automatically: low and descending") \
+  X(EV_GEAR_JAM, 2, "gear jammed going up (% of travel): lowered, stays down") \
+  X(EV_GEAR_CAL, 0, "gear feedback calibrated, travel in ADC counts (0 = failed)") \
+  X(EV_BRAKE, 0, "braking: reverse thrust from m/s") \
   X(EV_FBW_MODE, 0, "manual flying: 0 direct, 1 stabilized")
 
 namespace fc {

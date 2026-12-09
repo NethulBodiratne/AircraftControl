@@ -35,17 +35,33 @@
 #define IMU_ROTATION IMU_ROT_TOP_UP_X_FWD
 #endif
 
-// Retractable landing gear (gear_type = 2): servo output and an optional
-// down-lock switch to GND (closed = gear down and locked). -1 = not fitted.
+// Retractable landing gear (gear_type = 2): servo output, and the servo's
+// own position read back from its potentiometer wiper (a 4th wire soldered
+// to the pot's centre pin, through a 33k/47k divider so 5 V reads ~2.9 V).
+// No separate down-lock switch. -1 = not fitted (the gear then counts as
+// down gear_transit_s after the command). Needs an ADC1 pin on the ESP32-S3
+// (ADC2 is shared with Wi-Fi).
 #ifndef PIN_GEAR_SERVO
-#if defined(ARDUINO_ARDUINO_NANO_ESP32)
+#if defined(ARDUINO_NANO_ESP32)
 #define PIN_GEAR_SERVO D1
-#define PIN_GEAR_DOWN  D0
+#define PIN_GEAR_FB    A3   // GPIO4, ADC1
 #else
 #define PIN_GEAR_SERVO -1
-#define PIN_GEAR_DOWN  -1
+#define PIN_GEAR_FB    -1
 #endif
 #endif
+// Pi Zero power switch: a logic-level switch in the Pi's 5 V feed (e.g. an
+// AO3401 P-MOSFET high-side with a 2N7002 driver, or a TPS22918 load
+// switch module). The flight computer turns the Pi off after pi_off_s of
+// ground idle. -1 = not fitted. On the Nano ESP32 use D2 (free without an
+// RC receiver; it then replaces the PPM input).
+#ifndef PIN_PI_POWER
+#define PIN_PI_POWER -1
+#endif
+#ifndef PI_POWER_ON_LEVEL
+#define PI_POWER_ON_LEVEL HIGH
+#endif
+
 #ifndef GEAR_UP_US
 #define GEAR_UP_US   1000
 #define GEAR_DOWN_US 2000
@@ -107,7 +123,11 @@
 #define PIN_CURRENT      A6   // current sensor output (optional), <= 3.3 V
 #define PIN_MISSION_0    A1   // DIP switches to GND, bit 0..2
 #define PIN_MISSION_1    A2
+#if defined(ARDUINO_NANO_ESP32)
+#define PIN_MISSION_2    D0   // A3 reads the landing-gear servo position
+#else
 #define PIN_MISSION_2    A3
+#endif
 // I2C: A4 = SDA, A5 = SCL (barometer, rangefinder, airspeed)
 #if defined(ARDUINO_NANO_ESP32)
 #define PIN_ERROR_LED    LED_RED   // on-board RGB LED (active LOW)

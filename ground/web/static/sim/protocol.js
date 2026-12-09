@@ -16,7 +16,7 @@
       "thr_cruise", "roll_eff", "pitch_eff", "roll_ratio", "pitch_ratio", "p_speed", "speed_best"],
     SPD: ["t_ms", "n", "power_measured", "objective", "cruise_speed", "v1", "p1", "v2", "p2", "v3", "p3", "v4", "p4", "v5", "p5"],
     TKO: ["t_ms", "vs", "v1", "vr", "v2", "accel0", "d_req", "runway", "rwy_ok", 
-      "v_roll", "dist", "gear", "gear_sw", "td_vz", "fbw", "fbw_stab", "a_ratio"],
+      "v_roll", "dist", "gear", "gear_pos", "td_vz", "fbw", "fbw_stab", "a_ratio"],
     RED: ["t_ms", "imu_act", "imu1_ok", "imu2_ok", "imu_dis", "gyro_diff", "baro_src", "baro1_ok", "baro2_ok", "as_src",
       "mag_act", "mag1_ok", "mag2_ok", "mag1_n", "mag2_n", "mag_hdg", "hdg_diff", "mag_dis", "magcal", "magcal_pct", "magmot", "magmot_pct"],
     EVT: ["t_ms", "level", "text"],

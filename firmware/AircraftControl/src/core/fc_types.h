@@ -99,11 +99,14 @@ typedef struct FcSensorFrame {
   uint8_t baro2_ok;
   uint8_t baro2_new;
   float baro2_pa;
-  // Landing gear down-lock switch: 0 = not down, 1 = down and locked,
-  // 2 = no switch fitted (the gear counts as down after gear_transit_s).
-  uint8_t gear_sw;
-  uint8_t _pad2[3];
+  // Retractable gear servo position, read from the servo's potentiometer
+  // wiper: raw ADC counts (0..4095). FC_GEAR_FB_NONE = no feedback wire
+  // (the gear then counts as down gear_transit_s after the command).
+  uint16_t gear_fb;
+  uint8_t _pad2[2];
 } FcSensorFrame;
+
+#define FC_GEAR_FB_NONE 0xFFFFu
 
 // Outputs computed by the flight core.
 typedef struct FcOutputs {

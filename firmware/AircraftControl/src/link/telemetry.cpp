@@ -352,7 +352,7 @@ size_t encodeTko(char* buf, size_t cap, const FcStatus& s,
   w.addFloat(t.rollSpeed, 1);
   w.addFloat(t.rollDist, 1);
   w.addUInt(t.gear);
-  w.addUInt(t.gearSw);
+  w.addUInt(t.gearPos);
   w.addFloat(t.touchdownVz, 2);
   w.addUInt(fbwMode > 0.5f ? 1 : 0);
   w.addUInt(t.fbwStab);

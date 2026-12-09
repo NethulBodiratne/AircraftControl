@@ -10,7 +10,7 @@
 | VS | stall | sqrt(2 m g / (rho S CLmax)) |
 | VR | rotate | 1.1 VS (`vspeeds_auto 0`: `rotate_speed_mps`) |
 | V2 | take-off safety speed | 1.2 VS |
-| V1 | decision speed | the highest speed from which the plane can still stop on the runway left (0.3 s reaction, no brakes); never above VR |
+| V1 | decision speed | the highest speed from which the plane can still stop on the runway left (0.3 s reaction; braking as fitted, below); never above VR |
 
 The ground roll is integrated in speed steps with thrust falling linearly from
 `static_thrust_n` to zero at `prop_speed_mps`, drag (`cd0`), and rolling
@@ -32,6 +32,42 @@ Above V1 the take-off always continues. Rotation happens at VR. In the climb,
 below V2 the nose is lowered in proportion to the missing speed (speed before
 height), and below 1.1 VS the throttle goes to climb power.
 
+### Braking: reverse thrust and spoilers
+
+The wheels have no brakes. Two things slow the plane on a rejected take-off
+and after every landing (phase ROLLOUT):
+
+* **Reverse thrust** (`esc_3d 1`, needs a bidirectional ESC - see
+  [wiring.md](wiring.md)): the motor runs backwards at `brake_rev` (0.6) of
+  full throttle, tapering off below 2.5 m/s and stopping at 0.5 m/s (ground
+  speed integrated from the accelerometer) or after 8 s, so the plane stops
+  instead of backing up. A fixed-pitch propeller turning backwards pushes
+  about half as hard as forwards, and reversing takes about 0.3 s more.
+* **Spoilers**: both ailerons trailing edge up by `brake_spoiler_deg` (15°).
+  This dumps some lift (more weight on the wheels) and adds drag.
+
+V1 uses whichever is fitted. For the real plane's data (0.81 kg, 7.5 N
+static thrust, hard 10 m strip, μ 0.05):
+
+| Braking | Deceleration at 3 m/s | V1 (VR 7.0 m/s) |
+|---|---|---|
+| none, coasting | 0.56 m/s² | 2.9 m/s |
+| spoilers only | ~0.6 m/s² | 3.0 m/s |
+| reverse 30 % + spoilers | 2.0 m/s² | 4.7 m/s |
+| reverse 60 % + spoilers (default) | 3.4 m/s² | 5.5 m/s |
+| reverse 100 % + spoilers | 5.3 m/s² | 6.1 m/s |
+
+On a 15 m strip reverse thrust lifts V1 all the way to VR. Pushing the
+plane down with the elevator does almost nothing: at these speeds the
+tail's down-force is a few tenths of a newton, and on a 0.05 rolling
+resistance that is ~0.01 m/s² - and on a tail dragger the stick must stay
+back anyway to keep it from nosing over. Reverse thrust does not tip the
+plane forward the way wheel brakes would, because it pushes at the
+propeller hub, close to the height of the CG. Rudder authority is poor in
+reversed prop wash; the tail wheel steers. Check on the bench that the
+folding blades stay open at `brake_rev` (reverse thrust pushes them
+toward the folded position). Event `EV_BRAKE` reports the speed braked from.
+
 Parameters: `vspeeds_auto`, `runway_length_m`, `runway_mu`, `mass_kg`,
 `wing_area_m2`, `cl_max`, `cd0`, `static_thrust_n`, `prop_speed_mps`. The
 ground station's *Developer -> Take-off & landing* tab shows the speeds and sets
@@ -46,6 +82,9 @@ the runway. The simulators set their stand-in airframe's own data at start-up.
   climb-rate loop runs at 4x gain there, starting from the attitude held, and a
   little power stays on until touchdown on normal landings (more if the speed
   falls below 1.2 VS). Glide-downs keep the motor off.
+* **Rangefinder**: TF-Luna (0.2-8 m) or VL53L1X (0.04-1.3 m in sunlight);
+  the flare starts near 1 m, inside either's range. Above 15 m in the climb,
+  cruise or orbit the app drops it to 5 readings/s.
 * **Rangefinder blind zone** (TF-Luna < 0.2 m): the height is carried down by
   the climb rate instead of jumping to zero.
 * **Touchdown** is declared at zero height, or low and no longer sinking - not at
@@ -62,10 +101,19 @@ browser simulator 0.16 - 0.27 m/s.
 `gear_type`: 0 none (hand launch), 1 fixed (default), 2 folding. Folding gear:
 up above `gear_up_agl_m` in the climb or a holding pattern, down at the start of
 the downwind leg and in every landing or failsafe phase, never retracted with
-weight on the wheels. No approach until the down-lock (`gear_sw`) confirms -
-otherwise go around and cycle the gear, twice, then land on the belly with the
-motor off. In manual flying `gear up|down` (or the Manual panel button) moves
-it; it comes down by itself below half `gear_up_agl_m` while descending.
+weight on the wheels. Its position comes from the gear servo's own
+potentiometer (wiper wire to A3, `gear_fb_up`/`gear_fb_down` from the bench
+calibration `gear cal`) - no separate down-lock switch: down and locked at
+90 % of the travel, jammed if not there `gear_transit_s` + 0.5 s after the
+command. No approach until it is down and locked - otherwise go around and
+cycle the gear, twice, then land on the belly with the motor off. A
+retraction that jams (EV_GEAR_JAM) is lowered again and stays down for the
+rest of the flight. Without feedback (no wire, not calibrated, or a reading
+far outside the calibrated travel) the gear counts as moved after
+`gear_transit_s`. In manual flying `gear up|down` (or the Manual panel
+button) moves it; it comes down by itself below half `gear_up_agl_m` while
+descending. TKO telemetry: `gear` state and `gear_pos` (0-100 %, 255 = no
+feedback).
 
 ## Fly-by-wire (manual flying)
 
@@ -83,6 +131,10 @@ ground both act as direct. Command: `fbw stab|direct`.
 When disarmed with nothing running, `FlightController::idle()` is true and the
 board drops to a 25 Hz loop with every sensor at the slowest rate its health
 check allows (5 Hz barometers/airspeed/battery/compasses, 12.5 Hz backup IMU),
-TF-Luna at 5 frames/s, CPU at 80 MHz, the SAVE telemetry profile and Wi-Fi
+rangefinder at 5 frames/s, CPU at 80 MHz, the SAVE telemetry profile and Wi-Fi
 modem sleep in station mode. The arm request ends it immediately. `SYS.psave`
 reads 2.
+
+With a Pi power switch (`PIN_PI_POWER`, see [wiring.md](wiring.md)) the Pi Zero
+is also switched off after `pi_off_s` (120 s) of idle and back on as soon as
+idle ends; it needs about 40 s to boot and start streaming.

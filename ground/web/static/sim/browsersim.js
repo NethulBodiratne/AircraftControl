@@ -77,11 +77,11 @@
       this.onSimEvent = onSimEvent;  // crash etc.
       this.opts = {
         timeScale: 1, wind: 0, windDir: 270, turbulence: 0, batteryMah: 1000, cells: 3,
-        fitAirspeed: true, fitCurrent: true, fitRange: true, fitImu2: true, fitMags: true, fitPitotBaro: true, fitGps: false, fitEsc: false, detector: true, obstacles: "field",
+        fitAirspeed: true, fitCurrent: true, fitRange: true, rangeType: "tfluna", fitImu2: true, fitMags: true, fitPitotBaro: true, fitGps: false, fitEsc: false, detector: true, obstacles: "field",
         vibration: 0.15, linkDelayMs: 40, lossPct: 0,
         massScale: 1, cgShift: 0, ailEffect: 1, elevEffect: 1, rollAsym: 0,
         fail: { imu: false, baro: false, range: false, airspeed: false, gps: false, motor: false, link: false,
-          imu2: false, baro2: false, mag1: false, mag2: false, imuFreeze: false, magNoise: false, gearStuck: false },
+          imu2: false, baro2: false, mag1: false, mag2: false, imuFreeze: false, magNoise: false, gearStuck: false, gearJam: false, noGearFb: false },
       };
       this.queueOut = []; this.queueIn = [];
       this._aircraftParams();
@@ -100,6 +100,9 @@
       set("prop_speed_mps", 28.0);
       set("tail_dragger", 0);  // the stand-in has a nose wheel
       set("runway_length_m", 30);  // the stand-in needs more room than the real plane
+      // Gear servo feedback as calibrated on the bench (ADC counts up / down).
+      set("gear_fb_up", 900);
+      set("gear_fb_down", 3100);
       this.pidx = {};
     }
     static async create(onLine, onSimEvent) {
@@ -255,15 +258,19 @@
         this.gearType = this._param("gear_type");
       }
       const R = this.idle ? RATES.idle : this.powerSave ? RATES.save : RATES.normal;
-      // Retractable gear: travels in 1.5 s; the down-lock switch closes at the end.
+      // Retractable gear: travels in 1.5 s. Its servo's potentiometer is read
+      // back (ADC counts, a little noise). gearStuck: stuck up for good;
+      // gearJam: jams 40 % of the way up when retracting.
       if (this.gearType > 1.5) {
         const want = X.fc_out(5) > 0.5 && !f.gearStuck ? 1 : 0;
         this.gearPos = this.gearPos == null ? 1 : this.gearPos;
-        this.gearPos = Math.max(0, Math.min(1, this.gearPos + Math.sign(want - this.gearPos) * dt / 1.5));
-        X.fc_set_gear_sw(this.gearPos >= 1 ? 1 : 0);
+        const floor = f.gearJam ? 0.6 : 0;
+        this.gearPos = Math.max(want < this.gearPos ? floor : 0, Math.min(1, this.gearPos + Math.sign(want - this.gearPos) * dt / 1.5));
+        if (f.gearStuck && this.gearPos < 1) this.gearPos = 0;
+        X.fc_set_gear_fb(f.noGearFb ? 0xFFFF : Math.round(900 + 2200 * this.gearPos + n() * 6));
       } else {
         this.gearPos = 1;
-        X.fc_set_gear_sw(2);
+        X.fc_set_gear_fb(0xFFFF);
       }
       // Barometer 50 Hz (10 Hz power saving)
       const alt = -ac.pos[2], hMsl = 70 + alt;
@@ -274,14 +281,16 @@
         this.baroP = 101325 * Math.pow(1 - 2.25577e-5 * hMsl, 5.25588) + n() * 1.2 + this.baroDrift - 0.01 * ac.aero.qbar;
       }
       X.fc_set_baro(this.baroP || 101325, 15 - 0.0065 * hMsl, f.baro ? 0 : 1, f.baro ? 0 : baroNew);
-      // Rangefinder 100 Hz, 0.2..8 m, tilt < 40 deg
+      // Rangefinder, tilt < 40 deg. TF-Luna lidar: 100 Hz, 0.2..8 m.
+      // VL53L1X time of flight (short mode, sunlight): 25 Hz, 0.04..1.3 m.
       if (o.fitRange) {
+        const tof = o.rangeType === "vl53l1x";
         const [roll, pitch] = ac.euler();
         const cosT = Math.cos(roll) * Math.cos(pitch), hs = -ac.pos[2] - 0.015;
         const slant = hs / Math.max(cosT, 0.05);
-        const ok = slant >= 0.2 && slant <= 8 && cosT > Math.cos(40 * D2R);
+        const ok = slant >= (tof ? 0.04 : 0.2) && slant <= (tof ? 1.3 : 8) && cosT > Math.cos(40 * D2R);
         let isNew = 0;
-        if (t - this.last.range >= R.range) { this.last.range = t; isNew = 1; this.rangeM = slant + n() * 0.02; this.rangeOk = ok; }
+        if (t - this.last.range >= Math.max(R.range, tof ? 0.04 : 0)) { this.last.range = t; isNew = 1; this.rangeM = slant + n() * 0.02; this.rangeOk = ok; }
         X.fc_set_range(this.rangeM || 0, f.range ? 0 : 1, f.range ? 0 : isNew, this.rangeOk ? 1 : 0);
       } else X.fc_set_range(0, 0, 0, 0);
       // Pitot 50 Hz

@@ -10,7 +10,13 @@ namespace {
 const float kG = 9.80665f;
 const float kClRoll = 0.3f;        // lift coefficient on the wheels
 const float kReactionS = 0.3f;     // abort decision + motor spin-down
+const float kReverseS = 0.3f;      // more: the propeller stops and reverses
 const float kRotationS = 0.5f;     // rotation to lift-off
+// A fixed-pitch propeller turning backwards pushes about half as hard as
+// forwards at the same power (the blades are cambered the wrong way).
+const float kReverseEff = 0.5f;
+const float kClSpoiled = 0.1f;     // lift on the wheels, both ailerons up
+const float kCdSpoiler = 0.02f;    // extra drag of both ailerons up
 }  // namespace
 
 float groundAccel(const Params& p, float rho, float v, float k) {
@@ -23,9 +29,40 @@ float groundAccel(const Params& p, float rho, float v, float k) {
   return (thrust - drag - roll) / m;
 }
 
-// Deceleration with the motor off (positive number).
-static float stopDecel(const Params& p, float rho, float v) {
-  return -groundAccel(p, rho, v, 0.0f);
+float stopDecel(const Params& p, float rho, float v, bool reverse, bool spoilers) {
+  const float m = p.mass_kg;
+  const float q = 0.5f * rho * v * v;
+  const float cl = spoilers ? kClSpoiled : kClRoll;
+  const float cd = p.cd0 + (spoilers ? kCdSpoiler : 0.0f);
+  const float rev = reverse ? kReverseEff * p.brake_rev * p.static_thrust_n : 0.0f;
+  const float drag = q * p.wing_area_m2 * cd;
+  const float roll = p.runway_mu * maxf(0.0f, m * kG - q * p.wing_area_m2 * cl);
+  return (rev + drag + roll) / m;
+}
+
+bool reverseBraking(const Params& p) { return p.esc_3d > 0.5f && p.brake_rev > 0.01f; }
+
+// Largest speed V (on the dv grid) with roll(V) + reaction + stop(V) <= runway.
+static float findV1(const Params& p, float rho, const float* sAt, int n, float dv,
+                    bool reverse, bool spoilers, float* stopOut) {
+  float v1 = 0.0f;
+  if (stopOut) *stopOut = 0.0f;
+  const float react = kReactionS + (reverse ? kReverseS : 0.0f);
+  for (int i = 1; i <= n; ++i) {
+    const float v = i * dv;
+    // coasting at speed v during the reaction (no braking yet)
+    float stop = v * react;
+    const int m = 20;
+    const float dd = v / m;
+    for (int j = 0; j < m; ++j) {
+      const float vv = (j + 0.5f) * dd;
+      stop += vv * dd / maxf(stopDecel(p, rho, vv, reverse, spoilers), 0.05f);
+    }
+    if (sAt[i] + stop > p.runway_length_m) break;
+    v1 = v;
+    if (stopOut) *stopOut = stop;
+  }
+  return v1;
 }
 
 TakeoffSpeeds computeTakeoffSpeeds(const Params& p, float rho, float accelScale) {
@@ -61,27 +98,15 @@ TakeoffSpeeds computeTakeoffSpeeds(const Params& p, float rho, float accelScale)
   t.distRequired = canReach ? s + t.vr * kRotationS : 1e6f;
   t.runwayOk = canReach && t.distRequired <= p.runway_length_m;
 
-  // V1: largest speed where roll(V) + reaction + stop(V) fits the runway.
+  // V1: largest speed where roll(V) + reaction + stop(V) fits the runway,
+  // braking with whatever the aircraft has (reverse thrust, spoilers).
   t.v1 = 0.0f;
+  t.v1Coast = 0.0f;
   t.distStopV1 = 0.0f;
   if (canReach) {
-    for (int i = 1; i <= n; ++i) {
-      const float v = i * dv;
-      float stop = v * kReactionS;
-      // stopping distance: integrate v dv / decel from v to 0
-      const int m = 20;
-      const float dd = v / m;
-      for (int j = 0; j < m; ++j) {
-        const float vv = (j + 0.5f) * dd;
-        stop += vv * dd / maxf(stopDecel(p, rho, vv), 0.05f);
-      }
-      if (sAt[i] + stop <= p.runway_length_m) {
-        t.v1 = v;
-        t.distStopV1 = stop;
-      } else {
-        break;
-      }
-    }
+    t.v1 = findV1(p, rho, sAt, n, dv, reverseBraking(p), p.brake_spoiler_deg > 0.5f,
+                  &t.distStopV1);
+    t.v1Coast = findV1(p, rho, sAt, n, dv, false, false, nullptr);
   }
   return t;
 }

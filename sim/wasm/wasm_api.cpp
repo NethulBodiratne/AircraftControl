@@ -120,6 +120,7 @@ void command(char* line) {
   reply("  glide                     motor off, circle down and land");
   reply("  magcal start|stop         compass calibration (turn the plane around)");
   reply("  gear up|down              retractable gear (manual flying)");
+  reply("  gear cal                  calibrate the gear servo feedback (bench)");
   reply("  fbw stab|direct           manual flying: stabilized or direct");
   reply("  magmot start|stop         compass motor test (propeller spins)");
   reply("  powersave on|off          minimum sensor and telemetry rates");
@@ -216,6 +217,9 @@ void command(char* line) {
   } else if (eq(cmd, "aszero")) {
     gFc.requestAirspeedZero();
     reply("zeroing airspeed for 3 s");
+  } else if (eq(cmd, "gear") && argv[1] && eq(argv[1], "cal")) {
+    reply(gFc.requestGearCal() ? "gear calibration: hold the plane off the ground - gear goes up, then down"
+                               : "refused: needs retractable gear, disarmed, on the bench");
   } else if (eq(cmd, "gear") && argv[1]) {
     const bool down = eq(argv[1], "down");
     reply(gFc.requestGear(down) ? (down ? "gear going down" : "gear going up")
@@ -266,6 +270,7 @@ EXPORT void fc_init() {
   for (int i = 0; i < FC_RC_CHANNELS; ++i) gFrame.rc_us[i] = 1500;
   gFrame.rc_us[2] = 1000;
   gFrame.rc_us[4] = 1000;
+  gFrame.gear_fb = FC_GEAR_FB_NONE;
 }
 
 EXPORT void fc_set_imu(float gx, float gy, float gz, float ax, float ay, float az, int ok) {
@@ -303,7 +308,7 @@ EXPORT void fc_set_mag(int which, float x, float y, float z, int ok, int isNew) 
   if (which == 2) { gFrame.mag2_ok = ok ? 1 : 0; gFrame.mag2_new = isNew ? 1 : 0; }
   else { gFrame.mag1_ok = ok ? 1 : 0; gFrame.mag1_new = isNew ? 1 : 0; }
 }
-EXPORT void fc_set_gear_sw(int v) { gFrame.gear_sw = static_cast<uint8_t>(v); }
+EXPORT void fc_set_gear_fb(int v) { gFrame.gear_fb = static_cast<uint16_t>(v); }
 
 EXPORT void fc_set_baro2(float pa, int ok, int isNew) {
   gFrame.baro2_pa = pa;

@@ -64,6 +64,11 @@ class FlightController {
   bool requestGlide();
   // Retractable gear, pilot command (manual flying only, or "down" any time).
   bool requestGear(bool down);
+  // Bench calibration of the gear position feedback (disarmed, plane held
+  // off the ground): drives the gear up then down and stores both servo
+  // readings in gear_fb_up / gear_fb_down. Result in EV_GEAR_CAL.
+  bool requestGearCal();
+  bool gearCalRunning() const { return gearCalStage_ != 0; }
   // Nothing to fly and nothing running: the app may poll at minimum rates.
   bool idle() const;
 
@@ -73,7 +78,7 @@ class FlightController {
     float rollSpeed;      // m/s estimated during the roll
     float rollDist;       // m rolled
     uint8_t gear;         // 0 none, 1 fixed, 2 up, 3 moving, 4 down, 5 not confirmed
-    uint8_t gearSw;       // as FcSensorFrame.gear_sw
+    uint8_t gearPos;      // servo feedback: 0 up .. 100 down, 255 = no feedback
     float touchdownVz;    // m/s at the last touchdown (- = down)
     uint8_t fbwStab;      // 1 when manual flying is stabilized
     float accelRatio;     // last take-off roll: measured / predicted acceleration
@@ -171,6 +176,12 @@ class FlightController {
   float baroTempC_;
   void updateGear(const FcSensorFrame& s);
   bool gearReady() const;
+  float gearPosition(uint16_t raw) const;
+  bool gearJammed_;
+  float brakeV_;        // ground speed estimate while braking, m/s
+  bool brakeActive_;
+  uint8_t gearCalStage_;
+  uint32_t gearCalMs_;
   float airDensity() const;
   uint32_t motorFailSinceMs_;  // high throttle with no current since
   bool magYawInit_;

@@ -221,6 +221,7 @@ def run(args):
     battery = Battery(args.battery_mah)
     failures = parse_failures(args.fail)
     frame = SensorFrame()
+    frame.gear_fb = 0xFFFF  # no gear position feedback
     for i in range(6):
         frame.rc_us[i] = 1500
     frame.rc_us[2] = 1000  # throttle stick low

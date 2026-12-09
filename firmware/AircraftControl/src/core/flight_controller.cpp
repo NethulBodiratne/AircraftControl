@@ -62,6 +62,11 @@ void FlightController::begin() {
   gearMoveMs_ = 0;
   gearRetries_ = 0;
   lastGearDownCmd_ = true;
+  gearJammed_ = false;
+  brakeV_ = 0.0f;
+  brakeActive_ = false;
+  gearCalStage_ = 0;
+  gearCalMs_ = 0;
   baroTempC_ = 20.0f;
 #if FC_REDUNDANCY
   smgr_.reset();
@@ -144,6 +149,14 @@ void FlightController::emit(EventId id, float value) {
 
 void FlightController::setPhase(uint8_t phase) {
   if (phase == phase_) return;
+  if (phase == FC_PHASE_ROLLOUT) {  // ground speed to brake from
+    brakeV_ = phase_ == FC_PHASE_TAKEOFF_ROLL
+                  ? tk_.rollSpeed
+                  : (airspeedHealthy_ ? airspeed_ : 1.1f * tk_.speeds.vs);
+    brakeActive_ = armed_ && (p_.brake_spoiler_deg > 0.5f ||
+                              (p_.esc_3d > 0.5f && p_.brake_rev > 0.01f));
+    if (brakeActive_ && p_.esc_3d > 0.5f && p_.brake_rev > 0.01f) emit(EV_BRAKE, brakeV_);
+  }
   phase_ = phase;
   phaseStartMs_ = nowMs_;
   emit(EV_PHASE, static_cast<float>(phase));
@@ -263,21 +276,67 @@ float FlightController::airDensity() const {
   return 1.225f;
 }
 
+// Gear position 0 (up) .. 1 (down) from the servo's own potentiometer, or
+// -1 when there is no usable reading: no feedback wire, not calibrated, or
+// a reading far outside the calibrated travel (broken wire, shorted pin).
+float FlightController::gearPosition(uint16_t raw) const {
+  if (raw == FC_GEAR_FB_NONE) return -1.0f;
+  const float up = p_.gear_fb_up, dn = p_.gear_fb_down;
+  const float span = dn - up;
+  if (absf(span) < 100.0f) return -1.0f;  // not calibrated
+  const float pos = (static_cast<float>(raw) - up) / span;
+  if (pos < -0.5f || pos > 1.5f) return -1.0f;
+  return clampf(pos, 0.0f, 1.0f);
+}
+
+bool FlightController::requestGearCal() {
+  if (p_.gear_type < 1.5f || armed_ || airborne_ || gearCalStage_ != 0) return false;
+  gearCalStage_ = 1;
+  gearCalMs_ = nowMs_;
+  return true;
+}
+
 // Retractable landing gear: up after take-off, down for every landing.
+// Its position is read back from the gear servo itself (no switch): down
+// and locked when the servo reaches 90 % of its calibrated travel, jammed
+// when it has not got there gear_transit_s + 0.5 s after the command.
 void FlightController::updateGear(const FcSensorFrame& s) {
-  if (p_.gear_type < 0.5f) { tk_.gear = 0; return; }
-  if (p_.gear_type < 1.5f) { tk_.gear = 1; return; }
+  if (p_.gear_type < 0.5f) { tk_.gear = 0; tk_.gearPos = 255; return; }
+  if (p_.gear_type < 1.5f) { tk_.gear = 1; tk_.gearPos = 255; return; }
   const float h = aglFromRange_ ? agl_ : alt_.altitude();
-  // Up once clear of the ground in the climb or a holding pattern.
+  const uint32_t transitMs = static_cast<uint32_t>(p_.gear_transit_s * 1000.0f);
+  // Bench calibration (disarmed, plane held off the ground): drive up, note
+  // the reading, drive down, note the reading.
+  if (gearCalStage_ != 0) {
+    if (armed_ || airborne_) {
+      gearCalStage_ = 0;
+    } else if (nowMs_ - gearCalMs_ > transitMs + 700) {
+      const bool ok = s.gear_fb != FC_GEAR_FB_NONE;
+      if (gearCalStage_ == 1) {
+        if (ok) p_.gear_fb_up = s.gear_fb;
+        gearCalStage_ = ok ? 2 : 0;
+        gearCalMs_ = nowMs_;
+        if (!ok) emit(EV_GEAR_CAL, 0.0f);
+      } else {
+        if (ok) p_.gear_fb_down = s.gear_fb;
+        gearCalStage_ = 0;
+        const bool good = ok && absf(p_.gear_fb_down - p_.gear_fb_up) >= 100.0f;
+        emit(EV_GEAR_CAL, good ? absf(p_.gear_fb_down - p_.gear_fb_up) : 0.0f);
+      }
+    }
+  }
+  // Up once clear of the ground in the climb or a holding pattern - unless
+  // a retraction has already jammed this flight (then it stays down).
   if ((phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE) &&
-      h > p_.gear_up_agl_m && !landingStarted_)
+      h > p_.gear_up_agl_m && !landingStarted_ && !gearJammed_)
     gearCmdDown_ = false;
   bool down;
   if (!airborne_) {
-    down = true;  // weight on wheels: never retract
+    down = gearCalStage_ != 1;  // weight on wheels: never retract (bench cal aside)
     gearCmdDown_ = gearPilotDown_ = true;
+    if (!armed_) gearJammed_ = false;
   } else if (phase_ == FC_PHASE_MANUAL) {
-    down = gearPilotDown_;
+    down = gearPilotDown_ || gearJammed_;
     if (!down && h < 0.5f * p_.gear_up_agl_m && alt_.climbRate() < -0.5f) {
       gearPilotDown_ = true;
       down = true;
@@ -288,29 +347,43 @@ void FlightController::updateGear(const FcSensorFrame& s) {
              phase_ == FC_PHASE_RECOVERY || landingStarted_) {
     down = true;
   } else {
-    down = gearCmdDown_;  // downwind leg sets it (startLandingCircuit/CRUISE)
+    down = gearCmdDown_ || gearJammed_;  // downwind leg sets it (startLandingCircuit/CRUISE)
   }
   const bool wasDown = lastGearDownCmd_;
   if (down != wasDown) {
     gearMoveMs_ = nowMs_;
     lastGearDownCmd_ = down;
   }
-  const bool moving = nowMs_ - gearMoveMs_ < static_cast<uint32_t>(p_.gear_transit_s * 1000.0f);
+  const uint32_t since = nowMs_ - gearMoveMs_;
+  const bool moving = since < transitMs;
+  const float pos = gearPosition(s.gear_fb);
+  const bool fb = pos >= 0.0f;
   uint8_t st;
   if (down) {
-    const bool locked = s.gear_sw == 1 || (s.gear_sw == 2 && !moving);
+    const bool locked = fb ? pos >= 0.9f : !moving;
     if (locked) st = 4;
-    else if (moving) st = 3;
-    else st = 5;  // should be down by now, switch says no
+    else if (since < transitMs + 500) st = 3;
+    else st = 5;  // should be down by now, the servo says it is not
   } else {
-    st = moving ? 3 : 2;
+    const bool up = fb ? pos <= 0.1f : !moving;
+    if (up) {
+      st = 2;
+    } else if (since < transitMs + 500) {
+      st = 3;
+    } else {  // jammed on the way up: lower it again and leave it down
+      st = 3;
+      if (!gearJammed_) {
+        gearJammed_ = true;
+        emit(EV_GEAR_JAM, pos * 100.0f);
+      }
+    }
   }
   if (st != tk_.gear) {
     if (st == 4 && airborne_) emit(EV_GEAR_DOWN);
     if (st == 2) emit(EV_GEAR_UP);
   }
   tk_.gear = st;
-  tk_.gearSw = s.gear_sw;
+  tk_.gearPos = fb ? static_cast<uint8_t>(pos * 100.0f + 0.5f) : 255;
 }
 
 bool FlightController::idle() const {
@@ -419,13 +492,19 @@ void FlightController::update(const FcSensorFrame& raw, uint32_t nowUs,
   checkCrash(s);
   applyAvoidance();
 
-  Efforts e = {0.0f, 0.0f, 0.0f, 0.0f};
+  Efforts e = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
   runControllers(s, dt, e);
   if (armed_ && (controlsActive_ || phase_ == FC_PHASE_MANUAL)) {
     e.roll += p_.trim_roll;    // learned trims (inflight_cal.h)
     e.pitch += p_.trim_pitch;
   }
   runInflightCal(dt, e);
+  if (armed_ && phase_ == FC_PHASE_ROLLOUT && brakeActive_) {
+    e.spoiler = 1.0f;
+    // taper the reverse thrust off as the plane slows, so it stops rather
+    // than backing up while the propeller spins down
+    if (p_.esc_3d > 0.5f) e.throttle = -p_.brake_rev * clampf((brakeV_ - 0.5f) / 2.0f, 0.0f, 1.0f);
+  }
   memset(&out, 0, sizeof(out));
   mix(p_, e, armed_, out);
   out.gear_down = lastGearDownCmd_ ? 1 : 0;
@@ -435,8 +514,7 @@ void FlightController::update(const FcSensorFrame& raw, uint32_t nowUs,
       smgr_.abortMagMot();
     } else {  // compass motor test drives the motor while disarmed
       out.throttle = smgr_.magmotThrottle();
-      out.servo_us[SERVO_ESC] = static_cast<uint16_t>(
-          p_.esc_min_us + out.throttle * (p_.esc_max_us - p_.esc_min_us) + 0.5f);
+      out.servo_us[SERVO_ESC] = escPulse(p_, out.throttle);
     }
   }
 #endif
@@ -1499,6 +1577,10 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
                      : maxf(0.0f, touchdownPitch_) * maxf(0.0f, 1.0f - tp / 1.5f);
       thrTarget_ = 0.0f;
       thrCur_ = 0.0f;
+      // Braking: reverse thrust (bidirectional ESC) and both ailerons up,
+      // until the accelerometer says the plane is down to walking pace.
+      brakeV_ = maxf(0.0f, brakeV_ + (accel_[0] + kGravity * sinf(att_.pitch())) * dt);
+      if (brakeActive_ && (brakeV_ < 0.5f || tp > 8.0f)) brakeActive_ = false;
       {
         const float gyroMag = sqrtf(sqf(gyro_[0]) + sqf(gyro_[1]) + sqf(gyro_[2]));
         const float ax = absf(accel_[0]);

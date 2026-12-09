@@ -18,7 +18,9 @@
 #include "hal/mag_qmc5883l.h"
 #include "hal/baro_bmp581.h"
 #include "hal/imu_icm42688.h"
-#include "hal/rangefinder_tfluna.h"
+#include "hal/rangefinder.h"
+#include "hal/baro_static.h"
+#include "hal/power_ina226.h"
 #include "hal/rc_ppm.h"
 #include "hal/servo_out.h"
 #include "hal/storage.h"
@@ -36,8 +38,13 @@ namespace {
 
 fc::FlightController gFc;
 hal::ImuIcm42688 gImu;
-hal::BaroBmp581 gBaro;
-hal::RangefinderTfLuna gRange;
+hal::BaroStatic gBaro;       // BMP581, or a BMP280 at 0x77
+hal::PowerIna226 gIna;        // optional I2C current / voltage monitor
+bool gInaPresent = false;
+bool gPiOn = true;            // Pi Zero 5 V switch (PIN_PI_POWER)
+uint32_t gIdleSinceMs = 0;
+uint16_t gRangeHz = 0;
+hal::Rangefinder gRange;
 hal::AirspeedMs4525 gAirspeed;
 hal::RcPpm gRc;
 hal::ServoOut gServos;
@@ -152,6 +159,9 @@ bool telemetryActive();
 void sendTelemetryFrame(const char* buf, size_t len, bool important);
 
 void onEvent(void*, uint32_t timeMs, fc::EventId id, float value) {
+#if HAS_PARAM_STORAGE
+  if (id == fc::EV_GEAR_CAL && value > 0.0f) hal::saveParams(gFc.params());
+#endif
   char text[64];
   fc::eventText(id, text, sizeof(text));
   if (telemetryActive()) {
@@ -195,6 +205,38 @@ void onEvent(void*, uint32_t timeMs, fc::EventId id, float value) {
     gLog.line(line);
   }
 #endif
+}
+
+// --------------------------------------------------------------------------
+// Power by phase: the rangefinder only ranges fast near the ground, and the
+// Pi Zero (the biggest load on the ground) is switched off after pi_off_s of
+// ground idle and back on as soon as anything starts.
+// --------------------------------------------------------------------------
+void setPiPower(bool on) {
+  if (PIN_PI_POWER < 0 || on == gPiOn) return;
+  gPiOn = on;
+  digitalWrite(PIN_PI_POWER, on ? PI_POWER_ON_LEVEL : !PI_POWER_ON_LEVEL);
+  Serial.println(on ? F("Pi on") : F("Pi off (ground idle)"));
+}
+
+void updatePowerSwitches(bool idle) {
+  const uint32_t ms = millis();
+  if (!idle) gIdleSinceMs = 0;
+  else if (gIdleSinceMs == 0) gIdleSinceMs = ms ? ms : 1;
+  const float offS = gFc.params().pi_off_s;
+  if (!idle) setPiPower(true);
+  else if (offS > 0.5f && ms - gIdleSinceMs > static_cast<uint32_t>(offS * 1000.0f)) setPiPower(false);
+  if (gRangePresent) {
+    // Fast only where height above ground matters: on the ground rolling,
+    // low, landing, or flying by hand. High in the climb/cruise: 5 Hz.
+    const FcStatus& st = gFc.status();
+    const uint8_t ph = st.phase;
+    const bool high = st.airborne && st.altitude_m > 15.0f &&
+                      (ph == FC_PHASE_CLIMB || ph == FC_PHASE_CRUISE || ph == FC_PHASE_ORBIT ||
+                       ph == FC_PHASE_TUNE);
+    const uint16_t hz = idle || high ? 5 : 100;
+    if (hz != gRangeHz && gRange.setFrameRate(hz)) gRangeHz = hz;
+  }
 }
 
 // --------------------------------------------------------------------------
@@ -292,8 +334,17 @@ void readSensors() {
   }
   gFrame.baro2_ok = (gBaro2Present && gBaro2.ok()) ? 1 : 0;
 #endif
-  // Landing-gear down-lock switch (closed to GND = down and locked).
-  gFrame.gear_sw = PIN_GEAR_DOWN < 0 ? 2 : (digitalRead(PIN_GEAR_DOWN) == LOW ? 1 : 0);
+  // Landing-gear position from the gear servo's potentiometer wiper, 10 Hz.
+#if defined(ARDUINO_ARCH_ESP32)
+  if (PIN_GEAR_FB >= 0 && gFc.params().gear_type > 1.5f) {
+    if (gCycle % (gLoopHz / 10 > 0 ? gLoopHz / 10 : 1) == 0)
+      gFrame.gear_fb = static_cast<uint16_t>(analogRead(PIN_GEAR_FB));
+  } else {
+    gFrame.gear_fb = FC_GEAR_FB_NONE;
+  }
+#else
+  gFrame.gear_fb = FC_GEAR_FB_NONE;
+#endif
 
   if (gRangePresent && (gCycle % div100) == (div100 > 1 ? 1 : 0)) {
     float d;
@@ -330,10 +381,17 @@ void readSensors() {
   gFrame.airspeed_ok = (gAirspeedPresent && gAirspeed.ok() && zeroed) ? 1 : 0;
 
   if ((gCycle % divBat) == 3 % (divBat ? divBat : 1)) {
-    gFrame.battery_v = readBatteryVolts() * gFc.params().batt_scale;
-    float a;
-    gFrame.current_ok = readCurrentAmps(&a) ? 1 : 0;
-    if (gFrame.current_ok) gFrame.battery_a = a;
+    float v, sh;
+    if (gInaPresent && gIna.read(&v, &sh)) {  // INA226: voltage and current
+      gFrame.battery_v = v * gFc.params().batt_scale;
+      gFrame.battery_a = sh / (gFc.params().ina_shunt_mohm * 0.001f);
+      gFrame.current_ok = 1;
+    } else {
+      gFrame.battery_v = readBatteryVolts() * gFc.params().batt_scale;
+      float a;
+      gFrame.current_ok = readCurrentAmps(&a) ? 1 : 0;
+      if (gFrame.current_ok) gFrame.battery_a = a;
+    }
   }
   gFrame.battery_ok = gFrame.battery_v > 2.0f ? 1 : 0;
 
@@ -616,6 +674,8 @@ void printHelp() {
   Serial.println(F("  avoid climb|left|right|off   obstacle avoidance (in flight)"));
   Serial.println(F("  glide                        motor off, circle down and land"));
   Serial.println(F("  gear up|down                 retractable gear (manual flying)"));
+  Serial.println(F("  gear cal                     calibrate the gear servo feedback (bench)"));
+  Serial.println(F("  pi on|off                    switch the Pi Zero's 5 V (PIN_PI_POWER)"));
   Serial.println(F("  fbw stab|direct              manual flying: stabilized or direct"));
 #if FC_REDUNDANCY
   Serial.println(F("  magcal start|stop            compass calibration (turn the plane around)"));
@@ -704,6 +764,13 @@ void handleCommand(char* line) {
       gAszeroUntilMs = millis() + 3000;
       Serial.println(F("zeroing airspeed for 3 s - keep wind off the pitot"));
     }
+  } else if (!strcmp(cmd, "pi") && a1) {
+    if (PIN_PI_POWER < 0) Serial.println(F("no Pi power switch (PIN_PI_POWER)"));
+    else setPiPower(!strcmp(a1, "on"));
+  } else if (!strcmp(cmd, "gear") && a1 && !strcmp(a1, "cal")) {
+    Serial.println(gFc.requestGearCal()
+                       ? F("gear calibration: HOLD THE PLANE OFF THE GROUND - gear goes up, then down")
+                       : F("refused: needs retractable gear, disarmed, on the bench"));
   } else if (!strcmp(cmd, "gear") && a1) {
     const bool down = !strcmp(a1, "down");
     Serial.println(gFc.requestGear(down) ? (down ? F("gear going down") : F("gear going up"))
@@ -887,7 +954,7 @@ void setup() {
 #if defined(ARDUINO_ARCH_ESP32)
   gGearServo.begin(PIN_GEAR_SERVO, GEAR_DOWN_US);  // power up with the gear down
 #endif
-  if (PIN_GEAR_DOWN >= 0) pinMode(PIN_GEAR_DOWN, INPUT_PULLUP);
+  gFrame.gear_fb = FC_GEAR_FB_NONE;
 
   pinMode(PIN_STATUS_LED, OUTPUT);
   if (PIN_ERROR_LED >= 0) pinMode(PIN_ERROR_LED, OUTPUT);
@@ -919,6 +986,7 @@ void setup() {
 #endif
   gBaroPresent = gBaro.begin();
   gRangePresent = gRange.begin();
+  gInaPresent = gIna.begin();
   gAirspeedPresent = gAirspeed.begin();
 #if FC_REDUNDANCY
   {
@@ -934,11 +1002,16 @@ void setup() {
     Serial.print(F("  pitot baro ")); Serial.println(gBaro2Present ? F("ok") : F("-"));
   }
 #endif
-  gRc.begin(PIN_PPM);
+  if (PIN_PI_POWER < 0 || PIN_PI_POWER != PIN_PPM) gRc.begin(PIN_PPM);
+  if (PIN_PI_POWER >= 0) {
+    pinMode(PIN_PI_POWER, OUTPUT);
+    digitalWrite(PIN_PI_POWER, PI_POWER_ON_LEVEL);
+  }
 
   Serial.print(F("IMU ")); Serial.print(imuOk ? F("ok") : F("NOT FOUND"));
-  Serial.print(F("  baro ")); Serial.print(gBaroPresent ? F("ok") : F("-"));
-  Serial.print(F("  rangefinder ")); Serial.print(gRangePresent ? F("ok") : F("-"));
+  Serial.print(F("  baro ")); Serial.print(gBaroPresent ? gBaro.name() : "-");
+  Serial.print(F("  INA226 ")); Serial.print(gInaPresent ? F("ok") : F("-"));
+  Serial.print(F("  rangefinder ")); Serial.print(gRangePresent ? gRange.name() : "-");
   Serial.print(F("  airspeed ")); Serial.println(gAirspeedPresent ? F("ok") : F("-"));
 
   gFc.setEventSink(onEvent, nullptr);
@@ -947,6 +1020,11 @@ void setup() {
     gFc.applyParams();
     Serial.println(F("parameters loaded from flash"));
   }
+  // A bidirectional (3D) ESC stops at the centre pulse: never leave it at
+  // the bottom of the range, which would mean full reverse.
+  if (gFc.params().esc_3d > 0.5f)
+    gServos.write(fc::SERVO_ESC, static_cast<uint16_t>(
+        0.5f * (gFc.params().esc_min_us + gFc.params().esc_max_us) + 0.5f));
 #if FC_REDUNDANCY
   // No differential airspeed sensor but a pitot barometer: airspeed from the
   // two barometers (the v1 build).
@@ -997,7 +1075,6 @@ void loop() {
     gPeriodUs = 1000000UL / gLoopHz;
     gCycle = 0;
     gTlmSched.setProfile(idle || gPowerSave ? tlm::PROFILE_SAVE : gBaseProfile);
-    if (gRangePresent) gRange.setFrameRate(idle ? 5 : 100);
 #if defined(ARDUINO_ARCH_ESP32)
     setCpuFrequencyMhz(idle ? 80 : (gPowerSave ? 160 : 240));
 #if TELEM_UART == 2
@@ -1005,6 +1082,7 @@ void loop() {
 #endif
 #endif
   }
+  updatePowerSwitches(idle);
   readSensors();
   gFc.update(gFrame, now, gOut);
   if (gServoTest && !gOut.armed) runServoTest();

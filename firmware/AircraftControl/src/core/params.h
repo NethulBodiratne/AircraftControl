@@ -129,7 +129,7 @@
   X(vspeeds_auto, 1.0f, 0.0f, 1.0f, "1 = compute V1/VR/V2 from the runway and aircraft data") \
   X(runway_length_m, 10.0f, 2.0f, 1000.0f, "usable runway length") \
   X(runway_mu, 0.05f, 0.01f, 0.4f, "rolling resistance: 0.03 smooth, 0.05 hard, 0.1 short grass") \
-  X(mass_kg, 0.85f, 0.1f, 20.0f, "take-off mass") \
+  X(mass_kg, 0.81f, 0.1f, 20.0f, "take-off mass") \
   X(wing_area_m2, 0.29f, 0.02f, 5.0f, "wing area") \
   X(cl_max, 1.1f, 0.5f, 2.0f, "maximum lift coefficient") \
   X(cd0, 0.05f, 0.01f, 0.3f, "drag coefficient on the ground roll") \
@@ -139,6 +139,14 @@
   X(gear_type, 1.0f, 0.0f, 2.0f, "0 none (hand launch), 1 fixed, 2 retractable") \
   X(gear_transit_s, 2.0f, 0.3f, 10.0f, "retractable gear: travel time up or down") \
   X(gear_up_agl_m, 6.0f, 2.0f, 50.0f, "retract above this height after take-off") \
+  X(ina_shunt_mohm, 2.0f, 0.1f, 100.0f, "INA226 current sensor shunt, milliohm (R002 = 2)") \
+  X(pi_off_s, 120.0f, 0.0f, 3600.0f, "switch the Pi off after this long in ground idle (0 = never)") \
+  X(gear_fb_up, 0.0f, 0.0f, 4095.0f, "retractable gear: servo feedback reading with the gear up (0 = not calibrated)") \
+  X(gear_fb_down, 0.0f, 0.0f, 4095.0f, "retractable gear: servo feedback reading with the gear down") \
+  /* ---- Braking on the ground: reverse thrust and spoilers ---- */ \
+  X(esc_3d, 0.0f, 0.0f, 1.0f, "1 = bidirectional (3D) ESC: centre pulse = stop, below = reverse") \
+  X(brake_rev, 0.6f, 0.0f, 1.0f, "reverse throttle used to brake on the ground (needs esc_3d)") \
+  X(brake_spoiler_deg, 15.0f, 0.0f, 30.0f, "both ailerons up while braking: dumps lift, adds drag") \
   X(tail_dragger, 1.0f, 0.0f, 1.0f, "1 = tail wheel (mains ahead of the CG), 0 = nose wheel") \
   X(flare_tau_s, 1.2f, 0.2f, 3.0f, "flare: sink rate = height / tau (exponential flare)") \
   X(mag_use, 1.0f, 0.0f, 1.0f, "use the magnetometers for heading once calibrated") \

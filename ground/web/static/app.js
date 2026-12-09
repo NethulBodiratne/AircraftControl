@@ -988,8 +988,9 @@ function renderTakeoff() {
   ]));
   const p = (n) => paramValue(n);
   setText("tko-ac", kv([["Mass", fmtP(p("mass_kg"), 3, " kg")], ["Wing area", fmtP(p("wing_area_m2"), 3, " m²")], ["CL max", fmtP(p("cl_max"), 2, "")],
-    ["Static thrust", fmtP(p("static_thrust_n"), 1, " N")], ["Tail wheel", p("tail_dragger") == null ? "—" : (p("tail_dragger") > 0.5 ? "yes" : "no (nose wheel)")]]));
-  setText("gear-kv", kv([["Gear", GEAR_TXT[k.gear] || "?"], ["Down-lock switch", ["open", "closed (down)", "not fitted"][k.gear_sw] || "—"],
+    ["Static thrust", fmtP(p("static_thrust_n"), 1, " N")],
+    ["Braking", p("esc_3d") > 0.5 ? `reverse thrust ${Math.round(p("brake_rev") * 100)} %` + (p("brake_spoiler_deg") > 0.5 ? " + spoilers" : "") : (p("brake_spoiler_deg") > 0.5 ? "spoilers only (normal ESC)" : "none")], ["Tail wheel", p("tail_dragger") == null ? "—" : (p("tail_dragger") > 0.5 ? "yes" : "no (nose wheel)")]]));
+  setText("gear-kv", kv([["Gear", GEAR_TXT[k.gear] || "?"], ["Servo position", k.gear_pos == null || k.gear_pos > 100 ? "no feedback (timed)" : `${k.gear_pos} % down`],
     ["Last touchdown", k.td_vz ? `${fmt(-k.td_vz, 2)} m/s sink` : "—"]]));
   const len = $("#rwy-len"); if (len && document.activeElement !== len && !len.dataset.touched) len.value = k.runway;
 }

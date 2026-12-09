@@ -12,8 +12,12 @@
 //
 // The ground roll is integrated in small speed steps: thrust falling off
 // linearly with speed (static_thrust_n .. 0 at prop_speed_mps), drag
-// (cd0), rolling resistance runway_mu x (weight - lift). Stopping uses
-// rolling resistance and drag only (no brakes), after a 0.3 s reaction.
+// (cd0), rolling resistance runway_mu x (weight - lift). The wheels have
+// no brakes; stopping uses rolling resistance, drag, and - when fitted -
+// reverse thrust from a bidirectional ESC (esc_3d, brake_rev; half as
+// effective as forward thrust, 0.3 s more to reverse the propeller) and
+// both ailerons raised as spoilers (less lift on the wheels, more drag),
+// after a 0.3 s reaction.
 // The required distance is the roll to VR plus 0.5 s of rotation.
 #ifndef FC_TAKEOFF_PERF_H
 #define FC_TAKEOFF_PERF_H
@@ -28,6 +32,7 @@ struct TakeoffSpeeds {
   float distVr;             // m to reach VR
   float distRequired;       // m including rotation
   float distStopV1;         // m to stop from V1 (incl. reaction)
+  float v1Coast;            // m/s: V1 if it could only coast to a stop
   float rho;                // kg/m^3 used
   bool runwayOk;            // distRequired <= runway length
 };
@@ -39,6 +44,12 @@ TakeoffSpeeds computeTakeoffSpeeds(const Params& p, float rho,
 
 // Ground-roll acceleration at speed v (m/s^2) with thrust scaled by k.
 float groundAccel(const Params& p, float rho, float v, float k);
+
+// Deceleration on the ground at speed v (positive), motor off or reversed.
+float stopDecel(const Params& p, float rho, float v, bool reverse, bool spoilers);
+
+// True when the parameters allow reverse-thrust braking.
+bool reverseBraking(const Params& p);
 
 }  // namespace fc
 

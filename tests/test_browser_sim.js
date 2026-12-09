@@ -304,6 +304,56 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
       `retractable gear cycled up and down, landed: up ${sawUp}, crash ${r.crash}`);
   }
   {
+    // gear position comes from the gear servo itself: bench calibration
+    const r = await rig();
+    r.run(3); r.cmd("set gear_type 2"); r.cmd("set gear_fb_up 0"); r.cmd("set gear_fb_down 0"); r.run(0.5);
+    r.cmd("gear cal"); r.run(6);
+    const up = r.sim._param("gear_fb_up"), dn = r.sim._param("gear_fb_down");
+    check(Math.abs(up - 900) < 40 && Math.abs(dn - 3100) < 40 && r.evts.some((e) => /gear feedback calibrated/.test(e)) && r.sim.gearPos > 0.99,
+      `gear feedback calibrated on the bench: up ${up}, down ${dn}, gear back down ${r.sim.gearPos.toFixed(2)}`);
+  }
+  {
+    // gear jams 40 % of the way up: lowered again, stays down, normal landing
+    const r = await rig({ fail: { gearJam: true } });
+    r.run(3); r.cmd("set gear_type 2"); r.cmd("set cruise_time_s 6"); r.run(1); r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes");
+    for (let i = 0; i < 200 && (r.st.SYS.armed !== 0 || i < 10) && !r.crash; i++) r.run(1);
+    check(r.evts.some((e) => /gear jammed/.test(e)) && !r.evts.some((e) => /GEAR NOT DOWN/.test(e)) && !r.crash && !r.st.SYS.armed,
+      `gear jam on retraction: lowered again and landed normally (${r.evts.filter((e) => /gear/.test(e)).join("; ")})`);
+  }
+  {
+    // broken feedback wire: the gear is timed instead, still lands
+    const r = await rig({ fail: { noGearFb: true } });
+    r.run(3); r.cmd("set gear_type 2"); r.cmd("set cruise_time_s 6"); r.run(1); r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes");
+    for (let i = 0; i < 200 && (r.st.SYS.armed !== 0 || i < 10) && !r.crash; i++) r.run(1);
+    check(!r.crash && !r.st.SYS.armed && r.st.TKO.gear_pos === 255 && r.evts.some((e) => /gear down and locked/.test(e)),
+      `gear without feedback: timed, landed (crash ${r.crash})`);
+  }
+  {
+    // rejected take-off: stopping distance with and without reverse thrust,
+    // and the reverse thrust must not push the plane backwards
+    const res = [];
+    for (const rev of [0, 1]) {
+      const r = await rig();
+      r.run(3); r.cmd("set static_thrust_n 30"); r.cmd("set runway_length_m 60"); r.cmd(`set esc_3d ${rev}`); r.run(1.5);
+      r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes");
+      let at = null, dir = null, v0 = 0, vMin = 0;
+      for (let i = 0; i < 20 * 30 && (r.st.SYS.armed !== 0 || i < 40) && !r.crash; i++) {
+        r.run(0.05);
+        const v = r.sim.ac.vel;
+        if (at === null && r.evts.some((e) => /acceleration too low/.test(e))) {
+          at = r.sim.ac.pos.slice(); v0 = Math.hypot(v[0], v[1]); dir = [v[0] / (v0 || 1), v[1] / (v0 || 1)];
+        }
+        if (dir) vMin = Math.min(vMin, v[0] * dir[0] + v[1] * dir[1]);
+      }
+      const end = r.sim.ac.pos;
+      res.push({ d: at ? Math.hypot(end[0] - at[0], end[1] - at[1]) : null, v0, vMin });
+      if (rev) check(r.evts.some((e) => /reverse thrust/.test(e)), "reverse thrust used on the rejected take-off");
+    }
+    const [c, b] = res;
+    check(c.d !== null && b.d !== null && b.d < 0.6 * c.d * (b.v0 * b.v0) / Math.max(c.v0 * c.v0, 0.01) + 0.3 && b.vMin > -0.3,
+      `rejected take-off: ${b.d && b.d.toFixed(1)} m from ${b.v0.toFixed(1)} m/s with reverse thrust (never backwards: ${b.vMin.toFixed(2)} m/s) vs ${c.d && c.d.toFixed(1)} m from ${c.v0.toFixed(1)} m/s coasting`);
+  }
+  {
     // gear stuck up: two go-arounds, then a motor-off belly landing
     const r = await rig({ fail: { gearStuck: true } });
     r.run(3); r.cmd("set gear_type 2"); r.cmd("set cruise_time_s 6"); r.run(1); r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes");
@@ -315,7 +365,7 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
   {
     // landings: touchdown sink rate (sim truth) with and without the rangefinder
     const res = [];
-    for (const o of [{}, { fitRange: false }]) {
+    for (const o of [{}, { rangeType: "vl53l1x" }, { fitRange: false }]) {
       const r = await rig(o);
       r.run(3); r.cmd("set cruise_time_s 8"); r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes");
       let prev = 0, td = null, flying = false;
@@ -328,7 +378,7 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
       }
       res.push(td);
     }
-    check(res.every((v) => v !== null && v < 0.4), `touchdown sink rate: ${res.map((v) => v && v.toFixed(2)).join(" / ")} m/s (with / without rangefinder)`);
+    check(res.every((v) => v !== null && v < 0.4), `touchdown sink rate: ${res.map((v) => v && v.toFixed(2)).join(" / ")} m/s (TF-Luna / VL53L1X / no rangefinder)`);
   }
   const noAvoid = await treeOnClimbOut(false);
   check(noAvoid.crash && /tree/.test(noAvoid.crash), "tree on the climb-out is hit without avoidance: " + noAvoid.crash);

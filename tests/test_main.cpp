@@ -50,29 +50,29 @@ static void testMixerConventions() {
   Params p;
   loadDefaultParams(p);
   FcOutputs out;
-  Efforts rollRight = {1.0f, 0.0f, 0.0f, 0.0f};
+  Efforts rollRight = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f};
   mix(p, rollRight, true, out);
   CHECK(out.aileron_left_deg > 0.0f);   // left TE down
   CHECK(out.aileron_right_deg < 0.0f);  // right TE up
   // combined da = (right-left)/2 < 0 => roll right (standard convention)
   CHECK((out.aileron_right_deg - out.aileron_left_deg) * 0.5f < 0.0f);
 
-  Efforts noseUp = {0.0f, 1.0f, 0.0f, 0.0f};
+  Efforts noseUp = {0.0f, 1.0f, 0.0f, 0.0f, 0.0f};
   mix(p, noseUp, true, out);
   CHECK(out.elevator_deg < 0.0f);  // TE up => nose up
 
-  Efforts noseRight = {0.0f, 0.0f, 1.0f, 0.0f};
+  Efforts noseRight = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
   mix(p, noseRight, true, out);
   CHECK(out.rudder_deg < 0.0f);  // TE right => nose right
 
-  Efforts full = {0.0f, 0.0f, 0.0f, 1.0f};
+  Efforts full = {0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
   mix(p, full, false, out);
   CHECK(out.throttle == 0.0f);  // disarmed => no throttle
   CHECK(out.servo_us[SERVO_ESC] == 1000);
   mix(p, full, true, out);
   CHECK(out.servo_us[SERVO_ESC] == 2000);
 
-  Efforts zero = {0, 0, 0, 0};
+  Efforts zero = {0, 0, 0, 0, 0.0f};
   mix(p, zero, true, out);
   CHECK(out.servo_us[SERVO_ELEV] == 1500);
 }
@@ -462,7 +462,7 @@ static void testInflightCal() {
   const float K = 2.0f * p.ref_roll_eff, tau = 0.08f, dt = 0.005f;
   float rate = 0.0f, roll = 0.0f;
   for (int i = 0; i < 200 * 120 && !cal.allDone(); ++i) {
-    Efforts e = {0.08f - 2.0f * roll - 0.2f * rate + p.trim_roll * 0.0f, 0.0f, 0.0f, 0.5f};
+    Efforts e = {0.08f - 2.0f * roll - 0.2f * rate + p.trim_roll * 0.0f, 0.0f, 0.0f, 0.5f, 0.0f};
     CalInput in = {true, 20.0f, roll, 0.03f, rate, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false, false, -1.0f, 0.0f, false, dt};
     cal.update(in, p, e, rollPid, pitchPid);
     rate += (K * (e.roll - 0.08f + p.trim_roll * 0.0f) - rate) / tau * dt;
@@ -480,7 +480,7 @@ static void testInflightCal() {
   loadDefaultParams(p2);
   c2.reset(CAL_TRIM, p2);
   for (int i = 0; i < 4000; ++i) {
-    Efforts e = {0.2f, 0.0f, 0.0f, 0.5f};
+    Efforts e = {0.2f, 0.0f, 0.0f, 0.5f, 0.0f};
     CalInput in = {false, 20.0f, 0, 0, 0, 0, 0, 0, 0, 0, false, false, -1.0f, 0.0f, false, dt};
     c2.update(in, p2, e, rollPid, pitchPid);
   }
@@ -632,8 +632,8 @@ static void testTakeoffAndFbw() {
   fc::Params p;
   fc::loadDefaultParams(p);
   fc::TakeoffSpeeds t = fc::computeTakeoffSpeeds(p, 1.225f);
-  // VS = sqrt(2 m g / (rho S CLmax)) for the defaults (0.85 kg, 0.29 m2, 1.1)
-  CHECK_NEAR(t.vs, sqrtf(2.0f * 0.85f * 9.80665f / (1.225f * 0.29f * 1.1f)), 0.01f);
+  // VS = sqrt(2 m g / (rho S CLmax)) for the defaults
+  CHECK_NEAR(t.vs, sqrtf(2.0f * p.mass_kg * 9.80665f / (1.225f * p.wing_area_m2 * p.cl_max)), 0.01f);
   CHECK_NEAR(t.vr, 1.1f * t.vs, 0.01f);
   CHECK_NEAR(t.v2, 1.2f * t.vs, 0.01f);
   CHECK(t.v1 > 0.0f && t.v1 <= t.vr);
@@ -649,6 +649,40 @@ static void testTakeoffAndFbw() {
   p.runway_mu = 0.12f;
   CHECK(fc::computeTakeoffSpeeds(p, 1.225f).distRequired > t.distRequired);
   p.runway_mu = 0.05f;
+  // Braking: spoilers alone help a little, reverse thrust a lot.
+  p.brake_spoiler_deg = 0.0f;
+  const float v1Coast = fc::computeTakeoffSpeeds(p, 1.225f).v1;
+  CHECK_NEAR(v1Coast, fc::computeTakeoffSpeeds(p, 1.225f).v1Coast, 1e-4f);
+  p.brake_spoiler_deg = 15.0f;
+  const float v1Spoil = fc::computeTakeoffSpeeds(p, 1.225f).v1;
+  CHECK(v1Spoil >= v1Coast);
+  p.esc_3d = 1.0f;
+  fc::TakeoffSpeeds tr = fc::computeTakeoffSpeeds(p, 1.225f);
+  CHECK(tr.v1 > v1Spoil + 1.0f);
+  CHECK(tr.v1 <= tr.vr);
+  printf("  V1 coast %.2f, spoilers %.2f, reverse+spoilers %.2f m/s (VR %.2f)\n",
+         static_cast<double>(v1Coast), static_cast<double>(v1Spoil),
+         static_cast<double>(tr.v1), static_cast<double>(tr.vr));
+  // A 3D ESC: stop at the centre pulse, reverse below it, also disarmed.
+  {
+    FcOutputs o;
+    fc::Efforts rev = {0.0f, 0.0f, 0.0f, -1.0f, 1.0f};
+    fc::mix(p, rev, false, o);
+    CHECK(o.servo_us[fc::SERVO_ESC] == 1500);
+    fc::mix(p, rev, true, o);
+    CHECK(o.servo_us[fc::SERVO_ESC] == 1000);
+    CHECK(o.aileron_left_deg < -10.0f && o.aileron_right_deg < -10.0f);  // spoilers
+    fc::Efforts fwd = {0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
+    fc::mix(p, fwd, true, o);
+    CHECK(o.servo_us[fc::SERVO_ESC] == 2000);
+  }
+  p.esc_3d = 0.0f;
+  {  // a normal ESC never reverses
+    FcOutputs o;
+    fc::Efforts rev = {0.0f, 0.0f, 0.0f, -1.0f, 0.0f};
+    fc::mix(p, rev, true, o);
+    CHECK(o.servo_us[fc::SERVO_ESC] == 1000);
+  }
   // Stick shaping: deadband, expo, full deflection stays full.
   CHECK(fc::FlyByWire::shape(0.02f, 0.3f) == 0.0f);
   CHECK_NEAR(fc::FlyByWire::shape(1.0f, 0.3f), 1.0f, 1e-5f);
