@@ -78,6 +78,27 @@ typedef struct FcSensorFrame {
   uint8_t mission_select; // 0..7 from DIP switches (or console)
   uint8_t arm_request;    // 1 while the ARM button/switch/command is active
   uint8_t _pad[2];
+
+  // ---- Redundant sensors (all optional) ----
+  // Backup IMU, mounted next to the main one with the same axes.
+  float gyro2[3];         // rad/s, body FRD
+  float accel2[3];        // m/s^2 specific force, body FRD
+  uint8_t imu2_ok;
+  uint8_t imu2_new;
+  // Magnetometers, gauss, body FRD axes, raw (uncalibrated).
+  // 1 = main, out on the tail boom; 2 = backup, inside the backup IMU.
+  uint8_t mag1_ok;
+  uint8_t mag1_new;
+  float mag1[3];
+  float mag2[3];
+  uint8_t mag2_ok;
+  uint8_t mag2_new;
+  // Second barometer on the pitot tube (total pressure). With as_src = 1
+  // airspeed comes from it minus the static barometer, and it stands in for
+  // the static barometer if that one fails.
+  uint8_t baro2_ok;
+  uint8_t baro2_new;
+  float baro2_pa;
 } FcSensorFrame;
 
 // Outputs computed by the flight core.
@@ -144,7 +165,12 @@ enum FcFaultBits {
   FC_FAULT_FLIGHT_TIME    = 1 << 9,
   FC_FAULT_CONFIG         = 1 << 10,
   FC_FAULT_NOT_LEVEL      = 1 << 11,
-  FC_FAULT_LOW_ENERGY     = 1 << 12   // elevator full nose-up, not climbing: stall risk
+  FC_FAULT_LOW_ENERGY     = 1 << 12,  // elevator full nose-up, not climbing: stall risk
+  FC_FAULT_IMU_BACKUP     = 1 << 13,  // flying on the backup IMU
+  FC_FAULT_BARO_BACKUP    = 1 << 14,  // altitude from the pitot barometer
+  FC_FAULT_MAG            = 1 << 15,  // no usable magnetometer (heading on gyro only)
+  FC_FAULT_MOTOR          = 1 << 16,  // throttle up but no current: motor/ESC failed
+  FC_FAULT_DISAGREE       = 1 << 17   // redundant sensors disagree
 };
 
 // Telemetry / status snapshot.

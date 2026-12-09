@@ -13,9 +13,18 @@
   const FDM_HZ = 400, FC_EVERY = 2;              // physics 400 Hz, flight core 200 Hz
   // name, MsgId, interval s (USB profile), interval s (power saving) - as tlm::Scheduler
   const TLM = [["SYS", 0, 0.25, 1.0], ["ATT", 1, 0.04, 0.25], ["ALT", 2, 0.1, 0.5], ["OUT", 3, 0.1, 1.0],
-    ["IMU", 4, 0.04, 2.0], ["RC", 5, 0.2, 2.0], ["SEN", 6, 0.5, 4.0], ["CAL", 7, 0.5, 4.0], ["SPD", 8, 1.0, 4.0]];
+    ["IMU", 4, 0.04, 2.0], ["RC", 5, 0.2, 2.0], ["SEN", 6, 0.5, 4.0], ["CAL", 7, 0.5, 4.0], ["SPD", 8, 1.0, 4.0], ["RED", 9, 0.5, 4.0]];
   // Sensor periods (s), normal / power saving - as app.cpp kRatesNormal / kRatesSave
   const RATES = { normal: { baro: 0.02, range: 0.01, aspd: 0.02 }, save: { baro: 0.1, range: 0.1, aspd: 0.1 } };
+  // Earth's field at the simulated field, gauss, NED (about 0.5 G, dip 66 deg)
+  const EARTH_FIELD = [0.2, 0.0, 0.45];
+  // Magnetometer errors: hard iron (G), soft iron (scale), current
+  // interference (G per A). The boom compass sits far from the power wires;
+  // the backup compass (inside the backup IMU at the CG) does not.
+  const MAGS = {
+    1: { h: [0.03, -0.02, 0.01], s: [1.0, 1.03, 0.97], c: [3e-4, 2e-4, -2e-4], noise: 0.002 },
+    2: { h: [0.08, 0.05, -0.04], s: [0.98, 1.0, 1.04], c: [2.0e-3, -1.5e-3, 1.5e-3], noise: 0.003 },
+  };
   const ORIGIN = [45.0, -75.0];                  // simulated field position for the GPS
   // Obstacles: {n, e (m from the take-off point), h height, r radius / half-size, cls}
   // Around the field: west of the runway and beyond the ends of the
@@ -66,10 +75,11 @@
       this.onSimEvent = onSimEvent;  // crash etc.
       this.opts = {
         timeScale: 1, wind: 0, windDir: 270, turbulence: 0, batteryMah: 1000, cells: 3,
-        fitAirspeed: true, fitCurrent: true, fitRange: true, fitGps: false, fitEsc: false, detector: true, obstacles: "field",
+        fitAirspeed: true, fitCurrent: true, fitRange: true, fitImu2: true, fitMags: true, fitPitotBaro: true, fitGps: false, fitEsc: false, detector: true, obstacles: "field",
         vibration: 0.15, linkDelayMs: 40, lossPct: 0,
         massScale: 1, cgShift: 0, ailEffect: 1, elevEffect: 1, rollAsym: 0,
-        fail: { imu: false, baro: false, range: false, airspeed: false, gps: false, motor: false, link: false },
+        fail: { imu: false, baro: false, range: false, airspeed: false, gps: false, motor: false, link: false,
+          imu2: false, baro2: false, mag1: false, mag2: false, imuFreeze: false, magNoise: false },
       };
       this.queueOut = []; this.queueIn = [];
       this.resetAircraft();
@@ -127,8 +137,10 @@
       this.k = 0;
       const gs = () => FDM.gauss();
       this.bias = { g: [gs() * 0.01, gs() * 0.01, gs() * 0.01], a: [gs() * 0.08, gs() * 0.08, gs() * 0.08] };
-      this.baroDrift = 0; this.next = {}; this.crashSent = false;
-      this.last = { baro: -1, range: -1, aspd: -1, batt: -1, gps: -1, esc: -1, obs: -1 };
+      this.baroDrift = 0; this.baro2Drift = 0; this.tumbleUntil = 0; this.next = {};
+      this.bias2 = { g: [gs() * 0.01, gs() * 0.01, gs() * 0.01], a: [gs() * 0.1, gs() * 0.1, gs() * 0.1] };
+      this.baro2Offset = 35 + gs() * 10;   // the two barometers never read the same this.crashSent = false;
+      this.last = { baro: -1, range: -1, aspd: -1, batt: -1, gps: -1, esc: -1, obs: -1, imu2: -1, mag: -1, baro2: -1 };
       this.sens = { gyro: [0, 0, 0], accel: [0, 0, -G] };
       this.track = []; this.dr = null;
     }
@@ -144,6 +156,12 @@
     // ---- ground station -> aircraft --------------------------------------
     rx(line) {
       if (/^(\$CMD,)?save\b/.test(line.trim())) this.saved = this._params();
+      // Compass calibration needs someone to turn the plane around: the
+      // simulator does that (for the magnetometers only) for 25 s.
+      if (/^(\$CMD,)?(#\d+\s+)?magcal\s+start\b/.test(line.trim())) this.tumbleUntil = this.t + 25;
+      if (/^(\$CMD,)?(#\d+\s+)?magcal\s+stop\b/.test(line.trim())) this.tumbleUntil = 0;
+      // Compass motor test: someone holds the plane still while the prop spins.
+      if (/^(\$CMD,)?(#\d+\s+)?magmot\s+start\b/.test(line.trim())) this.holdUntil = this.t + 16;
       if (this.opts.fail.link || Math.random() * 100 < this.opts.lossPct) return;
       this.queueIn.push([this.t + this.opts.linkDelayMs / 1000, line]);
     }
@@ -169,7 +187,10 @@
       for (let i = 0; i < steps; i++) this._tick(1 / FDM_HZ);
     }
     _tick(dt) {
+      const held = this.t < (this.holdUntil || 0) && this.ac.parked;
+      const keep = held ? { pos: this.ac.pos.slice(), q: this.ac.q.slice() } : null;
       this.ac.step(dt);
+      if (keep) { this.ac.pos = keep.pos; this.ac.q = keep.q; this.ac.vel = [0, 0, 0]; this.ac.w = [0, 0, 0]; }
       this.t += dt;
       this.k++;
       // collision with an obstacle
@@ -197,7 +218,13 @@
       const g = ac.w.map((v, i) => v + this.bias.g[i] + n() * (0.003 + 0.02 * vib));
       const acc = ac.specificForce.map((v, i) => v + this.bias.a[i] + n() * (0.04 + 1.5 * vib));
       this.sens = { gyro: g, accel: acc, dt };
-      X.fc_set_imu(g[0], g[1], g[2], acc[0], acc[1], acc[2], f.imu ? 0 : 1);
+      if (f.imuFreeze) {  // a frozen bus: the same numbers again and again
+        this.frozen = this.frozen || { g: g.slice(), a: acc.slice() };
+        X.fc_set_imu(...this.frozen.g, ...this.frozen.a, 1);
+      } else {
+        this.frozen = null;
+        X.fc_set_imu(g[0], g[1], g[2], acc[0], acc[1], acc[2], f.imu ? 0 : 1);
+      }
       // Power saving follows the flight controller's parameter
       if (t - (this.last.ps || -9) > 0.5) { this.last.ps = t; this.powerSave = this._param("power_save") > 0.5; }
       const R = this.powerSave ? RATES.save : RATES.normal;
@@ -226,6 +253,7 @@
         if (t - this.last.aspd >= R.aspd) { this.last.aspd = t; isNew = 1; this.dp = ac.aero.qbar + n() * 1.0; }
         X.fc_set_airspeed(this.dp || 0, f.airspeed ? 0 : 1, f.airspeed ? 0 : isNew);
       } else X.fc_set_airspeed(0, 0, 0);
+      this._redundant(t, R, alt, hMsl);
       X.fc_set_battery(ac.battV + n() * 0.01, 1);
       if (o.fitCurrent) X.fc_set_current(ac.current + n() * 0.05, 1); else X.fc_set_current(0, 0);
       // Flight core
@@ -248,6 +276,52 @@
         this.track.push([ac.pos[0], ac.pos[1]]);
         if (this.track.length > 4000) this.track.shift();
       }
+    }
+    // Backup IMU (100 Hz), two magnetometers (50 Hz), pitot barometer (50 Hz)
+    _redundant(t, R, alt, hMsl) {
+      const X = this.fc.X, ac = this.ac, o = this.opts, f = o.fail, n = FDM.gauss;
+      if (o.fitImu2) {
+        let isNew = 0;
+        if (t - this.last.imu2 >= R.range) {
+          this.last.imu2 = t; isNew = 1;
+          const vib = o.vibration * ac.act.thr;
+          this.g2 = ac.w.map((v, i) => v + this.bias2.g[i] + n() * (0.004 + 0.025 * vib));
+          this.a2 = ac.specificForce.map((v, i) => v + this.bias2.a[i] + n() * (0.05 + 1.5 * vib));
+        }
+        const g2 = this.g2 || [0, 0, 0], a2 = this.a2 || [0, 0, -G];
+        X.fc_set_imu2(g2[0], g2[1], g2[2], a2[0], a2[1], a2[2], f.imu2 ? 0 : 1, f.imu2 ? 0 : isNew);
+      } else X.fc_set_imu2(0, 0, 0, 0, 0, -G, 0, 0);
+      if (o.fitMags) {
+        let isNew = 0;
+        if (t - this.last.mag >= R.baro) { this.last.mag = t; isNew = 1; }
+        // Orientation the magnetometers see: the aircraft's, or a person
+        // turning it through every direction during compass calibration.
+        let q = ac.q;
+        if (t < this.tumbleUntil) {
+          const u = 25 - (this.tumbleUntil - t);
+          q = FDM.qFromEuler(Math.sin(u * 0.9) * 2.6, Math.sin(u * 0.37) * 1.4, u * 1.3);
+        }
+        const b = FDM.qRotT(q, EARTH_FIELD), amps = ac.current;
+        for (const k of [1, 2]) {
+          const M = MAGS[k];
+          if (isNew) {
+            this["mag" + k] = b.map((v, i) => v * M.s[i] + M.h[i] + M.c[i] * amps + n() * M.noise +
+              (f.magNoise && k === 1 ? 0.25 * Math.sin(t * 3 + i) : 0));
+          }
+          const m = this["mag" + k] || [0, 0, 0], bad = k === 1 ? f.mag1 : f.mag2;
+          X.fc_set_mag(k, m[0], m[1], m[2], bad ? 0 : 1, bad ? 0 : isNew);
+        }
+      } else { X.fc_set_mag(1, 0, 0, 0, 0, 0); X.fc_set_mag(2, 0, 0, 0, 0, 0); }
+      if (o.fitPitotBaro) {
+        let isNew = 0;
+        if (t - this.last.baro2 >= R.baro) {
+          this.last.baro2 = t; isNew = 1;
+          this.baro2Drift += n() * 0.02;
+          this.baro2P = 101325 * Math.pow(1 - 2.25577e-5 * hMsl, 5.25588) + 0.98 * Math.max(0, ac.aero.qbar) +
+            this.baro2Offset + this.baro2Drift + n() * 1.3;
+        }
+        X.fc_set_baro2(this.baro2P || 101325, f.baro2 ? 0 : 1, f.baro2 ? 0 : isNew);
+      } else X.fc_set_baro2(0, 0, 0);
     }
     // Hardware that v1 does not have yet (switch on in the simulator panel)
     _extras(t) {

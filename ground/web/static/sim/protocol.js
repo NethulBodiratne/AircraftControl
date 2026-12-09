@@ -15,6 +15,8 @@
     CAL: ["t_ms", "mask", "done", "p_trim", "p_thr", "p_roll", "p_pitch", "test", "trim_roll", "trim_pitch",
       "thr_cruise", "roll_eff", "pitch_eff", "roll_ratio", "pitch_ratio", "p_speed", "speed_best"],
     SPD: ["t_ms", "n", "power_measured", "objective", "cruise_speed", "v1", "p1", "v2", "p2", "v3", "p3", "v4", "p4", "v5", "p5"],
+    RED: ["t_ms", "imu_act", "imu1_ok", "imu2_ok", "imu_dis", "gyro_diff", "baro_src", "baro1_ok", "baro2_ok", "as_src",
+      "mag_act", "mag1_ok", "mag2_ok", "mag1_n", "mag2_n", "mag_hdg", "hdg_diff", "mag_dis", "magcal", "magcal_pct", "magmot", "magmot_pct"],
     EVT: ["t_ms", "level", "text"],
     ACK: ["cmd", "ok", "text"],
     GPS: ["t_ms", "fix", "sats", "lat", "lon", "alt_msl", "gs", "track"],

@@ -115,6 +115,31 @@
   X(glide_speed_mps, 11.0f, 5.0f, 30.0f, "airspeed held by pitch while gliding (pitot fitted)") \
   X(glide_pitch_deg, -3.0f, -12.0f, 5.0f, "pitch held while gliding without a pitot") \
   X(power_save, 0.0f, 0.0f, 1.0f, "1 = poll slow sensors and send telemetry at minimum rates") \
+  X(as_src, 0.0f, 0.0f, 1.0f, "airspeed from: 0 differential sensor, 1 pitot barometer minus static barometer") \
+  X(as_zero_pa, 0.0f, -2000.0f, 2000.0f, "pitot minus static barometer at zero airspeed (aszero)") \
+  X(motor_fail_a, 1.0f, 0.0f, 20.0f, "motor failure: below this current at high throttle (0 = off)") \
+  X(mag_use, 1.0f, 0.0f, 1.0f, "use the magnetometers for heading once calibrated") \
+  X(mag_field, 0.0f, 0.0f, 2.0f, "Earth field strength after calibration, gauss (0 = not calibrated)") \
+  X(mag_decl_deg, 0.0f, -180.0f, 180.0f, "magnetic declination added to the heading") \
+  X(mag_gain, 0.1f, 0.0f, 2.0f, "heading correction rate from the magnetometer, 1/s") \
+  X(mag1_ox, 0.0f, -2.0f, 2.0f, "boom magnetometer hard-iron offset x, gauss") \
+  X(mag1_oy, 0.0f, -2.0f, 2.0f, "boom magnetometer hard-iron offset y") \
+  X(mag1_oz, 0.0f, -2.0f, 2.0f, "boom magnetometer hard-iron offset z") \
+  X(mag1_sx, 1.0f, 0.2f, 5.0f, "boom magnetometer scale x (soft iron)") \
+  X(mag1_sy, 1.0f, 0.2f, 5.0f, "boom magnetometer scale y") \
+  X(mag1_sz, 1.0f, 0.2f, 5.0f, "boom magnetometer scale z") \
+  X(mag1_cx, 0.0f, -0.1f, 0.1f, "boom magnetometer current interference x, gauss per A") \
+  X(mag1_cy, 0.0f, -0.1f, 0.1f, "boom magnetometer current interference y") \
+  X(mag1_cz, 0.0f, -0.1f, 0.1f, "boom magnetometer current interference z") \
+  X(mag2_ox, 0.0f, -2.0f, 2.0f, "backup magnetometer hard-iron offset x, gauss") \
+  X(mag2_oy, 0.0f, -2.0f, 2.0f, "backup magnetometer hard-iron offset y") \
+  X(mag2_oz, 0.0f, -2.0f, 2.0f, "backup magnetometer hard-iron offset z") \
+  X(mag2_sx, 1.0f, 0.2f, 5.0f, "backup magnetometer scale x") \
+  X(mag2_sy, 1.0f, 0.2f, 5.0f, "backup magnetometer scale y") \
+  X(mag2_sz, 1.0f, 0.2f, 5.0f, "backup magnetometer scale z") \
+  X(mag2_cx, 0.0f, -0.1f, 0.1f, "backup magnetometer current interference x, gauss per A") \
+  X(mag2_cy, 0.0f, -0.1f, 0.1f, "backup magnetometer current interference y") \
+  X(mag2_cz, 0.0f, -0.1f, 0.1f, "backup magnetometer current interference z") \
   X(curr_scale, 40.0f, 1.0f, 500.0f, "current sensor: A per volt at the pin") \
   X(curr_offset_v, 0.33f, 0.0f, 3.3f, "current sensor: pin voltage at 0 A") \
   X(arm_hold_s, 1.0f, 0.2f, 5.0f, "arm input hold time")                      \

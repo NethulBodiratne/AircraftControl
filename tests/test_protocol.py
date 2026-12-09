@@ -49,7 +49,12 @@ def main():
         mtype, data = protocol.parse_line(line)
         got[mtype] = data
     check(set(got) == {"ATT", "IMU", "ALT", "SEN", "OUT", "SYS", "RC", "EVT",
-                       "ACK", "CAL"}, f"message set {sorted(got)}")
+                       "ACK", "CAL", "SPD", "RED"}, f"message set {sorted(got)}")
+    r = got["RED"]
+    check(r["imu_act"] == 2 and r["imu1_ok"] == 0 and r["imu2_ok"] == 1 and
+          r["gyro_diff"] == 3.4 and r["mag1_n"] == 1.02 and r["mag_hdg"] == -123.4 and
+          r["magcal_pct"] == 75 and r["magmot_pct"] == 0 and r["as_src"] == 1, f"RED {r}")
+    check(got["SPD"]["cruise_speed"] == 12.5 and got["SPD"]["objective"] == 1, "SPD")
     c = got["CAL"]
     check(c["mask"] == 15 and c["done"] == 3 and c["p_roll"] == 66 and
           c["trim_roll"] == -0.042 and c["thr_cruise"] == 0.53, f"CAL {c}")

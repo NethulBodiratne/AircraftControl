@@ -35,6 +35,21 @@
 #define IMU_ROTATION IMU_ROT_TOP_UP_X_FWD
 #endif
 
+// Redundant sensors (ESP32 boards; left out on the Nano for RAM). All on
+// I2C. Axis maps say which chip axis lies along the aircraft's forward,
+// right and down axes (hal/orient.h) - so any of these boards may stand on
+// edge or upside down. Defaults: board flat, component side up, X arrow
+// to the nose.
+#ifndef BACKUP_IMU_AXES          // ICM-20948 backup IMU (+ its magnetometer)
+#define BACKUP_IMU_AXES {{1, -2, -3}}
+#endif
+#ifndef BACKUP_IMU_ADDR
+#define BACKUP_IMU_ADDR 0x69     // AD0 high: keeps 0x68 free
+#endif
+#ifndef BOOM_MAG_AXES            // QMC5883L in the tail boom
+#define BOOM_MAG_AXES {{1, -2, -3}}
+#endif
+
 // IMU bus: 1 = SPI (recommended, needs IMU_CS_PIN), 0 = I2C (address 0x68).
 #ifndef IMU_USE_SPI
 #define IMU_USE_SPI 1

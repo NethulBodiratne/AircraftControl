@@ -52,6 +52,19 @@ class SensorFrame(ctypes.Structure):
         ("mission_select", ctypes.c_uint8),
         ("arm_request", ctypes.c_uint8),
         ("_pad", ctypes.c_uint8 * 2),
+        ("gyro2", ctypes.c_float * 3),
+        ("accel2", ctypes.c_float * 3),
+        ("imu2_ok", ctypes.c_uint8),
+        ("imu2_new", ctypes.c_uint8),
+        ("mag1_ok", ctypes.c_uint8),
+        ("mag1_new", ctypes.c_uint8),
+        ("mag1", ctypes.c_float * 3),
+        ("mag2", ctypes.c_float * 3),
+        ("mag2_ok", ctypes.c_uint8),
+        ("mag2_new", ctypes.c_uint8),
+        ("baro2_ok", ctypes.c_uint8),
+        ("baro2_new", ctypes.c_uint8),
+        ("baro2_pa", ctypes.c_float),
     ]
 
 

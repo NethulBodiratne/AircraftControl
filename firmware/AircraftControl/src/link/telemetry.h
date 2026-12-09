@@ -18,6 +18,7 @@
 
 #include "../core/fc_types.h"
 #include "../core/inflight_cal.h"
+#include "../core/sensor_manager.h"
 
 namespace tlm {
 
@@ -71,13 +72,17 @@ size_t encodeCal(char* buf, size_t cap, const FcStatus& s, const fc::CalStatus& 
 // Cruise-speed sweep: measured airspeed / power points and the result.
 size_t encodeSpd(char* buf, size_t cap, const FcStatus& s, const fc::CalStatus& c,
                  float cruiseObj, float cruiseSpeed);
+// Redundant sensors: which one is in use, health, cross-checks, compass
+// calibration progress.
+size_t encodeRed(char* buf, size_t cap, const FcStatus& s,
+                 const fc::RedundancyStatus& r, float asSrc);
 size_t encodeEvt(char* buf, size_t cap, uint32_t timeMs, uint8_t level,
                  const char* text);
 size_t encodeAck(char* buf, size_t cap, const char* cmd, bool ok, const char* text);
 
 // Telemetry messages in priority order (the scheduler favours earlier ones
 // when several are due at once).
-enum MsgId { MSG_SYS = 0, MSG_ATT, MSG_ALT, MSG_OUT, MSG_IMU, MSG_RC, MSG_SEN, MSG_CAL, MSG_SPD, MSG_COUNT };
+enum MsgId { MSG_SYS = 0, MSG_ATT, MSG_ALT, MSG_OUT, MSG_IMU, MSG_RC, MSG_SEN, MSG_CAL, MSG_SPD, MSG_RED, MSG_COUNT };
 
 // Rate profiles: a 57600-baud telemetry radio carries ~5.7 kB/s, USB much
 // more. "Radio" uses about 2 kB/s so commands and events always fit.

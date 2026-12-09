@@ -45,7 +45,7 @@ int main() {
   const uint16_t us[5] = {1580, 1420, 1450, 1520, 1620};
   memcpy(o.servo_us, us, sizeof(us));
 
-  tlm::LinkInfo li = {10.5f, 9.9f, 0, 37.0f};
+  tlm::LinkInfo li = {10.5f, 9.9f, 0, 37.0f, 0};
   char buf[tlm::kMaxLine];
   tlm::encodeAtt(buf, sizeof(buf), st, f); fputs(buf, stdout);
   tlm::encodeImu(buf, sizeof(buf), st, f); fputs(buf, stdout);
@@ -60,6 +60,14 @@ int main() {
   cs.progress[2] = 66; cs.test = 1; cs.trim_roll = -0.042f; cs.trim_pitch = 0.11f;
   cs.thr_cruise = 0.53f; cs.roll_eff = 2.71f; cs.roll_ratio = 1.0f; cs.pitch_ratio = 1.0f;
   tlm::encodeCal(buf, sizeof(buf), st, cs); fputs(buf, stdout);
+  tlm::encodeSpd(buf, sizeof(buf), st, cs, 1.0f, 12.5f); fputs(buf, stdout);
+  fc::RedundancyStatus rs;
+  memset(&rs, 0, sizeof(rs));
+  rs.imu_active = 2; rs.imu1_ok = 0; rs.imu2_ok = 1; rs.imu2_present = 1; rs.gyro_diff_dps = 3.4f;
+  rs.baro_src = 1; rs.baro1_ok = 1; rs.baro2_ok = 1; rs.baro2_present = 1;
+  rs.mag_active = 1; rs.mag1_ok = 1; rs.mag2_ok = 1; rs.mag1_norm = 1.02f; rs.mag2_norm = 0.97f;
+  rs.mag_hdg_deg = -123.4f; rs.mag_hdg_diff_deg = 4.5f; rs.magcal = 1; rs.magcal_pct = 75;
+  tlm::encodeRed(buf, sizeof(buf), st, rs, 1.0f); fputs(buf, stdout);
   tlm::encodeEvt(buf, sizeof(buf), st.time_ms, 1, "BATTERY LOW 10.4"); fputs(buf, stdout);
   tlm::encodeAck(buf, sizeof(buf), "mission 3", true, "mission 3"); fputs(buf, stdout);
   fputs("END\n", stdout);

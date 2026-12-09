@@ -31,6 +31,8 @@ AIRCRAFT_MESSAGES = {
             "pitch_eff", "roll_ratio", "pitch_ratio", "p_speed", "speed_best"],
     "SPD": ["t_ms", "n", "power_measured", "objective", "cruise_speed",
             "v1", "p1", "v2", "p2", "v3", "p3", "v4", "p4", "v5", "p5"],
+    "RED": ["t_ms", "imu_act", "imu1_ok", "imu2_ok", "imu_dis", "gyro_diff", "baro_src", "baro1_ok", "baro2_ok", "as_src",
+            "mag_act", "mag1_ok", "mag2_ok", "mag1_n", "mag2_n", "mag_hdg", "hdg_diff", "mag_dis", "magcal", "magcal_pct", "magmot", "magmot_pct"],
     "EVT": ["t_ms", "level", "text"],
     "ACK": ["cmd", "ok", "text"],
     # Reserved for hardware that is not fitted yet. The ground station shows
@@ -81,6 +83,11 @@ FAULT_BITS = [
     ("CONFIG", "Parameter set is invalid"),
     ("NOT_LEVEL", "Not level enough to calibrate or arm"),
     ("LOW_ENERGY", "Low energy - elevator at full nose-up, stall risk"),
+    ("IMU_BACKUP", "Main IMU failed - flying on the backup IMU"),
+    ("BARO_BACKUP", "Static barometer failed - altitude from the pitot barometer"),
+    ("MAG", "No usable compass - heading from the gyro only"),
+    ("MOTOR", "Motor/ESC failure - throttle up but no current"),
+    ("DISAGREE", "Redundant sensors disagree"),
 ]
 
 

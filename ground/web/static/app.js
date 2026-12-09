@@ -39,6 +39,11 @@ const FAULTS = [
   ["CONFIG", "Parameter set is invalid", "crit"],
   ["NOT_LEVEL", "Not level enough to calibrate or arm", "warn"],
   ["LOW_ENERGY", "Low energy: elevator at full nose-up, stall risk", "crit"],
+  ["IMU_BACKUP", "Main IMU failed - flying on the backup IMU", "warn"],
+  ["BARO_BACKUP", "Static barometer failed - altitude from the pitot barometer", "warn"],
+  ["MAG", "No usable compass - heading from the gyro only (drifts)", "warn"],
+  ["MOTOR", "Motor/ESC failure: throttle up but no current - gliding down", "crit"],
+  ["DISAGREE", "Redundant sensors disagree - check them before flying", "warn"],
 ];
 const DEFAULT_SETTINGS = {
   battery_cells: 3, battery_mah: 1000, warn_cell_v: 3.5, crit_cell_v: 3.3,
@@ -178,6 +183,11 @@ function onState(st) {
     if (a.range_valid) pushH("range_m", a.range_m, t);
   }
   if (isNew("SEN")) pushH("baro_pa", m.SEN.baro_pa, t);
+  if (isNew("RED")) {
+    pushH("gyro_diff", m.RED.gyro_diff, t);
+    if (m.RED.mag1_ok && m.RED.mag2_ok) pushH("hdg_diff", m.RED.hdg_diff, t);
+    if (m.RED.mag_act) pushH("mag_hdg", (m.RED.mag_hdg + 360) % 360, t);
+  }
   if (isNew("OUT")) {
     const o = m.OUT;
     pushH("thr_pct", o.throttle * 100, t);
@@ -411,6 +421,9 @@ const CHARTS = {
   thrust: { s: [["thrust_g", "thrust", COLORS.d]], unit: "g", min: 0 },
   srf: { s: [["ail_l", "aileron L", COLORS.a], ["ail_r", "aileron R", COLORS.c], ["elev", "elevator", COLORS.b], ["rud", "rudder", COLORS.d]], unit: "°", zero: true },
   loop: { s: [["loop_ms", "loop", COLORS.a]], unit: "ms", min: 0 },
+  gyrodiff: { s: [["gyro_diff", "main vs backup", COLORS.a]], unit: "°/s", min: 0, lines: () => [[14.3, COLORS.e, "disagree"]] },
+  hdgdiff: { s: [["hdg_diff", "boom − backup", COLORS.d]], unit: "°", zero: true, lines: () => [[20, COLORS.e, ""], [-20, COLORS.e, ""]] },
+  hdg: { s: [["yaw", "estimated yaw", COLORS.c], ["mag_hdg", "compass", COLORS.b, true]], unit: "°", min: 0, max: 360 },
 };
 
 function setupCanvas(cv) {
@@ -808,7 +821,7 @@ function renderSimple() {
 // ---- developer tabs --------------------------------------------------------
 const TABS = [
   ["sep", "Flight"], ["overview", "Overview"], ["attitude", "Attitude"],
-  ["sep", "Sensors"], ["imu", "IMU"], ["altitude", "Altitude & baro"], ["range", "Rangefinder"], ["airspeed", "Airspeed"], ["battery", "Battery"], ["gps", "GPS & map"], ["camera", "Camera & vision"],
+  ["sep", "Sensors"], ["imu", "IMU"], ["redundancy", "Redundancy & compass"], ["altitude", "Altitude & baro"], ["range", "Rangefinder"], ["airspeed", "Airspeed"], ["battery", "Battery"], ["gps", "GPS & map"], ["camera", "Camera & vision"],
   ["sep", "Outputs"], ["motor", "Motor & ESC"], ["surfaces", "Control surfaces"], ["rc", "RC & manual input"],
   ["sep", "System"], ["calibration", "Calibration"], ["deadreckon", "Dead reckoning"], ["health", "Health & faults"], ["events", "Events"], ["console", "Console"], ["params", "Parameters"], ["link", "Link"], ["settings", "Settings"],
 ];
@@ -945,6 +958,7 @@ function renderDev() {
     }
     case "camera": renderObs(); break;
     case "health": renderHealth(); break;
+    case "redundancy": renderRedundancy(); break;
     case "link": {
       const L = S.link;
       setText("link-kv", kv([["Link", S.demo ? "demo (in browser)" : L.connected ? esc(L.description) : "not connected"], ["Status", esc(L.status || "—")],
@@ -956,6 +970,36 @@ function renderDev() {
       break;
     }
   }
+}
+
+// Redundant sensors: which one flies, health, cross-checks, compass procedures.
+function renderRedundancy() {
+  const r = msg("RED");
+  if (!r) { setText("red-kv", kv([["Redundancy data", "none yet (needs firmware with the RED message)"]])); return; }
+  const okTxt = (v) => v === 1 ? "OK" : v === 2 ? "not fitted" : "FAILED";
+  const imuAct = ["NONE", "main (ICM-42688-P)", "BACKUP (ICM-20948)"][r.imu_act] || "?";
+  const baroAct = ["NONE", "static barometer", "PITOT barometer (backup)"][r.baro_src] || "?";
+  const magAct = ["gyro only", "boom compass", "backup compass (IMU)"][r.mag_act] || "?";
+  setText("red-kv", kv([
+    ["IMU in use", esc(imuAct)], ["Main / backup IMU", `${okTxt(r.imu1_ok)} / ${okTxt(r.imu2_ok)}`],
+    ["Gyro difference", `${fmt(r.gyro_diff, 1)} °/s ${r.imu_dis ? "— <b>DISAGREE</b>" : ""}`],
+    ["Altitude from", esc(baroAct)], ["Static / pitot barometer", `${okTxt(r.baro1_ok)} / ${okTxt(r.baro2_ok)}`],
+    ["Airspeed from", r.as_src ? "pitot barometer − static barometer" : "differential sensor"],
+    ["Heading from", esc(magAct) + (r.mag_act ? ` — ${fmt((r.mag_hdg + 360) % 360, 0)}°` : "")],
+    ["Boom / backup compass", `${r.mag1_ok ? "OK" : "—"} (field ×${fmt(r.mag1_n, 2)}) / ${r.mag2_ok ? "OK" : "—"} (×${fmt(r.mag2_n, 2)})`],
+    ["Compass heading difference", r.mag1_ok && r.mag2_ok ? `${fmt(r.hdg_diff, 1)}° ${r.mag_dis ? "— <b>DISAGREE</b>" : ""}` : "—"],
+  ]));
+  const st = ["idle", "turning…", "done", "FAILED"];
+  setText("magcal-state", `Compass calibration: <b>${st[r.magcal]}</b>${r.magcal === 1 ? ` — directions covered ${r.magcal_pct}%` : ""}<br>` +
+    `Motor test: <b>${["idle", "running…", "done", "stopped"][r.magmot]}</b>${r.magmot === 1 ? ` — ${r.magmot_pct}%` : ""}`);
+  const p = $("#magcal-bar"); if (p) p.style.width = (r.magcal === 1 ? r.magcal_pct : r.magcal === 2 ? 100 : 0) + "%";
+}
+
+function redundancyHealth() {
+  const r = msg("RED"); if (!r) return [];
+  const row = (name, v, okLabel) => [name, v === 1 ? "ok" : v === 2 ? "" : "warn", v === 1 ? okLabel : v === 2 ? "not fitted" : "FAILED"];
+  return [row("Backup IMU", r.imu2_ok, r.imu_act === 2 ? "IN USE" : "standing by"), row("Pitot barometer", r.baro2_ok, "OK"),
+    ["Compass", r.mag_act ? "ok" : (r.mag1_ok || r.mag2_ok) ? "warn" : "", r.mag_act ? (r.mag_act === 1 ? "boom" : "backup") : (r.mag1_ok || r.mag2_ok) ? "not calibrated / disagree" : "none"]];
 }
 
 function renderHealth() {
@@ -970,6 +1014,7 @@ function renderHealth() {
     ["RC / GCS control", rc ? (rc.rc_ok ? "ok" : "") : "", rc ? (rc.rc_ok ? (sys && sys.gcs_manual ? "GCS flying" : "signal") : "none") : "—"],
     ["Calibrated", sys ? (sys.calibrated ? "ok" : "warn") : "", sys ? (sys.calibrated ? "yes" : "NO") : "—"],
     ["GPS", fresh("GPS", 3) ? "ok" : "", fresh("GPS", 3) ? "fix" : "not fitted"],
+    ...redundancyHealth(),
     ["Flight computer load", sys && num(sys.cpu_pct) ? (sys.cpu_pct < 60 ? "ok" : "warn") : "", sys && num(sys.cpu_pct) ? sys.cpu_pct.toFixed(0) + " % of each 5 ms cycle" : "n/a"],
     ["Camera", S.camera.status === "streaming" ? "ok" : "", esc(S.camera.status || "off")],
   ];
@@ -1467,6 +1512,13 @@ function setupUI() {
   $("#btn-glide").onclick = () => {
     if (confirm("Glide down now?\n\nThe motor stops and the plane circles down and lands where it is. Use it when something is wrong and you want the plane on the ground.")) sendCmd("glide");
   };
+  $("#btn-magcal").onclick = () => sendCmd("magcal start");
+  $("#btn-magcal-stop").onclick = () => sendCmd("magcal stop");
+  $("#btn-magmot").onclick = () => {
+    if (confirm("Compass motor test\n\nTHE PROPELLER WILL SPIN UP TO 60 % for about 10 seconds while the plane is disarmed.\nHold the plane firmly, keep hands and the camera cable clear of the propeller.\n\nStart?")) sendCmd("magmot start");
+  };
+  $("#btn-magmot-stop").onclick = () => sendCmd("magmot stop");
+  $("#btn-aszero").onclick = () => sendCmd("aszero");
   $("#btn-psave").onclick = () => { const on = !(msg("SYS") && msg("SYS").psave); sendCmd("powersave " + (on ? "on" : "off")); };
   // Hold-to-arm
   const arm = $("#btn-arm"), prog = arm.querySelector(".prog");

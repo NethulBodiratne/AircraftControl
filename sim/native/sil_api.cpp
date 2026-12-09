@@ -130,13 +130,16 @@ FC_EXPORT int fc_tlm_frame(void* h, int msg, const FcSensorFrame* f,
     case tlm::MSG_OUT: return static_cast<int>(tlm::encodeOut(buf, c, st, *o));
     case tlm::MSG_IMU: return static_cast<int>(tlm::encodeImu(buf, c, st, *f));
     case tlm::MSG_RC: return static_cast<int>(tlm::encodeRc(buf, c, st, *f));
-    case tlm::MSG_SEN: return static_cast<int>(tlm::encodeSen(buf, c, st, *f));
+    case tlm::MSG_SEN: return static_cast<int>(tlm::encodeSen(buf, c, st, s->fc.usedFrame(*f)));
     case tlm::MSG_CAL:
       return static_cast<int>(tlm::encodeCal(buf, c, st, s->fc.calStatus()));
     case tlm::MSG_SPD:
       return static_cast<int>(tlm::encodeSpd(buf, c, st, s->fc.calStatus(),
                                              s->fc.params().cruise_obj,
                                              s->fc.params().cruise_speed_mps));
+    case tlm::MSG_RED:
+      return static_cast<int>(tlm::encodeRed(buf, c, st, s->fc.redundancy(),
+                                             s->fc.params().as_src));
     default: return 0;
   }
 }
@@ -182,6 +185,14 @@ FC_EXPORT int fc_request_avoid(void* h, int kind) {
 
 FC_EXPORT int fc_request_glide(void* h) {
   return static_cast<Sim*>(h)->fc.requestGlide() ? 1 : 0;
+}
+
+FC_EXPORT int fc_request_magcal(void* h, int start) {
+  return static_cast<Sim*>(h)->fc.requestMagCal(start != 0) ? 1 : 0;
+}
+
+FC_EXPORT int fc_request_magmot(void* h, int start) {
+  return static_cast<Sim*>(h)->fc.requestMagMot(start != 0) ? 1 : 0;
 }
 
 FC_EXPORT void fc_request_disarm(void* h, int force) {

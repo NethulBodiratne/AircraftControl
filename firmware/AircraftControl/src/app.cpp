@@ -13,6 +13,9 @@
 #include "core/flight_controller.h"
 #include "core/mixer.h"
 #include "hal/airspeed_ms4525.h"
+#include "hal/baro_bmp280.h"
+#include "hal/imu_icm20948.h"
+#include "hal/mag_qmc5883l.h"
 #include "hal/baro_bmp581.h"
 #include "hal/imu_icm42688.h"
 #include "hal/rangefinder_tfluna.h"
@@ -43,6 +46,12 @@ hal::FlightLog gLog;
 FcSensorFrame gFrame;
 FcOutputs gOut;
 bool gBaroPresent = false, gRangePresent = false, gAirspeedPresent = false;
+#if FC_REDUNDANCY
+hal::ImuIcm20948 gImu2;      // backup IMU + backup magnetometer
+hal::MagQmc5883l gMag1;      // boom magnetometer
+hal::BaroBmp280 gBaro2;      // pitot barometer
+bool gImu2Present = false, gMag1Present = false, gBaro2Present = false;
+#endif
 bool gConsoleArm = false;
 uint8_t gStoredMission = FC_MISSION_NONE;
 bool gStream = false;       // print telemetry to the console at 10 Hz
@@ -247,6 +256,29 @@ void readSensors() {
   }
   gFrame.baro_ok = (gBaroPresent && gBaro.ok()) ? 1 : 0;
 
+#if FC_REDUNDANCY
+  // Redundant sensors stay powered and are read all the time (they are the
+  // cross-check); in power-save mode they are read slowly, not switched off.
+  gFrame.imu2_new = gFrame.mag1_new = gFrame.mag2_new = gFrame.baro2_new = 0;
+  if (gImu2Present && (gCycle % div100) == 0)
+    gFrame.imu2_new = gImu2.read(gFrame.gyro2, gFrame.accel2) ? 1 : 0;
+  gFrame.imu2_ok = (gImu2Present && gImu2.ok()) ? 1 : 0;
+  if ((gCycle % div50) == (div50 > 4 ? 4 : 0)) {
+    if (gMag1Present) gFrame.mag1_new = gMag1.read(gFrame.mag1) ? 1 : 0;
+    if (gImu2Present) gFrame.mag2_new = gImu2.readMag(gFrame.mag2) ? 1 : 0;
+  }
+  gFrame.mag1_ok = (gMag1Present && gMag1.ok()) ? 1 : 0;
+  gFrame.mag2_ok = (gImu2Present && gImu2.magOk()) ? 1 : 0;
+  if (gBaro2Present && (gCycle % div50) == (div50 > 2 ? 2 : 0)) {
+    float p2, t2;
+    if (gBaro2.read(&p2, &t2)) {
+      gFrame.baro2_pa = p2;
+      gFrame.baro2_new = 1;
+    }
+  }
+  gFrame.baro2_ok = (gBaro2Present && gBaro2.ok()) ? 1 : 0;
+#endif
+
   if (gRangePresent && (gCycle % div100) == (div100 > 1 ? 1 : 0)) {
     float d;
     bool in;
@@ -443,12 +475,17 @@ void pollTelemetry() {
     case tlm::MSG_OUT: n = tlm::encodeOut(buf, sizeof(buf), s, gOut); break;
     case tlm::MSG_IMU: n = tlm::encodeImu(buf, sizeof(buf), s, gFrame); break;
     case tlm::MSG_RC: n = tlm::encodeRc(buf, sizeof(buf), s, gFrame); break;
-    case tlm::MSG_SEN: n = tlm::encodeSen(buf, sizeof(buf), s, gFrame); break;
+    case tlm::MSG_SEN: n = tlm::encodeSen(buf, sizeof(buf), s, gFc.usedFrame(gFrame)); break;
     case tlm::MSG_CAL: n = tlm::encodeCal(buf, sizeof(buf), s, gFc.calStatus()); break;
     case tlm::MSG_SPD:
       n = tlm::encodeSpd(buf, sizeof(buf), s, gFc.calStatus(), gFc.params().cruise_obj,
                          gFc.params().cruise_speed_mps);
       break;
+#if FC_REDUNDANCY
+    case tlm::MSG_RED:
+      n = tlm::encodeRed(buf, sizeof(buf), s, gFc.redundancy(), gFc.params().as_src);
+      break;
+#endif
     default: break;
   }
   sendTelemetryFrame(buf, n, false);
@@ -499,6 +536,13 @@ void printStatus() {
   Serial.print(F("  range ")); Serial.print(gRangePresent && gRange.ok());
   Serial.print(F("  airspeed ")); Serial.print(gAirspeedPresent && gAirspeed.ok());
   Serial.print(F("  rc ")); Serial.println(gFrame.rc_ok);
+#if FC_REDUNDANCY
+  Serial.print(F("backup: imu2 ")); Serial.print(gImu2Present && gImu2.ok());
+  Serial.print(F(" (whoami 0x")); Serial.print(gImu2.whoAmI(), HEX);
+  Serial.print(F(")  mag boom ")); Serial.print(gMag1Present && gMag1.ok());
+  Serial.print(F("  mag imu2 ")); Serial.print(gImu2.magOk());
+  Serial.print(F("  pitot baro ")); Serial.println(gBaro2Present && gBaro2.ok());
+#endif
   Serial.print(F("loop max ")); Serial.print(gMaxLoopUs);
   Serial.print(F(" us of ")); Serial.println(kPeriodUs);
 }
@@ -515,6 +559,19 @@ void printSensors() {
   Serial.print(F("range m ")); Serial.print(gFrame.range_m, 2);
   Serial.print(F(" valid ")); Serial.println(gFrame.range_in_limits);
   Serial.print(F("pitot Pa ")); Serial.println(gFrame.diff_pressure_pa, 1);
+#if FC_REDUNDANCY
+  Serial.print(F("gyro2 rad/s ")); Serial.print(gFrame.gyro2[0], 3); Serial.print(' ');
+  Serial.print(gFrame.gyro2[1], 3); Serial.print(' '); Serial.println(gFrame.gyro2[2], 3);
+  Serial.print(F("accel2 m/s2 ")); Serial.print(gFrame.accel2[0], 2); Serial.print(' ');
+  Serial.print(gFrame.accel2[1], 2); Serial.print(' '); Serial.println(gFrame.accel2[2], 2);
+  Serial.print(F("mag boom G ")); Serial.print(gFrame.mag1[0], 3); Serial.print(' ');
+  Serial.print(gFrame.mag1[1], 3); Serial.print(' '); Serial.println(gFrame.mag1[2], 3);
+  Serial.print(F("mag imu2 G ")); Serial.print(gFrame.mag2[0], 3); Serial.print(' ');
+  Serial.print(gFrame.mag2[1], 3); Serial.print(' '); Serial.println(gFrame.mag2[2], 3);
+  Serial.print(F("  (nose north, level: x positive, y near 0, z positive in the northern hemisphere)"));
+  Serial.println();
+  Serial.print(F("pitot baro Pa ")); Serial.println(gFrame.baro2_pa, 1);
+#endif
   Serial.print(F("battery V ")); Serial.println(gFrame.battery_v, 2);
   Serial.print(F("rc us"));
   for (uint8_t i = 0; i < FC_RC_CHANNELS; ++i) {
@@ -535,6 +592,10 @@ void printHelp() {
   Serial.println(F("  aszero           re-zero the airspeed sensor (no wind on it)"));
   Serial.println(F("  avoid climb|left|right|off   obstacle avoidance (in flight)"));
   Serial.println(F("  glide                        motor off, circle down and land"));
+#if FC_REDUNDANCY
+  Serial.println(F("  magcal start|stop            compass calibration (turn the plane around)"));
+  Serial.println(F("  magmot start|stop            compass motor test (PROPELLER SPINS)"));
+#endif
   Serial.println(F("  powersave on|off             minimum sensor and telemetry rates"));
 #if TELEM_UART == 2
   Serial.println(F("  wifi | wifi ap [PASSWORD] | wifi join SSID PASSWORD"));
@@ -609,12 +670,29 @@ void handleCommand(char* line) {
     const int k = !strcmp(a1, "climb") ? 1 : !strcmp(a1, "left") ? 2 : !strcmp(a1, "right") ? 3 : 0;
     Serial.println(gFc.requestAvoid(k) ? F("avoid ok") : F("avoid refused"));
   } else if (!strcmp(cmd, "aszero")) {
-    if (!gAirspeedPresent) Serial.println(F("no airspeed sensor"));
-    else if (armed) Serial.println(F("refused while armed"));
+    if (armed) Serial.println(F("refused while armed"));
+    else if (gFc.params().as_src > 0.5f) {
+      gFc.requestAirspeedZero();
+      Serial.println(F("zeroing airspeed for 3 s - keep wind off the pitot"));
+    } else if (!gAirspeedPresent) Serial.println(F("no airspeed sensor"));
     else {
       gAszeroUntilMs = millis() + 3000;
       Serial.println(F("zeroing airspeed for 3 s - keep wind off the pitot"));
     }
+#if FC_REDUNDANCY
+  } else if (!strcmp(cmd, "magcal") && a1) {
+    const bool start = !strcmp(a1, "start");
+    const bool ok = gFc.requestMagCal(start);
+    Serial.println(start ? (ok ? F("compass calibration: turn the plane through every orientation")
+                               : F("refused while armed"))
+                         : (ok ? F("compass calibrated") : F("compass calibration failed")));
+  } else if (!strcmp(cmd, "magmot") && a1) {
+    const bool start = !strcmp(a1, "start");
+    const bool ok = gFc.requestMagMot(start);
+    Serial.println(start ? (ok ? F("compass motor test: PROPELLER WILL SPIN - hold the plane")
+                               : F("refused: armed, or no current sensor"))
+                         : F("compass motor test stopped"));
+#endif
 #if TELEM_UART == 2
   } else if (!strcmp(cmd, "wifi")) {
     if (a1 && !strcmp(a1, "ap")) {
@@ -805,6 +883,20 @@ void setup() {
   gBaroPresent = gBaro.begin();
   gRangePresent = gRange.begin();
   gAirspeedPresent = gAirspeed.begin();
+#if FC_REDUNDANCY
+  {
+    const hal::AxisMap imu2Axes = BACKUP_IMU_AXES;
+    const hal::AxisMap mag1Axes = BOOM_MAG_AXES;
+    gImu2Present = gImu2.begin(imu2Axes, BACKUP_IMU_ADDR);
+    gMag1Present = gMag1.begin(mag1Axes);
+    gBaro2Present = gBaro2.begin(0x76);
+    Serial.print(F("backup IMU ")); Serial.print(gImu2Present ? F("ok") : F("-"));
+    Serial.print(F("  boom compass ")); Serial.print(gMag1Present ? F("ok") : F("-"));
+    if (!gMag1Present && gMag1.foundP()) Serial.print(F(" (QMC5883P found - not supported)"));
+    Serial.print(F("  IMU compass ")); Serial.print(gImu2.magOk() ? F("ok") : F("-"));
+    Serial.print(F("  pitot baro ")); Serial.println(gBaro2Present ? F("ok") : F("-"));
+  }
+#endif
   gRc.begin(PIN_PPM);
 
   Serial.print(F("IMU ")); Serial.print(imuOk ? F("ok") : F("NOT FOUND"));
@@ -818,6 +910,14 @@ void setup() {
     gFc.applyParams();
     Serial.println(F("parameters loaded from flash"));
   }
+#if FC_REDUNDANCY
+  // No differential airspeed sensor but a pitot barometer: airspeed from the
+  // two barometers (the v1 build).
+  if (!gAirspeedPresent && gBaro2Present && gFc.params().as_src < 0.5f) {
+    gFc.params().as_src = 1.0f;
+    Serial.println(F("airspeed from the pitot barometer (as_src = 1)"));
+  }
+#endif
   gStoredMission = hal::loadMission(FC_MISSION_NONE);
   gLog.begin();
 

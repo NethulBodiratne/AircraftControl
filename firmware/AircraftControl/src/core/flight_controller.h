@@ -18,6 +18,7 @@
 #include "mixer.h"
 #include "params.h"
 #include "pid.h"
+#include "sensor_manager.h"
 
 namespace fc {
 
@@ -60,6 +61,28 @@ class FlightController {
   // Ground-station "glide": motor off, circle down and land, now.
   bool requestGlide();
   int avoidActive() const { return avoidKind_; }
+
+  // ---- redundant sensors (sensor_manager.h) ----
+  // Compass calibration: start, then turn the plane through every
+  // orientation; it finishes by itself (or call with start = false).
+  bool requestMagCal(bool start);
+  // Compass motor test (disarmed, propeller ON - hold the plane).
+  bool requestMagMot(bool start);
+  // Zero the two-barometer airspeed (as_src = 1); keep the pitot covered.
+  void requestAirspeedZero();
+#if FC_REDUNDANCY
+  const RedundancyStatus& redundancy() const { return smgr_.status(); }
+#endif
+  // The sensor readings the controller actually used last cycle (after the
+  // redundancy layer picked the healthy ones); raw is returned without it.
+  const FcSensorFrame& usedFrame(const FcSensorFrame& raw) const {
+#if FC_REDUNDANCY
+    (void)raw;
+    return sel_;
+#else
+    return raw;
+#endif
+  }
 
  private:
   enum YawMode { YAW_NONE, YAW_DAMPER, YAW_STEER };
@@ -113,6 +136,12 @@ class FlightController {
   bool rcEverSeen_;
   float batteryV_;
   float batteryA_;      // A from the current sensor, < 0 if none
+  uint32_t motorFailSinceMs_;  // high throttle with no current since
+  bool magYawInit_;
+#if FC_REDUNDANCY
+  SensorManager smgr_;
+  FcSensorFrame sel_;   // the frame after sensor selection
+#endif
   bool glideForced_;    // "glide" command: glide down even if glide_failsafe = 0
   uint32_t battLowSinceMs_, battCritSinceMs_;
   uint32_t faults_;

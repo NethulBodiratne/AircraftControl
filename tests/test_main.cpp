@@ -543,7 +543,90 @@ static void testGcsLinkRules() {
   CHECK(link.onLine(buf, 3300, cmd, sizeof(cmd)) == tlm::GCS_COMMAND && strcmp(cmd, "disarm") == 0);
 }
 
+// Redundancy layer: failover, frozen IMU, barometer backup, compass heading.
+static void testSensorManager() {
+  printf("Sensor manager: failover and compass heading\n");
+  fc::Params p;
+  fc::loadDefaultParams(p);
+  fc::SensorManager sm;
+  FcSensorFrame in, out;
+  memset(&in, 0, sizeof(in));
+  in.imu_ok = in.imu2_ok = 1;
+  in.accel[2] = in.accel2[2] = -9.81f;
+  in.baro_ok = in.baro2_ok = 1;
+  in.baro_pressure_pa = 100000.0f;
+  in.baro2_pa = 100080.0f;       // 80 Pa dynamic pressure
+  uint32_t t = 1000;
+  float v = 0.0f;
+  for (int i = 0; i < 4000; ++i, t += 5) {  // both IMUs alive, 20 s (noise differs)
+    in.gyro[0] = 0.001f * (i % 7);
+    in.gyro2[0] = 0.01f + 0.001f * (i % 5);   // backup has a 0.01 rad/s offset
+    in.imu_new = in.imu2_new = 1;
+    in.baro_new = in.baro2_new = (i % 4) == 0;
+    p.as_src = 1.0f;
+    sm.process(in, out, p, t, 0.005f, true, 0.0f, 0.0f);
+  }
+  CHECK(sm.status().imu_active == 1 && !sm.status().imu_disagree);
+  CHECK_NEAR(out.diff_pressure_pa, 80.0f, 0.5f);
+  CHECK(out.airspeed_ok == 1);
+  // Main IMU freezes: same numbers every sample, while the backup is alive.
+  const float frozen = in.gyro[0];
+  for (int i = 0; i < 60; ++i, t += 5) {
+    in.gyro[0] = frozen;
+    in.gyro2[0] = 0.01f + 0.001f * (i % 5);
+    sm.process(in, out, p, t, 0.005f, true, 0.0f, 0.0f);
+  }
+  CHECK(sm.status().imu_active == 2);
+  CHECK((sm.faultBits() & FC_FAULT_IMU_BACKUP) != 0);
+  CHECK_NEAR(out.gyro[0], in.gyro2[0] - 0.01f, 0.004f);  // offset removed: no jump
+  int ev = 0, sawBackup = 0;
+  while ((ev = sm.takeEvent(&v)) != 0) if (ev == fc::EV_IMU_BACKUP) sawBackup = 1;
+  CHECK(sawBackup);
+  // Latched in flight: the main IMU coming back does not flip it back.
+  for (int i = 0; i < 20; ++i, t += 5) {
+    in.gyro[0] = 0.001f * (i % 7);
+    sm.process(in, out, p, t, 0.005f, true, 0.0f, 0.0f);
+  }
+  CHECK(sm.status().imu_active == 2);
+  // Static barometer lost: pitot barometer minus the held dynamic pressure.
+  in.baro_ok = 0;
+  for (int i = 0; i < 10; ++i, t += 5) sm.process(in, out, p, t, 0.005f, true, 0.0f, 0.0f);
+  CHECK(sm.status().baro_src == 2 && out.baro_ok == 1 && out.airspeed_ok == 0);
+  CHECK_NEAR(out.baro_pressure_pa, 100000.0f, 3.0f);
+  // Compass: calibrated field, heading 90 deg (nose east): body field is
+  // (0, -Bn, Bd); the backup compass sees the same.
+  fc::SensorManager sm2;
+  p.mag_field = 0.5f;
+  memset(&in, 0, sizeof(in));
+  in.imu_ok = 1; in.accel[2] = -9.81f; in.baro_ok = 1; in.baro_pressure_pa = 100000.0f;
+  in.mag1_ok = in.mag2_ok = 1;
+  const float bn = 0.2f, bd = sqrtf(0.25f - 0.04f);
+  in.mag1[0] = 0.0f; in.mag1[1] = -bn; in.mag1[2] = bd;
+  memcpy(in.mag2, in.mag1, sizeof(in.mag1));
+  for (int i = 0; i < 20; ++i, t += 20) {
+    in.imu_new = in.mag1_new = in.mag2_new = 1;
+    sm2.process(in, out, p, t, 0.02f, false, 0.0f, 0.0f);
+  }
+  CHECK(sm2.headingValid());
+  CHECK_NEAR(sm2.heading(), 1.5708f, 0.01f);
+  // Same heading with the plane pitched 20 deg nose up (tilt compensation).
+  const float th = 0.349f;
+  // NED field (0, Bn, Bd) for yaw 90; body = Ry(th)^T * Rz(90)^T * ned
+  const float m0 = 0.0f, m1 = -bn, m2 = bd;            // after yaw
+  in.mag1[0] = cosf(th) * m0 - sinf(th) * m2;
+  in.mag1[1] = m1;
+  in.mag1[2] = sinf(th) * m0 + cosf(th) * m2;
+  memcpy(in.mag2, in.mag1, sizeof(in.mag1));
+  for (int i = 0; i < 5; ++i, t += 20) sm2.process(in, out, p, t, 0.02f, false, 0.0f, th);
+  CHECK_NEAR(sm2.heading(), 1.5708f, 0.01f);
+  // A magnet near the boom compass: field strength wrong -> backup used.
+  in.mag1[2] += 0.3f;
+  for (int i = 0; i < 5; ++i, t += 20) sm2.process(in, out, p, t, 0.02f, false, 0.0f, th);
+  CHECK(sm2.status().mag_active == 2);
+}
+
 int main() {
+  testSensorManager();
   testPidDampingSign();
   testMixerConventions();
   testAttitudeEstimator();

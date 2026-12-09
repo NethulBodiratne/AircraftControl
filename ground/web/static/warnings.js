@@ -229,7 +229,10 @@ function collectAlerts() {
   const map = { 0: ["warning", "IMU FAILURE", "I M U failure"], 1: ["caution", "Barometer failed", "Barometer failed"], 2: ["caution", "Rangefinder failed", "Rangefinder failed"],
     3: ["caution", "Airspeed sensor failed", "Airspeed sensor failed"], 6: ["warning", "PILOT CONTROL LOST — failsafe landing", "Control lost"],
     7: ["warning", "ATTITUDE UPSET — recovering", "Upset"], 8: ["warning", "TAKE-OFF ABORTED", "Take off aborted"],
-    9: ["caution", "Maximum flight time — landing", "Flight time. Landing."], 10: ["warning", "PARAMETER SET INVALID", "Configuration"], 11: ["caution", "Not level enough to calibrate/arm", "Not level"] };
+    9: ["caution", "Maximum flight time — landing", "Flight time. Landing."], 10: ["warning", "PARAMETER SET INVALID", "Configuration"], 11: ["caution", "Not level enough to calibrate/arm", "Not level"],
+    13: ["caution", "Main IMU failed — flying on the BACKUP IMU", "Backup I M U"], 14: ["caution", "Static barometer failed — altitude from the pitot barometer", "Backup barometer"],
+    15: ["info", "No usable compass — heading on the gyro only", null], 16: ["warning", "MOTOR FAILURE — gliding down", "Motor failure"],
+    17: ["caution", "Redundant sensors disagree — check before flying", "Sensors disagree"] };
   for (const [bit, [lvl, text, voice]] of Object.entries(map)) if (f & (1 << bit)) add("f" + bit, lvl, text, voice ? { say: voice, every: 10 } : {});
   if (phase === "EMLAND") {
     const out = msg("OUT"), gliding = out && out.throttle < 0.02;

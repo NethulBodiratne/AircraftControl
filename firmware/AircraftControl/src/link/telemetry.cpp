@@ -306,6 +306,35 @@ size_t encodeSpd(char* buf, size_t cap, const FcStatus& s, const fc::CalStatus& 
   return w.finish();
 }
 
+size_t encodeRed(char* buf, size_t cap, const FcStatus& s,
+                 const fc::RedundancyStatus& r, float asSrc) {
+  FrameWriter w(buf, cap);
+  w.begin("RED");
+  w.addUInt(s.time_ms);
+  w.addUInt(r.imu_active);
+  w.addUInt(r.imu1_ok);
+  w.addUInt(r.imu2_ok ? 1 : (r.imu2_present ? 0 : 2));   // 2 = not fitted
+  w.addUInt(r.imu_disagree);
+  w.addFloat(r.gyro_diff_dps, 1);
+  w.addUInt(r.baro_src);
+  w.addUInt(r.baro1_ok);
+  w.addUInt(r.baro2_ok ? 1 : (r.baro2_present ? 0 : 2));
+  w.addUInt(asSrc > 0.5f ? 1 : 0);
+  w.addUInt(r.mag_active);
+  w.addUInt(r.mag1_ok);
+  w.addUInt(r.mag2_ok);
+  w.addFloat(r.mag1_norm, 2);
+  w.addFloat(r.mag2_norm, 2);
+  w.addFloat(r.mag_hdg_deg, 1);
+  w.addFloat(r.mag_hdg_diff_deg, 1);
+  w.addUInt(r.mag_disagree);
+  w.addUInt(r.magcal);
+  w.addUInt(r.magcal_pct);
+  w.addUInt(r.magmot);
+  w.addUInt(r.magmot_pct);
+  return w.finish();
+}
+
 size_t encodeEvt(char* buf, size_t cap, uint32_t timeMs, uint8_t level,
                  const char* text) {
   FrameWriter w(buf, cap);
@@ -333,9 +362,9 @@ Scheduler::Scheduler() {
 
 void Scheduler::setProfile(Profile p) {
   //                              SYS  ATT  ALT  OUT  IMU   RC   SEN   CAL   SPD
-  static const uint16_t radio[] = {500, 100, 200, 200, 200, 500, 1000, 1000, 2000};
-  static const uint16_t usb[]   = {250,  40, 100, 100,  40, 200,  500,  500, 1000};
-  static const uint16_t save[]  = {1000, 250, 500, 1000, 2000, 2000, 4000, 4000, 4000};
+  static const uint16_t radio[] = {500, 100, 200, 200, 200, 500, 1000, 1000, 2000, 1000};
+  static const uint16_t usb[]   = {250,  40, 100, 100,  40, 200,  500,  500, 1000,  500};
+  static const uint16_t save[]  = {1000, 250, 500, 1000, 2000, 2000, 4000, 4000, 4000, 4000};
   const uint16_t* t = (p == PROFILE_USB) ? usb : (p == PROFILE_SAVE) ? save : radio;
   for (int i = 0; i < MSG_COUNT; ++i) interval_[i] = t[i];
 }

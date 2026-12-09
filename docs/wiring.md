@@ -20,7 +20,7 @@ All recommended sensors are **3.3 V** parts and the ESP32 boards are
 | A0 | Battery divider midpoint | 47 kΩ from battery +, 10 kΩ to GND |
 | A1 / A2 / A3 | Mission DIP switches → GND | bit 0 / 1 / 2 |
 | A6 | Current sensor (optional) | ≤ 3.3 V |
-| A4 / A5 | I2C SDA / SCL | BMP581, TF‑Luna, MS4525DO |
+| A4 / A5 | I2C SDA / SCL | BMP581, TF‑Luna, MS4525DO, ICM‑20948 backup IMU, BMP280 pitot barometer, QMC5883L boom compass |
 | 3V3, GND | Sensor power | |
 | on‑board RGB (red) | Error LED | |
 
@@ -57,6 +57,21 @@ The mission is picked with the console (`mission 3`) and saved in flash.
   (address 0x10). It needs a 5 V supply; its I/O is 3.3 V.
 * **BMP581**: address 0x47 (the driver also tries 0x46).
 * **ICM‑42688‑P on I2C** (XIAO): address 0x68 (AP_AD0 low).
+* **Redundant sensors** (all on the same I2C bus, all optional; see
+  [redundancy.md](redundancy.md)):
+  * **ICM‑20948 backup IMU**: address **0x69** (AD0 high) so it never
+    clashes with an I2C main IMU; its compass (AK09916) appears at 0x0C.
+    Mount it on the FC shelf next to the main IMU, axes parallel.
+  * **BMP280 pitot barometer**: address 0x76 (the driver also tries 0x77).
+    Its port goes to the pitot tube with a short silicone tube; seal it with
+    a drop of silicone so the only air path is the tube.
+  * **QMC5883L boom compass**: address 0x0D, inside the tail boom ≥ 25 cm
+    behind the battery and ESC wires. Run SDA/SCL as two twisted pairs (each
+    with a ground) and use 2.2 kΩ pull-ups at the flight controller; at
+    40–60 cm the bus is still fine at 400 kHz. Boards sold as "QMC5883L" are
+    sometimes a QMC5883P (address 0x2C) — the boot message says so.
+  * Any of these may be mounted on edge or upside down: set
+    `BACKUP_IMU_AXES` / `BOOM_MAG_AXES` in `board_config.h` (hal/orient.h).
 * **Power**: the Arduino Nano ESP32 takes **6–21 V on VIN**, so feed it
   straight from the 3S pack (through the avionics fuse); 5 V on VIN is below
   its range. The XIAO ESP32-S3 and DevKit boards take 5 V on their 5V pin.

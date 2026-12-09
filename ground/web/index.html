@@ -165,6 +165,24 @@
       <div class="card span-all"><table class="t" id="imu-table"></table></div>
     </div>
 
+    <div class="panel grid2" data-tab="redundancy">
+      <div class="card intro"><h3>Redundant sensors</h3><p class="note">The plane carries a <b>backup IMU</b> (a different chip from the main one), a <b>second barometer</b> on the pitot tube and <b>two compasses</b> (one in the tail boom, away from the power wires, and one inside the backup IMU). All of them stay on and are compared continuously. A sensor that stops, freezes or reads impossible values is dropped at once and the other takes over without a jump. When two healthy sensors simply disagree, the flight controller cannot know which is right: it keeps the main one, reports it here and refuses to arm.</p></div>
+      <div class="card"><h3>Which sensor is in use</h3><div class="kv" id="red-kv"></div></div>
+      <div class="card"><h3>Compass</h3>
+        <p class="note" id="magcal-state">—</p>
+        <div class="bar" style="height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin:6px 0"><div id="magcal-bar" style="height:100%;width:0;background:var(--ok, #2ea043)"></div></div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <button id="btn-magcal">Calibrate compass</button><button class="small" id="btn-magcal-stop">Finish now</button>
+          <button id="btn-magmot" class="warnbtn">Motor test (prop spins)</button><button class="small" id="btn-magmot-stop">Stop</button>
+          <button id="btn-aszero">Zero airspeed</button>
+        </div>
+        <p class="note"><b>Calibrate</b> away from cars and steel: press it, then turn the plane slowly through every direction — nose up, nose down, each wingtip down, upside down — for about 20 s. It finishes by itself. <b>Motor test</b> (after calibrating, with the current sensor fitted) learns how much the motor current bends each compass. <b>Zero airspeed</b>: cover the pitot tip, no wind, 3 s.</p>
+      </div>
+      <div class="card"><h3>Gyro difference, main vs backup IMU</h3><div class="chart" data-chart="gyrodiff"></div></div>
+      <div class="card"><h3>Heading difference between the compasses</h3><div class="chart" data-chart="hdgdiff"></div></div>
+      <div class="card span-all"><h3>Heading: estimate vs compass</h3><div class="chart" data-chart="hdg"></div></div>
+    </div>
+
     <div class="panel grid2" data-tab="altitude">
       <div class="card intro"><h3>Altitude & barometer — BMP581 <span class="tag" id="baro-tag">—</span></h3><p class="note">Altitude is fused from the barometer, the accelerometer and (near the ground) the rangefinder, and is relative to the take-off point. <b>AGL</b> is height above the ground right below the plane. The barometer is affected by wind blowing on the static port, so small jumps at speed are normal.</p></div>
       <div class="card"><h3>Altitude, setpoint, AGL (m)</h3><div class="chart tall" data-chart="alt"></div></div>

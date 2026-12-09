@@ -47,6 +47,11 @@ void FlightController::begin() {
   rcHealthy_ = rcEverSeen_ = false;
   batteryV_ = 0.0f;
   batteryA_ = -1.0f;
+  motorFailSinceMs_ = 0;
+  magYawInit_ = false;
+#if FC_REDUNDANCY
+  smgr_.reset();
+#endif
   glideForced_ = false;
   battLowSinceMs_ = battCritSinceMs_ = 0;
   faults_ = 0;
@@ -188,6 +193,40 @@ void FlightController::applyAvoidance() {
   }
 }
 
+bool FlightController::requestMagCal(bool start) {
+#if FC_REDUNDANCY
+  if (start) {
+    if (armed_) return false;
+    smgr_.startMagCal();
+    return true;
+  }
+  if (smgr_.magCalRunning()) return smgr_.finishMagCal(p_);
+#else
+  (void)start;
+#endif
+  return false;
+}
+
+bool FlightController::requestMagMot(bool start) {
+#if FC_REDUNDANCY
+  if (!start) {
+    smgr_.abortMagMot();
+    return true;
+  }
+  if (armed_) return false;
+  return smgr_.startMagMot(batteryA_ >= 0.0f);
+#else
+  (void)start;
+  return false;
+#endif
+}
+
+void FlightController::requestAirspeedZero() {
+#if FC_REDUNDANCY
+  smgr_.startAirspeedZero(nowMs_, 3000);
+#endif
+}
+
 bool FlightController::requestGlide() {
   if (!armed_ || !airborne_) {
     emit(EV_GLIDE_REFUSED);
@@ -240,7 +279,7 @@ void FlightController::resetControllers() {
 // ---------------------------------------------------------------------------
 // Main cycle
 // ---------------------------------------------------------------------------
-void FlightController::update(const FcSensorFrame& s, uint32_t nowUs,
+void FlightController::update(const FcSensorFrame& raw, uint32_t nowUs,
                               FcOutputs& out) {
   float dt;
   if (firstUpdate_) {
@@ -254,6 +293,22 @@ void FlightController::update(const FcSensorFrame& s, uint32_t nowUs,
   nowMs_ = nowUs / 1000u;
   const float dtMs = dt * 1000.0f;
   dt = clampf(dt, 0.0005f, 0.05f);
+
+#if FC_REDUNDANCY
+  // Pick healthy sensors, cross-check the redundant ones.
+  smgr_.process(raw, sel_, p_, nowMs_, dt, airborne_, att_.roll(), att_.pitch());
+  float evValue = 0.0f;
+  for (int ev = smgr_.takeEvent(&evValue); ev != 0; ev = smgr_.takeEvent(&evValue))
+    emit(static_cast<EventId>(ev), evValue);
+  faults_ &= ~static_cast<uint32_t>(FC_FAULT_IMU_BACKUP | FC_FAULT_BARO_BACKUP |
+                                    FC_FAULT_DISAGREE | FC_FAULT_MAG);
+  faults_ |= smgr_.faultBits();
+  if (p_.mag_use > 0.5f && p_.mag_field > 0.05f && !smgr_.headingValid())
+    faults_ |= FC_FAULT_MAG;
+  const FcSensorFrame& s = sel_;
+#else
+  const FcSensorFrame& s = raw;
+#endif
 
   updateHealth(s);
   updateEstimates(s, dt);
@@ -271,6 +326,17 @@ void FlightController::update(const FcSensorFrame& s, uint32_t nowUs,
   runInflightCal(dt, e);
   memset(&out, 0, sizeof(out));
   mix(p_, e, armed_, out);
+#if FC_REDUNDANCY
+  if (smgr_.magMotRunning()) {
+    if (armed_) {
+      smgr_.abortMagMot();
+    } else {  // compass motor test drives the motor while disarmed
+      out.throttle = smgr_.magmotThrottle();
+      out.servo_us[SERVO_ESC] = static_cast<uint16_t>(
+          p_.esc_min_us + out.throttle * (p_.esc_max_us - p_.esc_min_us) + 0.5f);
+    }
+  }
+#endif
   updateLeds(out);
   fillStatus(s, dtMs);
 }
@@ -394,6 +460,16 @@ void FlightController::updateEstimates(const FcSensorFrame& s, float dt) {
     float vComp = airspeed_;
     if (vComp < 0.0f && airborne_) vComp = p_.cruise_speed_mps;
     att_.update(gyro_, accel_, vComp, dt);
+#if FC_REDUNDANCY
+    // Magnetometer heading: snap on the first fix, follow it quickly while
+    // disarmed (the plane is being carried about), then only a slow pull in
+    // flight so a bad sample cannot swing the heading.
+    if (smgr_.headingValid()) {
+      if (!magYawInit_ && !airborne_) att_.snapYaw(smgr_.heading());
+      else att_.correctYaw(smgr_.heading(), armed_ ? p_.mag_gain : 2.0f, dt);
+      magYawInit_ = true;
+    }
+#endif
   }
 
   // Vertical acceleration (earth frame, up +, gravity removed).
@@ -453,6 +529,7 @@ void FlightController::runCalibration(const FcSensorFrame& s) {
   if (phase_ != FC_PHASE_CALIBRATING) {
     setPhase(FC_PHASE_CALIBRATING);
     emit(EV_CALIB_START);
+    if (p_.as_src > 0.5f) requestAirspeedZero();
     calibStartMs_ = nowMs_;
     calibCount_ = 0;
     calibPressureCount_ = 0;
@@ -499,6 +576,7 @@ void FlightController::runCalibration(const FcSensorFrame& s) {
     att_.reset();
     att_.setGains(p_.att_kp, p_.att_ki);
     att_.initFromAccel(a);
+    magYawInit_ = false;
     const float an = sqrtf(sqf(a[0]) + sqf(a[1]) + sqf(a[2]));
     const float cosTilt = an > 0.1f ? -a[2] / an : 0.0f;
     tiltAtCalibDeg_ = acosf(clampf(cosTilt, -1.0f, 1.0f)) * kRadToDeg;
@@ -589,6 +667,23 @@ void FlightController::runSafetyChecks(const FcSensorFrame& s) {
     }
   }
   if ((faults_ & FC_FAULT_BATTERY_LOW) && airborne_) missionTimeUp_ = true;
+
+  // ---- Motor / ESC failure: throttle up, but the pack gives no current ----
+  if (armed_ && airborne_ && p_.motor_fail_a > 0.0f && batteryA_ >= 0.0f &&
+      st_.throttle > 0.5f && batteryA_ < p_.motor_fail_a) {
+    if (motorFailSinceMs_ == 0) motorFailSinceMs_ = nowMs_;
+    if (nowMs_ - motorFailSinceMs_ > 2000u && !(faults_ & FC_FAULT_MOTOR)) {
+      faults_ |= FC_FAULT_MOTOR;
+      emit(EV_MOTOR_FAIL, batteryA_);
+      glideForced_ = true;  // no thrust: glide down, never try to climb
+      avoidKind_ = 0;
+      if (phase_ != FC_PHASE_EMERGENCY_LAND && phase_ != FC_PHASE_FLARE &&
+          phase_ != FC_PHASE_GLIDE_FAILSAFE)
+        enterEmergencyLand();
+    }
+  } else {
+    motorFailSinceMs_ = 0;
+  }
 
   // ---- Barometer lost in the air: altitude would drift, land now ----
   if (airborne_ && !baroHealthy_ && phase_ != FC_PHASE_EMERGENCY_LAND &&
@@ -756,6 +851,17 @@ bool FlightController::tryArm(const FcSensorFrame& s) {
   // fine, so the threshold is generous.)
   const float gyroMag = sqrtf(sqf(gyro_[0]) + sqf(gyro_[1]) + sqf(gyro_[2]));
   if (gyroMag > 0.35f) reasons |= FC_FAULT_UPSET;  // moving
+#if FC_REDUNDANCY
+  // Redundancy must be intact before take-off: never start on the backup,
+  // with a dead backup that was fitted, or with sensors that disagree.
+  {
+    const RedundancyStatus& r = smgr_.status();
+    if (r.imu_active == 2 || (r.imu2_present && !r.imu2_ok)) reasons |= FC_FAULT_IMU_BACKUP;
+    if (r.baro_src == 2 || (r.baro2_present && !r.baro2_ok)) reasons |= FC_FAULT_BARO_BACKUP;
+    if (r.imu_disagree || r.mag_disagree) reasons |= FC_FAULT_DISAGREE;
+    if (smgr_.magCalRunning() || smgr_.magMotRunning()) reasons |= FC_FAULT_CONFIG;
+  }
+#endif
 
   if (reasons) {
     emit(EV_ARM_REFUSED, static_cast<float>(reasons));
@@ -778,7 +884,7 @@ bool FlightController::tryArm(const FcSensorFrame& s) {
   faults_ &= ~static_cast<uint32_t>(FC_FAULT_TAKEOFF_ABORT | FC_FAULT_UPSET |
                                     FC_FAULT_FLIGHT_TIME | FC_FAULT_RC_LOST |
                                     FC_FAULT_BARO | FC_FAULT_RANGE |
-                                    FC_FAULT_AIRSPEED);
+                                    FC_FAULT_AIRSPEED | FC_FAULT_MOTOR);
   resetControllers();
   emit(EV_ARMED, static_cast<float>(mission_));
   setPhase(FC_PHASE_ARMING);

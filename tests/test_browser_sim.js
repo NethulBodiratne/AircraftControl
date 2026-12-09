@@ -40,7 +40,7 @@ async function treeOnClimbOut(auto) {
 }
 
 let fails = 0;
-const check = (c, what) => { if (!c) { fails++; console.log("  FAIL", what); } };
+const check = (c, what) => { if (!c) { fails++; console.log("  FAIL", what); } else if (process.env.VERBOSE) console.log("  ok  ", what); };
 
 // 1. JS decoder vs C++ encoder
 const sample = path.join(ROOT, "build", "telemetry_sample");
@@ -74,6 +74,7 @@ async function fly(mission, cal, opts, seconds) {
   return { phases, evts, crash, last, sim };
 }
 
+const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
 (async () => {
   const c = await fly(3, 0, {}, 200);
   check(!c.crash && c.phases.includes("CRUISE") && c.phases.includes("ROLLOUT") && !c.last.SYS.armed,
@@ -146,6 +147,92 @@ async function fly(mission, cal, opts, seconds) {
     const s = st.SPD;
     check(!crash && s && s.n === 5 && s.cruise_speed >= s.v1 - 0.5 && s.cruise_speed <= s.v5 + 0.5 && st.CAL.speed_best > 0,
       "best cruise speed sweep: " + JSON.stringify(s) + " crash " + crash);
+  }
+  // ---- redundant sensors ----
+  const rig = async (opts) => {
+    const r = { st: {}, evts: [], crash: null, phases: [] };
+    r.sim = await BrowserSim.create((l) => {
+      const [t, d] = Protocol.parseLine(l); r.st[t] = d;
+      if (t === "EVT") r.evts.push(d.text);
+      if (t === "SYS" && r.phases[r.phases.length - 1] !== d.phase) r.phases.push(d.phase);
+    }, (e) => { r.crash = e.text; });
+    if (opts) r.sim.setOptions(opts);
+    let hb = 0;
+    r.run = (sec, each) => { for (let i = 0; i < sec * 20; i++) { r.sim.advance(0.05); if (i % 10 === 0) r.sim.rx(Protocol.heartbeat(hb++)); if (each) each(); } };
+    r.cmd = (c) => r.sim.rx(Protocol.command(c));
+    r.p = (n) => r.sim._param(n);
+    r.yawTruth = () => ((r.sim.ac.euler()[2] / D2R) + 360) % 360;
+    return r;
+  };
+  const angDiff = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
+  const D2R = Math.PI / 180;
+  {
+    // compass calibration + motor test, then the compass heading is used
+    const r = await rig();
+    r.run(3); r.cmd("magcal start"); r.run(30);
+    const red = r.st.RED;
+    check(red && red.magcal === 2 && Math.abs(r.p("mag_field") - 0.49) < 0.05 && Math.abs(r.p("mag1_ox") - 0.03) < 0.01 && Math.abs(r.p("mag2_oy") - 0.05) < 0.01,
+      `compass calibration: state ${red && red.magcal}, field ${r.p("mag_field").toFixed(3)} G, boom offset x ${r.p("mag1_ox").toFixed(3)}, backup offset y ${r.p("mag2_oy").toFixed(3)}`);
+    r.run(5);
+    check(r.st.RED.mag_act === 1 && angDiff(r.st.RED.mag_hdg, r.yawTruth()) < 4 && angDiff(r.st.ATT.yaw, r.yawTruth()) < 4,
+      `compass heading in use: compass ${fmtN(r.st.RED.mag_hdg)}°, estimate ${fmtN(r.st.ATT.yaw)}°, truth ${fmtN(r.yawTruth())}°`);
+    r.cmd("magmot start"); r.run(16);
+    const c2 = r.p("mag2_cx"), c1 = Math.hypot(r.p("mag1_cx"), r.p("mag1_cy"), r.p("mag1_cz"));
+    check(r.st.RED.magmot === 2 && Math.abs(c2 - 2e-3) < 6e-4 && c1 < 1e-3,
+      `compass motor test: backup cx ${c2.toExponential(2)} G/A (true 2.0e-3), boom |c| ${c1.toExponential(2)} (true 4e-4), state ${r.st.RED.magmot}`);
+    // A magnet near the boom compass: rejected, the backup compass takes over
+    r.sim.setOptions({ fail: { magNoise: true } }); r.run(6);
+    check(r.st.RED.mag1_ok === 0 && r.st.RED.mag_act === 2, `magnet near the boom compass: boom ok ${r.st.RED.mag1_ok}, compass in use ${r.st.RED.mag_act}`);
+    r.sim.setOptions({ fail: { magNoise: false } });
+  }
+  {
+    // main IMU freezes in flight: backup takes over, the flight goes on
+    const r = await rig();
+    r.run(3); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(30);
+    r.sim.setOptions({ fail: { imuFreeze: true } }); r.run(25);
+    const ok = !r.crash && r.st.RED.imu_act === 2 && r.st.SYS.armed && /CRUISE|ORBIT/.test(r.st.SYS.phase) && (r.st.SYS.faults & (1 << 13)) &&
+      r.evts.some((e) => /backup IMU/.test(e)) && Math.abs(r.st.ATT.roll - r.sim.ac.euler()[0] / D2R) < 5;
+    check(ok, `main IMU frozen in flight: imu ${r.st.RED.imu_act}, phase ${r.st.SYS.phase}, roll est ${fmtN(r.st.ATT.roll)} vs ${fmtN(r.sim.ac.euler()[0] / D2R)}, crash ${r.crash}`);
+  }
+  {
+    // without a backup IMU an IMU failure still ends in the motor-off glide
+    const r = await rig({ fitImu2: false });
+    r.run(3); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(30);
+    r.sim.setOptions({ fail: { imu: true } }); r.run(3);
+    check(r.st.SYS.phase === "GLIDEFS", `no backup IMU: IMU loss -> ${r.st.SYS.phase}`);
+  }
+  {
+    // static barometer fails in flight: the pitot barometer keeps the altitude
+    const r = await rig();
+    r.run(3); r.cmd("set target_alt_m 25"); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(35);
+    r.sim.setOptions({ fail: { baro: true } }); r.run(30);
+    const h = -r.sim.ac.pos[2];
+    check(!r.crash && r.st.RED.baro_src === 2 && /CRUISE|ORBIT/.test(r.st.SYS.phase) && Math.abs(h - 25) < 6,
+      `static barometer lost: altitude from ${r.st.RED.baro_src}, phase ${r.st.SYS.phase}, true height ${h.toFixed(1)} m (target 25)`);
+  }
+  {
+    // airspeed from the two barometers (no differential sensor)
+    const r = await rig({ fitAirspeed: false });
+    r.run(3); r.cmd("set as_src 1"); r.run(0.5); r.cmd("calib"); r.run(8);
+    r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(40);
+    const v = r.st.ALT.airspeed, vt = r.sim.ac.aero.V;
+    check(Math.abs(r.p("as_zero_pa") - r.sim.baro2Offset) < 6 && Math.abs(v - vt) < 1.5,
+      `two-barometer airspeed: zero ${r.p("as_zero_pa").toFixed(1)} Pa (true ${r.sim.baro2Offset.toFixed(1)}), airspeed ${fmtN(v)} vs true ${vt.toFixed(1)} m/s`);
+  }
+  {
+    // motor failure: no current at high throttle -> glide down and land
+    const r = await rig();
+    r.run(3); r.cmd("set target_alt_m 25"); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(35);
+    r.sim.setOptions({ fail: { motor: true } }); r.run(8);
+    const detected = (r.st.SYS.faults & (1 << 16)) && r.st.SYS.phase === "EMLAND";
+    for (let i = 0; i < 120 && r.st.SYS.armed; i++) r.run(1);
+    check(detected && !r.crash && !r.st.SYS.armed, `motor failure detected (${detected ? "yes" : "no"}), glide landing, crash ${r.crash}`);
+  }
+  {
+    // a dead backup IMU blocks arming
+    const r = await rig();
+    r.run(3); r.sim.setOptions({ fail: { imu2: true } }); r.run(1); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(3);
+    check(!r.st.SYS.armed && r.evts.some((e) => /arming refused/.test(e)), "arming refused with a failed backup IMU");
   }
   const noAvoid = await treeOnClimbOut(false);
   check(noAvoid.crash && /tree/.test(noAvoid.crash), "tree on the climb-out is hit without avoidance: " + noAvoid.crash);

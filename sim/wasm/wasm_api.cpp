@@ -118,6 +118,8 @@ void command(char* line) {
     reply("  params | get NAME | set NAME VALUE | save | defaults | aszero");
     reply("  avoid climb|left|right|off");
   reply("  glide                     motor off, circle down and land");
+  reply("  magcal start|stop         compass calibration (turn the plane around)");
+  reply("  magmot start|stop         compass motor test (propeller spins)");
   reply("  powersave on|off          minimum sensor and telemetry rates");
   } else if (eq(cmd, "status")) {
     const FcStatus& s = gFc.status();
@@ -210,7 +212,20 @@ void command(char* line) {
     const int k = eq(argv[1], "climb") ? 1 : eq(argv[1], "left") ? 2 : eq(argv[1], "right") ? 3 : 0;
     reply(gFc.requestAvoid(k) ? "avoid ok" : "avoid refused");
   } else if (eq(cmd, "aszero")) {
-    reply("airspeed zeroed");
+    gFc.requestAirspeedZero();
+    reply("zeroing airspeed for 3 s");
+  } else if (eq(cmd, "magcal") && argv[1]) {
+    const bool start = eq(argv[1], "start");
+    const bool ok = gFc.requestMagCal(start);
+    reply(start ? (ok ? "compass calibration: turn the plane through every orientation"
+                      : "refused while armed")
+                : (ok ? "compass calibrated" : "compass calibration failed"));
+  } else if (eq(cmd, "magmot") && argv[1]) {
+    const bool start = eq(argv[1], "start");
+    const bool ok = gFc.requestMagMot(start);
+    reply(start ? (ok ? "compass motor test: propeller spins up - hold the plane"
+                      : "refused: armed, or no current sensor")
+                : "compass motor test stopped");
   } else if (eq(cmd, "tlm") || eq(cmd, "wifi") || eq(cmd, "servotest") || eq(cmd, "sensors")) {
     reply("not needed in the simulator");
   } else {
@@ -265,6 +280,25 @@ EXPORT void fc_set_current(float a, int ok) {
   gFrame.battery_a = a;
   gFrame.current_ok = ok ? 1 : 0;
 }
+// Redundant sensors (sensor_manager.h).
+EXPORT void fc_set_imu2(float gx, float gy, float gz, float ax, float ay, float az, int ok, int isNew) {
+  gFrame.gyro2[0] = gx; gFrame.gyro2[1] = gy; gFrame.gyro2[2] = gz;
+  gFrame.accel2[0] = ax; gFrame.accel2[1] = ay; gFrame.accel2[2] = az;
+  gFrame.imu2_ok = ok ? 1 : 0;
+  gFrame.imu2_new = isNew ? 1 : 0;
+}
+EXPORT void fc_set_mag(int which, float x, float y, float z, int ok, int isNew) {
+  float* m = which == 2 ? gFrame.mag2 : gFrame.mag1;
+  m[0] = x; m[1] = y; m[2] = z;
+  if (which == 2) { gFrame.mag2_ok = ok ? 1 : 0; gFrame.mag2_new = isNew ? 1 : 0; }
+  else { gFrame.mag1_ok = ok ? 1 : 0; gFrame.mag1_new = isNew ? 1 : 0; }
+}
+EXPORT void fc_set_baro2(float pa, int ok, int isNew) {
+  gFrame.baro2_pa = pa;
+  gFrame.baro2_ok = ok ? 1 : 0;
+  gFrame.baro2_new = isNew ? 1 : 0;
+}
+
 EXPORT void fc_set_battery(float v, int ok) {
   gFrame.battery_v = v * gFc.params().batt_scale;
   gFrame.battery_ok = ok ? 1 : 0;
@@ -324,11 +358,13 @@ EXPORT int fc_tlm(int msg, float cpuPct) {
     case tlm::MSG_OUT: return static_cast<int>(tlm::encodeOut(gIo, c, st, gOut));
     case tlm::MSG_IMU: return static_cast<int>(tlm::encodeImu(gIo, c, st, gFrame));
     case tlm::MSG_RC: return static_cast<int>(tlm::encodeRc(gIo, c, st, gFrame));
-    case tlm::MSG_SEN: return static_cast<int>(tlm::encodeSen(gIo, c, st, gFrame));
+    case tlm::MSG_SEN: return static_cast<int>(tlm::encodeSen(gIo, c, st, gFc.usedFrame(gFrame)));
     case tlm::MSG_CAL: return static_cast<int>(tlm::encodeCal(gIo, c, st, gFc.calStatus()));
     case tlm::MSG_SPD:
       return static_cast<int>(tlm::encodeSpd(gIo, c, st, gFc.calStatus(), gFc.params().cruise_obj,
                                              gFc.params().cruise_speed_mps));
+    case tlm::MSG_RED:
+      return static_cast<int>(tlm::encodeRed(gIo, c, st, gFc.redundancy(), gFc.params().as_src));
     default: return 0;
   }
 }

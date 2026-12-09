@@ -25,13 +25,15 @@ const SIMFIELDS = [
     ["wind", "Wind (m/s)", "range", 0, 10, 0.5], ["windDir", "Wind from (°)", "range", 0, 359, 5],
     ["turbulence", "Turbulence (0–3)", "range", 0, 3, 1]]],
   ["Sensors fitted", [
-    ["fitAirspeed", "Airspeed (pitot)", "check"], ["fitCurrent", "Current sensor", "check"], ["fitRange", "Rangefinder", "check"], ["fitGps", "GPS (not in v1)", "check"],
+    ["fitAirspeed", "Airspeed (differential sensor)", "check"], ["fitPitotBaro", "Pitot barometer", "check"], ["fitImu2", "Backup IMU", "check"], ["fitMags", "Two compasses", "check"], ["fitCurrent", "Current sensor", "check"], ["fitRange", "Rangefinder", "check"], ["fitGps", "GPS (not in v1)", "check"],
     ["fitEsc", "ESC telemetry (RPM)", "check"], ["detector", "Camera + obstacle detector", "check"],
     ["obstacles", "Obstacles", "select", ["none", "field", "path"], ["none", "around the field", "+ a tree on the climb-out"]]]],
   ["Failures (inject now)", [
     ["fail.imu", "IMU", "check"], ["fail.baro", "Barometer", "check"], ["fail.range", "Rangefinder", "check"],
     ["fail.airspeed", "Airspeed", "check"], ["fail.gps", "GPS", "check"], ["fail.motor", "Motor", "check"],
-    ["fail.link", "Telemetry link (out of range)", "check"]]],
+    ["fail.link", "Telemetry link (out of range)", "check"],
+    ["fail.imuFreeze", "Main IMU freezes (stuck values)", "check"], ["fail.imu2", "Backup IMU", "check"], ["fail.baro2", "Pitot barometer", "check"],
+    ["fail.mag1", "Boom compass", "check"], ["fail.mag2", "Backup compass", "check"], ["fail.magNoise", "Magnet near the boom compass", "check"]]],
   ["This plane differs from the model", [
     ["massScale", "Mass ×", "range", 0.6, 1.8, 0.05], ["cgShift", "CG moved aft (cm)", "range", -4, 5, 0.5],
     ["ailEffect", "Aileron effect ×", "range", 0.3, 1.6, 0.05], ["elevEffect", "Elevator effect ×", "range", 0.3, 1.6, 0.05],
