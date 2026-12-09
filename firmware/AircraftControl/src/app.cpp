@@ -1000,7 +1000,9 @@ void loop() {
     if (gRangePresent) gRange.setFrameRate(idle ? 5 : 100);
 #if defined(ARDUINO_ARCH_ESP32)
     setCpuFrequencyMhz(idle ? 80 : (gPowerSave ? 160 : 240));
+#if TELEM_UART == 2
     if (WiFi.getMode() == WIFI_STA) WiFi.setSleep(idle);  // modem sleep on the ground
+#endif
 #endif
   }
   readSensors();

@@ -29,8 +29,8 @@ toward the airspeed once it reads something). Below V1 the take-off is aborted
 * the heading wanders more than 35 degrees.
 
 Above V1 the take-off always continues. Rotation happens at VR. In the climb,
-below V2 the nose is lowered in proportion to the missing speed, and speed above
-V2 + 2 m/s raises the allowed climb rate (up to 2.5 x) so it becomes height.
+below V2 the nose is lowered in proportion to the missing speed (speed before
+height), and below 1.1 VS the throttle goes to climb power.
 
 Parameters: `vspeeds_auto`, `runway_length_m`, `runway_mu`, `mass_kg`,
 `wing_area_m2`, `cl_max`, `cd0`, `static_thrust_n`, `prop_speed_mps`. The

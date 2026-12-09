@@ -39,7 +39,7 @@
   ];
 
   // "On the flight path": a tall tree straight ahead on the climb-out.
-  const PATH = [{ n: 75, e: 0, h: 17, r: 4, cls: "tree" }];
+  const PATH = [{ n: 105, e: 0, h: 17, r: 4, cls: "tree" }];
   const CAM = { hfov: 90, aspect: 16 / 9, range: 150 };  // wide-angle camera, 640x360
 
   let wasmModule = null;

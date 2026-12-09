@@ -1706,12 +1706,8 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
   // ---- Longitudinal: altitude -> climb rate -> pitch -> elevator ----
   const float alt = alt_.altitude();
   const float vz = alt_.climbRate();
-  // Climb-out at V2: speed above V2 + 2 m/s is turned into a steeper
-  // climb (up to 2.5 x the normal climb rate) instead of more speed.
-  float climbMax = avoidKind_ == 1 ? maxf(p_.climb_max_mps, p_.avoid_climb_mps)
-                                   : p_.climb_max_mps;
-  if (phase_ == FC_PHASE_CLIMB && airspeedHealthy_ && airborne_)
-    climbMax *= 1.0f + clampf((airspeed_ - (tk_.speeds.v2 + 2.0f)) / 4.0f, 0.0f, 1.5f);
+  const float climbMax = avoidKind_ == 1 ? maxf(p_.climb_max_mps, p_.avoid_climb_mps)
+                                         : p_.climb_max_mps;
   if (useAlt_) {
     useVz_ = true;
     vzSp_ = clampf(p_.alt_kp * (altSp_ - alt), -p_.sink_max_mps, climbMax);
