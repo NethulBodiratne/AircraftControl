@@ -1607,8 +1607,10 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       yawMode_ = YAW_STEER;
       // Lower the nose wheel gently over 1.5 s instead of dropping it; a
       // tail dragger keeps the stick back so the tail stays down.
+      // (Only a little past the touchdown attitude: full up elevator at
+      // flying speed lifts the plane off again and drops a wing.)
       pitchSp_ = p_.tail_dragger > 0.5f
-                     ? p_.pitch_max_deg * kDegToRad
+                     ? minf(maxf(touchdownPitch_, 0.0f) + 2.0f * kDegToRad, p_.pitch_max_deg * kDegToRad)
                      : maxf(0.0f, touchdownPitch_) * maxf(0.0f, 1.0f - tp / 1.5f);
       thrTarget_ = 0.0f;
       thrCur_ = 0.0f;
@@ -1697,6 +1699,9 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
         // No height information at all: fixed gentle glide.
         pitchSp_ = p_.approach_pitch_deg * kDegToRad;
       }
+      // Roll out of the circle before the flare: a tail dragger landing in a
+      // 15 degree bank can put a wingtip down. Below 3 m the wings go level.
+      if ((aglFromRange_ ? agl_ : (baroHealthy_ ? alt : 99.0f)) < 3.0f) rollSp_ = 0.0f;
       if (aglFromRange_ ? agl_ <= p_.flare_agl_m
                         : (baroHealthy_ && alt < p_.flare_agl_m)) {
         setPhase(FC_PHASE_FLARE);
@@ -1854,10 +1859,15 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
               vzPid_.update(vzG, vzSp_ - vz, 0.0f, dt);
     // Stall protection when airspeed is known: below V2 (1.2 x stall
     // speed) the nose is lowered in proportion to the speed missing.
+    // In a hand-flown bank the wing stalls sooner (stall speed x
+    // sqrt(1/cos bank)), so there the threshold rises with the bank.
     // (Not in the flare: bleeding the speed off there is the point.)
-    if (airspeedHealthy_ && airborne_ && phase_ != FC_PHASE_FLARE && airspeed_ < tk_.speeds.v2)
+    const float v2Bank = phase_ == FC_PHASE_MANUAL
+                             ? tk_.speeds.v2 * sqrtf(1.0f / maxf(cosf(roll), 0.5f))
+                             : tk_.speeds.v2;
+    if (airspeedHealthy_ && airborne_ && phase_ != FC_PHASE_FLARE && airspeed_ < v2Bank)
       pitchSp = minf(pitchSp, p_.pitch_trim_deg * kDegToRad +
-                                  0.08f * (airspeed_ - tk_.speeds.v2));
+                                  0.08f * (airspeed_ - v2Bank));
   }
   if (lowEnergy_) pitchSp = minf(pitchSp, (p_.pitch_trim_deg + 2.0f) * kDegToRad);
   pitchSp = clampf(pitchSp, pitchMinLim_, pitchMaxLim_);
@@ -1929,7 +1939,7 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
                             phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE ||
                             (phase_ == FC_PHASE_MANUAL && fbwCmd_.stabilized);
   if (poweredPhase && airborne_ && airspeedHealthy_ && !motorOffLanding &&
-      airspeed_ < 1.1f * tk_.speeds.vs) {
+      airspeed_ < 1.1f * tk_.speeds.vs * sqrtf(1.0f / maxf(cosf(att_.roll()), 0.5f))) {
     thrCur_ = slew(thrCur_, maxf(thrCur_, p_.thr_climb), 2.0f * p_.thr_slew_per_s * dt);
     e.throttle = thrCur_;
     return;
