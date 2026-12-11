@@ -113,7 +113,19 @@ bool RangefinderVl53l1x::begin(uint8_t addr) {
 bool RangefinderVl53l1x::setFrameRate(uint16_t hz) {
   if (!ok_) return false;
   if (hz < 1) hz = 1;
-  if (hz > 25) hz = 25;  // the period may not be shorter than the 33 ms budget + overhead
+  // Above 25 Hz (landing, take-off, low flight) switch to the short 20 ms
+  // timing budget: up to 40 readings a second, a little noisier, so the
+  // flare and the touchdown see the ground sooner. Otherwise 33 ms.
+  const bool fast = hz > 25;
+  if (hz > 40) hz = 40;  // the period may not be shorter than the budget + overhead
+  if (fast != fastBudget_) {
+    bool good = wr8(REG_MODE_START, 0x00);  // stop, change the budget, restart
+    good &= fast ? (wr16(REG_TIMEOUT_A, 0x0051) && wr16(REG_TIMEOUT_B, 0x006E))   // 20 ms (ST ULD, short mode)
+                 : (wr16(REG_TIMEOUT_A, 0x00D6) && wr16(REG_TIMEOUT_B, 0x006E));  // 33 ms
+    good &= wr8(REG_INTERRUPT_CLEAR, 0x01) && wr8(REG_MODE_START, 0x40);
+    if (!good) return false;
+    fastBudget_ = fast;
+  }
   uint8_t b[2];
   if (!rd(REG_OSC_CALIBRATE, b, 2)) return false;
   const uint32_t pll = static_cast<uint32_t>((b[0] << 8) | b[1]) & 0x3FF;

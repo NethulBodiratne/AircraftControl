@@ -23,7 +23,8 @@ class RangefinderVl53l1x {
   // distanceM: metres. inLimits: true if the range status is "valid".
   bool read(float* distanceM, bool* inLimits);
   bool ok() const { return ok_; }
-  // Measurements per second (inter-measurement period; 1..30 Hz).
+  // Measurements per second (inter-measurement period; 1..40 Hz; above 25 Hz
+  // the timing budget drops from 33 to 20 ms).
   bool setFrameRate(uint16_t hz);
 
  private:
@@ -33,6 +34,7 @@ class RangefinderVl53l1x {
   bool rd(uint16_t reg, uint8_t* buf, uint8_t len);
   uint8_t addr_ = 0x29;
   bool ok_ = false;
+  bool fastBudget_ = false;  // 20 ms timing budget in use (else 33 ms)
   uint8_t errors_ = 0;
   uint16_t lastMm_ = 0;
   bool lastIn_ = false;

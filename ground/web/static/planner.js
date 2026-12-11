@@ -51,37 +51,50 @@ function planAvoidance(o, state, caps = planCaps(), others = []) {
   const all = [G0, ...others.filter((d) => d !== o).map(obstacleGeom)].filter((q) => q.x > -20);
   const out = { x: x0, y: y0, r, topRel, V };
   if (x0 <= 0) return { ...out, onCourse: false, note: "behind" };
-  // straight ahead: closest approach
-  const passBy = Math.abs(y0) - r;
-  out.tHit = (x0 - r) / V;
-  out.onCourse = passBy < caps.margin_h && needUp > 0;
-  out.passBy = passBy;
-  const simulate = (kind) => {
-    let t = 0, x = 0, y = 0, z = 0, psi = 0, phi = 0, vz = 0, firstClear = null, minGap = Infinity, ok = true;
-    const dt = 0.02, side = kind === "left" ? -1 : kind === "right" ? 1 : 0, T = out.tHit + 4;
+  // The plane may already be turning: start every path from its current
+  // bank, and let it keep that bank until the command takes effect. A plane
+  // in a right turn needs time to roll out before it can turn left.
+  const phi0 = (state.roll || 0) * D2R;
+  const fly = (kind, onStep) => {
+    let t = 0, x = 0, y = 0, z = 0, psi = 0, phi = phi0, vz = 0, psiCmd = null;
+    const dt = 0.02, side = kind === "left" ? -1 : kind === "right" ? 1 : 0, T = Math.max(6, (x0 - r) / V + 4);
     while (t < T) {
-      const act = t > caps.latency_s;
+      const act = kind !== "none" && t > caps.latency_s;
       if (kind === "climb" && act) {
         const target = z < caps.climb_m ? caps.climb_rate : 0;
         vz += (target - vz) * Math.min(1, dt / caps.pitch_lag);
       }
+      let want = phi;                                  // no command yet: keep the current bank
       if (side && act) {
-        const want = Math.abs(psi) < caps.turn_deg * D2R ? caps.bank_deg * D2R : 0;
-        phi += Math.max(-caps.roll_rate * D2R * dt, Math.min(caps.roll_rate * D2R * dt, want - phi));
-        psi += side * g * Math.tan(phi) / V * dt;
+        if (psiCmd == null) psiCmd = psi + side * caps.turn_deg * D2R;   // firmware: heading at command +- avoid_turn_deg
+        const err = psiCmd - psi;
+        want = Math.abs(err) > 15 * D2R ? Math.sign(err) * caps.bank_deg * D2R : Math.max(-caps.bank_deg * D2R, Math.min(caps.bank_deg * D2R, err * 2));
       }
+      phi += Math.max(-caps.roll_rate * D2R * dt, Math.min(caps.roll_rate * D2R * dt, want - phi));
+      psi += g * Math.tan(phi) / V * dt;
       x += V * Math.cos(psi) * dt; y += V * Math.sin(psi) * dt; z += vz * dt; t += dt;
-      const gapH = Math.hypot(x - x0, y - y0) - r;
+      if (onStep(t, x, y, z, psi) === false) break;
+    }
+  };
+  // no action: closest approach along the path it is flying now (curved if turning)
+  let passBy = Infinity, tHit = null;
+  fly("none", (t, x, y) => { const d = Math.hypot(x - x0, y - y0) - r; if (d < passBy) passBy = d; if (tHit == null && d < caps.margin_h) tHit = t; if (x > x0 + r + 5) return false; });
+  out.passBy = passBy;
+  out.onCourse = passBy < caps.margin_h && needUp > 0;
+  out.tHit = tHit != null ? tHit : (x0 - r) / V;
+  const simulate = (kind) => {
+    let firstClear = null, minGap = Infinity, ok = true;
+    fly(kind, (t, x, y, z, psi) => {
       const clearUp = z >= needUp;
-      const gap = clearUp ? Infinity : gapH;
-      minGap = Math.min(minGap, gap);
-      const clearNow = clearUp || Math.abs(y - y0) - r >= caps.margin_h;
+      minGap = Math.min(minGap, clearUp ? Infinity : Math.hypot(x - x0, y - y0) - r);
+      // clear once flying straight on from here would miss it by the margin
+      const dx = x0 - x, dy = y0 - y, along = dx * Math.cos(psi) + dy * Math.sin(psi);
+      const clearNow = clearUp || along < 0 || Math.abs(dx * Math.sin(psi) - dy * Math.cos(psi)) - r >= caps.margin_h;
       if (clearNow && firstClear == null && x < x0) firstClear = t;
       // must not come too close to ANY obstacle it cannot fly over
-      for (const q of all) {
-        if (z < q.topRel + caps.margin_v && Math.hypot(x - q.x, y - q.y) - q.r < caps.margin_h * 0.7) ok = false;
-      }
-    }
+      for (const q of all) if (z < q.topRel + caps.margin_v && Math.hypot(x - q.x, y - q.y) - q.r < caps.margin_h * 0.7) ok = false;
+      if (t > out.tHit + 4) return false;
+    });
     if (kind === "climb" && needUp > caps.climb_m) ok = false;   // taller than an avoidance climb allows
     if (kind === "climb" && h + needUp > 115) ok = false;         // would break the height limit
     return { kind, ok, margin: ok && firstClear != null ? out.tHit - firstClear : ok ? out.tHit : -1,
@@ -90,10 +103,13 @@ function planAvoidance(o, state, caps = planCaps(), others = []) {
   out.options = out.onCourse ? ["climb", "left", "right"].map(simulate) : [];
   const good = out.options.filter((p) => p.ok).sort((a, b) => b.margin - a.margin);
   // prefer turning away from the side the obstacle is on when margins are close
+  // When two turns are about as good, keep turning the way the plane is
+  // already banked (no roll reversal); if it is level, turn away from the
+  // side the obstacle is on.
   if (good.length > 1 && good[0].kind !== "climb") {
-    const away = y0 > 0 ? "left" : "right";
-    const aw = good.find((p) => p.kind === away);
-    if (aw && aw.margin > good[0].margin - 0.3) good.unshift(aw);
+    const pref = Math.abs(phi0) > 5 * D2R ? (phi0 > 0 ? "right" : "left") : (y0 > 0 ? "left" : "right");
+    const pp = good.find((p) => p.kind === pref);
+    if (pp && pp !== good[0] && pp.margin > good[0].margin - 0.3) good.splice(good.indexOf(pp), 1) && good.unshift(pp);
   }
   out.best = good[0] || null;
   out.urgency = !out.onCourse ? "none" : !out.best ? "critical" : out.best.margin < 1.5 ? "now" : out.tHit < 10 ? "soon" : "watch";
@@ -103,11 +119,11 @@ function planAvoidance(o, state, caps = planCaps(), others = []) {
 // One plan per obstacle in view, the most urgent first.
 function currentPlans() {
   if (typeof detections === "undefined" || !detections.length) return [];
-  const sys = msg("SYS"), alt = msg("ALT");
+  const sys = msg("SYS"), alt = msg("ALT"), att = fresh("ATT", 2) ? msg("ATT") : null;
   if (!alt) return [];
   const gps = fresh("GPS", 3) ? msg("GPS") : null;
   const speed = airspeedAvailable() ? alt.airspeed : gps ? gps.gs : 12;
-  const st = { speed, agl: alt.agl, airborne: !!(sys && sys.airborne) };
+  const st = { speed, agl: alt.agl, roll: att ? att.roll : 0, airborne: !!(sys && sys.airborne) };
   const order = { critical: 0, now: 1, soon: 2, watch: 3, none: 4 };
   return detections.map((d) => ({ det: d, ...planAvoidance(d, st, planCaps(), detections) }))
     .filter((p) => p.x > 0)

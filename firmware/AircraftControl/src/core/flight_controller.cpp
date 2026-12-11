@@ -694,7 +694,7 @@ void FlightController::updateEstimates(const FcSensorFrame& s, float dt) {
       // Reading fell BELOW the sensor's minimum range (TF-Luna: 0.2 m): we
       // are in the last few centimetres. Coast on the climb rate down to 0
       // instead of jumping to 0, so touchdown is not declared early.
-      lastRangeAgl_ = maxf(0.0f, lastRangeAgl_ + minf(alt_.climbRate(), 0.0f) * dt);
+      lastRangeAgl_ = maxf(0.0f, lastRangeAgl_ + minf(gOk_ ? gVz_ : alt_.climbRate(), 0.0f) * dt);
       aglFromRange_ = true;
     } else {
       lastRangeAgl_ = -1.0f;  // above max range
@@ -707,6 +707,35 @@ void FlightController::updateEstimates(const FcSensorFrame& s, float dt) {
   } else {
     agl_ = alt_.altitude();
   }
+  // Near the ground the barometer lags and is disturbed by ground effect,
+  // which made the flare read the sink rate about 0.1 m/s too low. A second
+  // filter uses only the rangefinder and the accelerometer.
+  if (aglFromRange_ && armed_ && airborne_) {
+    if (!gOk_) {
+      gH_ = agl_;
+      gVz_ = alt_.climbRate();
+      gOk_ = true;
+    } else {
+      const float a = clampf(accelUp, -30.0f, 30.0f) - alt_.accelBias();
+      gH_ += gVz_ * dt + 0.5f * a * dt * dt;
+      gVz_ += a * dt;
+      const float e = agl_ - gH_;
+      gH_ += 6.0f * e * dt;
+      gVz_ += 9.0f * e * dt;
+    }
+  } else {
+    gOk_ = false;
+  }
+}
+
+// Acceleration along a level runway from the forward specific force.
+float FlightController::runwayAccel() const {
+  const float th = att_.pitch();
+  return (accel_[0] - kGravity * sinf(th)) / maxf(cosf(th), 0.5f);
+}
+
+float FlightController::climbRateForControl() const {
+  return (gOk_ && agl_ < 3.0f) ? gVz_ : alt_.climbRate();
 }
 
 // ---------------------------------------------------------------------------
@@ -993,7 +1022,7 @@ void FlightController::runInflightCal(float dt, Efforts& e) {
   in.p = gyro_[0];
   in.q = gyro_[1];
   in.r = gyro_[2];
-  in.vz = alt_.climbRate();
+  in.vz = climbRateForControl();
   in.vzSp = vzSp_;
   in.altErr = altSp_ - alt_.altitude();
   in.speedLoop = airspeedHealthy_;
@@ -1129,7 +1158,7 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
   speedSp_ = p_.cruise_speed_mps;
   const float tp = phaseTime();
   const float alt = alt_.altitude();
-  const float vz = alt_.climbRate();
+  const float vz = climbRateForControl();
 
   if (phase_ == FC_PHASE_BOOT) {
     if (!paramsOk_) {
@@ -1268,9 +1297,11 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
         fullPowerMs_ = nowMs_;
       // Ground speed from the accelerometer (the IMU's forward specific
       // force minus the gravity component of the pitch attitude), pulled
-      // toward the airspeed once that reads something.
+      // toward the airspeed once that reads something. Sitting still nose
+      // up (a tail dragger on its tail wheel) the accelerometer reads
+      // +g*sin(pitch) forward: that must come off, not go on.
       {
-        const float ax = accel_[0] + kGravity * sinf(att_.pitch());
+        const float ax = runwayAccel();
         tk_.rollSpeed = maxf(0.0f, tk_.rollSpeed + ax * dt);
         if (airspeedHealthy_ && airspeed_ > 4.0f)
           tk_.rollSpeed += (airspeed_ - tk_.rollSpeed) * clampf(dt * 1.0f, 0.0f, 1.0f);
@@ -1583,7 +1614,7 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       thrCur_ = 0.0f;
       // Braking: reverse thrust (bidirectional ESC) and both ailerons up,
       // until the accelerometer says the plane is down to walking pace.
-      brakeV_ = maxf(0.0f, brakeV_ + (accel_[0] + kGravity * sinf(att_.pitch())) * dt);
+      brakeV_ = maxf(0.0f, brakeV_ + runwayAccel() * dt);
       if (brakeActive_ && (brakeV_ < 0.5f || tp > 8.0f)) brakeActive_ = false;
       {
         const float gyroMag = sqrtf(sqf(gyro_[0]) + sqf(gyro_[1]) + sqf(gyro_[2]));
@@ -1791,7 +1822,7 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
 
   // ---- Longitudinal: altitude -> climb rate -> pitch -> elevator ----
   const float alt = alt_.altitude();
-  const float vz = alt_.climbRate();
+  const float vz = climbRateForControl();
   const float climbMax = avoidKind_ == 1 ? maxf(p_.climb_max_mps, p_.avoid_climb_mps)
                                          : p_.climb_max_mps;
   if (useAlt_) {

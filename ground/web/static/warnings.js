@@ -240,6 +240,10 @@ function collectAlerts() {
       { say: gliding ? "Gliding down" : "Emergency landing", every: 15 });
   }
   if (phase === "GLIDEFS") add("glide", "warning", "IMU FAILED — motor off, gliding down", { say: "Gliding", every: 15 });
+  // Retractable gear: a landing phase without the down-lock confirmed
+  const tko = msg("TKO");
+  if (airborne && tko && tko.gear >= 2 && tko.gear !== 4 && (phase === "APPRCH" || phase === "FLARE"))
+    add("gearup", "warning", "GEAR NOT DOWN on the approach", { say: "Gear", every: 8, pfd: "GEAR" });
   if (sys.calibrated === 0 && armed) add("nocal", "warning", "ARMED BUT NOT CALIBRATED", { say: "Not calibrated", every: 10 });
 
   // ---- GPS / obstacles ----

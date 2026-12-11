@@ -16,10 +16,10 @@ vm.runInThisContext(fs.readFileSync(path.join(ROOT, "ground/web/static/planner.j
 // Circuit with a tree on the climb-out: crashes without avoidance, and the
 // planner + flight-controller "avoid" command must get it round safely.
 async function treeOnClimbOut(auto) {
-  let crash = null, sys = null, alt = null, obs = [], sent = 0;
+  let crash = null, sys = null, alt = null, att = null, obs = [], sent = 0;
   const sim = await BrowserSim.create((l) => {
     const [t, d] = Protocol.parseLine(l);
-    if (t === "SYS") sys = d; if (t === "ALT") alt = d; if (t === "OBS") obs.push(d);
+    if (t === "SYS") sys = d; if (t === "ALT") alt = d; if (t === "ATT") att = d; if (t === "OBS") obs.push(d);
   }, (e) => { crash = e.text; });
   sim.setOptions({ obstacles: "path" });
   let hb = 0, lastSent = -99;
@@ -30,7 +30,7 @@ async function treeOnClimbOut(auto) {
     if (i === 90) sim.rx(Protocol.command("arm yes"));
     if (obs.length) { const nw = Math.max(...obs.map((o) => o.t_ms)); obs = obs.filter((o) => o.t_ms >= nw - 250); }
     if (auto && sys && sys.airborne && alt) {
-      const p = obs.map((d) => planAvoidance(d, { speed: alt.airspeed > 0 ? alt.airspeed : 12, agl: alt.agl }, planCaps(), obs))
+      const p = obs.map((d) => planAvoidance(d, { speed: alt.airspeed > 0 ? alt.airspeed : 12, agl: alt.agl, roll: att ? att.roll : 0 }, planCaps(), obs))
         .filter((q) => q.onCourse && q.best).sort((a, b) => a.tHit - b.tHit)[0];
       if (p && p.best.margin < 2 && sim.t - lastSent > 4) { lastSent = sim.t; sent++; sim.rx(Protocol.command("avoid " + p.best.kind)); }
     }
@@ -52,6 +52,19 @@ if (fs.existsSync(sample)) {
   check(got.CAL && got.CAL.trim_roll === -0.042 && got.CAL.p_roll === 66, "JS decodes CAL");
   check(got.OUT && got.OUT.us_esc === 1620, "JS decodes OUT");
 } else console.log("  (build/telemetry_sample missing: skipped protocol cross-check)");
+
+// 2. Planner: a plane already in a right turn is not told to reverse into a
+// left turn when continuing right clears the obstacle about as well.
+{
+  const tree = { bearing: 2, dist_m: 70, top: 8, width: 8, cls: "tree" };
+  const banked = planAvoidance(tree, { speed: 14, agl: 30, roll: 30 }, planCaps(), [tree]);
+  const level = planAvoidance(tree, { speed: 14, agl: 30, roll: 0 }, planCaps(), [tree]);
+  check(!banked.onCourse || (banked.best && banked.best.kind !== "left"), "planner keeps turning right when already banked right (got " + (banked.best ? banked.best.kind : banked.onCourse) + ")");
+  // a level plane heading straight at it still gets a plan
+  check(level.onCourse && level.best, "planner finds an avoidance for a level plane");
+  const lt = level.options.find((o) => o.kind === "left"), bt = banked.options.length ? banked.options.find((o) => o.kind === "left") : null;
+  check(!bt || !bt.ok || bt.margin < lt.margin, "a roll reversal costs time in the plan");
+}
 
 async function fly(mission, cal, opts, seconds) {
   const phases = [], evts = []; let crash = null, last = {};
@@ -276,7 +289,13 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
     const k = r.st.TKO;
     let rotV = null;
     r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes");
-    for (let i = 0; i < 20 * 12 && rotV === null; i++) { r.run(0.05); if (r.sim.ac.euler()[1] / D2R > 4 && r.st.SYS.phase === "TOROLL") rotV = r.sim.ac.aero.V; }
+    // a tail dragger first lifts its tail (nose down to about level), then rotates
+    let thMin = 90;
+    for (let i = 0; i < 20 * 12 && rotV === null; i++) {
+      r.run(0.05); const th = r.sim.ac.euler()[1] / D2R;
+      if (r.sim.ac.aero.V > 3) thMin = Math.min(thMin, th);
+      if (thMin < 8 && th > thMin + 1.5 && r.st.SYS.phase === "TOROLL") rotV = r.sim.ac.aero.V;
+    }
     check(k && k.vs > 7 && k.vs < 9.5 && k.v1 <= k.vr && k.vr < k.v2 && k.rwy_ok === 1 && rotV > k.vr - 0.5 && rotV < k.vr + 3 &&
       r.evts.some((e) => /V1/.test(e)),
       `take-off speeds: VS ${k && k.vs} V1 ${k && k.v1} VR ${k && k.vr} V2 ${k && k.v2} m/s, needs ${k && k.d_req} of ${k && k.runway} m; nose up at ${rotV && rotV.toFixed(1)} m/s`);

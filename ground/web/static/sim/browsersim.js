@@ -70,7 +70,27 @@
     };
   }
 
-  class BrowserSim {
+  // The stand-in airframe re-geared like the real plane: a tail dragger. The
+// mains move ahead of the CG (about 18 degrees, as in the gear workbench),
+// the nose wheel goes and a steerable tail wheel takes its place, giving a
+// 10 degree tail-down attitude (above the 8 degree flare pitch).
+function tailWheelModel(A) {
+  const cgx = A.cg[0], h = 0.12, mainX = cgx - h * Math.tan(17 * Math.PI / 180), tailX = 0.78;
+  const tailZ = -h + (tailX - mainX) * Math.tan(10 * Math.PI / 180);
+  const contacts = A.contacts.filter((c) => c.name !== "NOSE").map((c) => {
+    if (/MAIN/.test(c.name)) return { ...c, pos: [mainX, c.pos[1], -h] };
+    if (c.name === "TAIL") return { ...c, pos: [tailX + 0.02, 0, tailZ + 0.03] };   // the tail cone above the wheel
+    return c;
+  });
+  // Negative steer: a tail wheel turns the opposite way to a nose wheel
+  // for the same rudder (it swings the tail, not the nose).
+  contacts.push({ name: "TAIL_WHEEL", type: "BOGEY", pos: [tailX, 0, tailZ], k: 150, c: 6, mu: 0.5, roll: 0.06, steer: -25 });
+  return { ...A, contacts };
+}
+let tailModelCache = null;
+const TAIL_MODEL = () => tailModelCache || (tailModelCache = tailWheelModel(window.AIRCRAFT));
+
+class BrowserSim {
     constructor(fc, onLine, onSimEvent) {
       this.fc = fc;
       this.onLine = onLine;          // telemetry/console line -> ground station
@@ -78,7 +98,7 @@
       this.opts = {
         timeScale: 1, wind: 0, windDir: 270, turbulence: 0, batteryMah: 1000, cells: 3,
         fitAirspeed: true, fitCurrent: true, fitRange: true, rangeType: "tfluna", fitImu2: true, fitMags: true, fitPitotBaro: true, fitGps: false, fitEsc: false, detector: true, obstacles: "field",
-        vibration: 0.15, linkDelayMs: 40, lossPct: 0,
+        vibration: 0.15, linkDelayMs: 40, lossPct: 0, tailWheel: true,
         massScale: 1, cgShift: 0, ailEffect: 1, elevEffect: 1, rollAsym: 0,
         fail: { imu: false, baro: false, range: false, airspeed: false, gps: false, motor: false, link: false,
           imu2: false, baro2: false, mag1: false, mag2: false, imuFreeze: false, magNoise: false, gearStuck: false, gearJam: false, noGearFb: false },
@@ -98,7 +118,7 @@
       set("cl_max", clMax);
       set("static_thrust_n", 9.0);
       set("prop_speed_mps", 28.0);
-      set("tail_dragger", 0);  // the stand-in has a nose wheel
+      set("tail_dragger", this.opts.tailWheel ? 1 : 0);  // like the real plane (or the stand-in's own nose wheel)
       set("runway_length_m", 30);  // the stand-in needs more room than the real plane
       // Gear servo feedback as calibrated on the bench (ADC counts up / down).
       set("gear_fb_up", 900);
@@ -150,7 +170,7 @@
     }
     resetAircraft() {
       const o = this.opts;
-      this.ac = new FDM.Aircraft(window.AIRCRAFT, {
+      this.ac = new FDM.Aircraft(o.tailWheel ? TAIL_MODEL() : window.AIRCRAFT, {
         massScale: o.massScale, cgShift: o.cgShift, ailEffect: o.ailEffect, elevEffect: o.elevEffect,
         rollAsym: o.rollAsym, wind: o.wind, windDir: o.windDir, turbulence: o.turbulence,
         batteryMah: o.batteryMah, cells: o.cells, motorFail: o.fail.motor, heading: 0,
@@ -173,6 +193,12 @@
       Object.assign(a, { massScale: o.massScale, cgShift: o.cgShift, ailEffect: o.ailEffect, elevEffect: o.elevEffect,
         rollAsym: o.rollAsym, wind: o.wind, windDir: o.windDir, turbulence: o.turbulence, batteryMah: o.batteryMah,
         cells: o.cells, motorFail: o.fail.motor });
+      // Swapping the landing gear needs a new airframe (on the runway) and
+      // the matching flight-computer setting.
+      if (p.tailWheel !== undefined && this.ac.m !== (o.tailWheel ? TAIL_MODEL() : window.AIRCRAFT)) {
+        this._aircraftParams();
+        if (this.ac.parked) this.resetAircraft();
+      }
     }
 
     // ---- ground station -> aircraft --------------------------------------

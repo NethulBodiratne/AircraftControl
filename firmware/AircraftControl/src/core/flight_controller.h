@@ -211,6 +211,12 @@ class FlightController {
   float agl_;           // m
   bool aglFromRange_;
   float lastRangeAgl_;
+  // Ground-relative height and climb rate from the rangefinder and the
+  // accelerometer only (no barometer), for the flare and the touchdown.
+  float gH_ = 0.0f, gVz_ = 0.0f;
+  bool gOk_ = false;
+  float climbRateForControl() const;
+  float runwayAccel() const;
   float pressureLp_;
 
   // --- mission state ---

@@ -94,7 +94,7 @@
   X(sink_thr_ki, 0.08f, 0.0f, 1.0f, "sink-rate throttle integral gain")      \
   X(flare_agl_m, 0.9f, 0.2f, 3.0f, "flare start height")                      \
   X(flare_sink_mps, 0.25f, 0.0f, 1.5f, "descent rate during flare")           \
-  X(flare_pitch_deg, 8.0f, 0.0f, 15.0f, "max pitch in flare")                 \
+  X(flare_pitch_deg, 9.0f, 0.0f, 15.0f, "max pitch in flare")                 \
   X(touchdown_agl_m, 0.12f, 0.02f, 0.5f, "AGL that means wheels down")        \
   X(range_mount_m, 0.10f, 0.0f, 0.5f, "rangefinder height when on wheels")   \
   X(range_dx_m, 0.14f, -0.5f, 0.5f, "rangefinder distance ahead of the main wheels") \
@@ -150,7 +150,7 @@
   X(brake_rev, 0.6f, 0.0f, 1.0f, "reverse throttle used to brake on the ground (needs esc_3d)") \
   X(brake_spoiler_deg, 15.0f, 0.0f, 30.0f, "both ailerons up while braking: dumps lift, adds drag") \
   X(tail_dragger, 1.0f, 0.0f, 1.0f, "1 = tail wheel (mains ahead of the CG), 0 = nose wheel") \
-  X(flare_tau_s, 1.2f, 0.2f, 3.0f, "flare: sink rate = height / tau (exponential flare)") \
+  X(flare_tau_s, 0.9f, 0.2f, 3.0f, "flare: sink rate = height / tau (exponential flare)") \
   X(mag_use, 1.0f, 0.0f, 1.0f, "use the magnetometers for heading once calibrated") \
   X(mag_field, 0.0f, 0.0f, 2.0f, "Earth field strength after calibration, gauss (0 = not calibrated)") \
   X(mag_decl_deg, 0.0f, -180.0f, 180.0f, "magnetic declination added to the heading") \

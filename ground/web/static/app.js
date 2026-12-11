@@ -1079,6 +1079,7 @@ function drawTruthMap(ctx, w, h) {
   for (let v = -Math.floor(r / st) * st; v <= r; v += st) { ctx.beginPath(); ctx.moveTo(X(v), 0); ctx.lineTo(X(v), h); ctx.moveTo(0, Y(v)); ctx.lineTo(w, Y(v)); ctx.stroke(); }
   ctx.fillStyle = cssVar("--muted"); ctx.font = "11px " + cssVar("--mono");
   ctx.fillText(`SIMULATOR TRUTH (no GPS on the plane) · grid ${st} m · north up`, 6, 14);
+  for (const r of RUNWAY.paint()) { ctx.fillStyle = r.fill; ctx.beginPath(); r.pts.forEach(([n, e], i) => (i ? ctx.lineTo(X(e), Y(n)) : ctx.moveTo(X(e), Y(n)))); ctx.closePath(); ctx.fill(); }
   for (const o of obs) { ctx.fillStyle = o.cls === "tree" ? "#3fb950" : "#8b98a8"; ctx.beginPath(); ctx.arc(X(o.e), Y(o.n), Math.max(4, o.r * sc), 0, 7); ctx.fill(); }
   ctx.strokeStyle = COLORS.a; ctx.lineWidth = 2; ctx.setLineDash([4, 3]); ctx.beginPath();
   tr.forEach(([n, e], i) => (i ? ctx.lineTo(X(e), Y(n)) : ctx.moveTo(X(e), Y(n)))); ctx.stroke(); ctx.setLineDash([]);
@@ -1254,6 +1255,19 @@ function hull(pts) {
   for (const p of pts.reverse()) { while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
   return lo.slice(0, -1).concat(up.slice(0, -1));
 }
+// Simulator runway: north from the take-off point, asphalt with a dashed
+// centre line and threshold bars at both ends.
+const RUNWAY = {
+  n0: -60, n1: 130, half: 8,
+  paint() {
+    const { n0, n1, half } = this, out = [{ fill: "#5d5f61", pts: [[n0, -half], [n1, -half], [n1, half], [n0, half]] }];
+    for (let n = n0 + 12; n < n1 - 12; n += 9) out.push({ fill: "#e8e8e8", pts: [[n, -0.15], [n + 4.5, -0.15], [n + 4.5, 0.15], [n, 0.15]] });
+    for (const [a, b] of [[n0 + 2, n0 + 8], [n1 - 8, n1 - 2]])
+      for (let e = -half + 0.6; e < half - 0.5; e += 0.9) out.push({ fill: "#e8e8e8", pts: [[a, e], [b, e], [b, e + 0.45], [a, e + 0.45]] });
+    for (const s of [-1, 1]) out.push({ fill: "#d8d8d8", pts: [[n0, s * (half - 0.2)], [n1, s * (half - 0.2)], [n1, s * half], [n0, s * half]] });
+    return out;
+  },
+};
 function drawDemoCamera(cv) {
   const ctx = cv.getContext("2d"), w = cv.width, h = cv.height;
   if (!sim) return;
@@ -1283,9 +1297,22 @@ function drawDemoCamera(cv) {
     }
     ctx.stroke();
   }
-  // runway (take-off point, heading north)
-  const rw = [[-10, -4], [70, -4], [70, 4], [-10, 4]].map(([n, e]) => P(n, e, 0));
-  if (rw.every(Boolean)) { ctx.fillStyle = "#6e6e6e"; ctx.beginPath(); rw.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); ctx.fill(); }
+  // runway (take-off point, heading north): clipped at the camera so it
+  // still shows while the plane is standing on it
+  const toCam = (n, e) => FDM.qRotT(q, [n - pos[0], e - pos[1], -pos[2]]);
+  const quad = (pts, fill) => {
+    let poly = pts.map(([n, e]) => toCam(n, e)), out = [];
+    for (let i = 0; i < poly.length; i++) {       // keep the part at least 0.3 m in front
+      const a = poly[i], b = poly[(i + 1) % poly.length], ina = a[0] >= 0.3, inb = b[0] >= 0.3;
+      if (ina) out.push(a);
+      if (ina !== inb) { const t = (0.3 - a[0]) / (b[0] - a[0]); out.push([0.3, a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])]); }
+    }
+    if (out.length < 3) return;
+    ctx.fillStyle = fill; ctx.beginPath();
+    out.forEach((c, i) => { const x = w / 2 + f * c[1] / c[0], y = h / 2 + f * c[2] / c[0]; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+    ctx.closePath(); ctx.fill();
+  };
+  for (const r of RUNWAY.paint()) quad(r.pts, r.fill);
   // obstacles, far to near
   const obs = sim.obstacles().map((o) => ({ ...o, d: Math.hypot(o.n - pos[0], o.e - pos[1]) })).sort((a, b) => b.d - a.d);
   for (const o of obs) {
