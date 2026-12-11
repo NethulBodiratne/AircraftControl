@@ -1,4 +1,5 @@
 #include "flight_controller.h"
+#include "range_geom.h"
 
 #include <string.h>
 
@@ -677,13 +678,16 @@ void FlightController::updateEstimates(const FcSensorFrame& s, float dt) {
     if (baroHealthy_) alt_.correctBaro(s.baro_pressure_pa);
   }
 
-  // Height above ground from the rangefinder (tilt compensated).
+  // Height of the main wheels above the ground from the rangefinder:
+  // the slant reading is turned into a vertical height with the attitude,
+  // and the sensor's offset from the wheels (ahead of them, in the ventral
+  // hatch) is rotated the same way. See core/range_geom.h.
   const Vec3 down = att_.downInBody();
   const float cosTilt = down.z;  // cos(roll)*cos(pitch)
   aglFromRange_ = false;
   if (rangeHealthy_ && cosTilt > 0.8f) {
     if (s.range_in_limits) {
-      const float h = s.range_m * cosTilt - p_.range_mount_m;
+      const float h = rangeToWheelHeight(s.range_m, down, p_.range_dx_m, p_.main_half_track_m, p_.range_mount_m);
       lastRangeAgl_ = maxf(h, 0.0f);
       aglFromRange_ = true;
     } else if (lastRangeAgl_ >= 0.0f && lastRangeAgl_ < 0.35f) {

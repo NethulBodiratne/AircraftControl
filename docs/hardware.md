@@ -64,7 +64,21 @@ keep it away from the ESC, and route servo wires away from the SPI lines.
   * TF‑Luna cannot see closer than 0.2 m. The firmware treats a reading that
     drops below that minimum near the ground as "on the ground". Set
     `range_mount_m` to the sensor's height above the runway with the
-    aircraft on its wheels.
+    aircraft level on its wheels.
+  * Mounting: the sensor sits in a ventral access hatch at the lowest point
+    of the pod, looking straight down through the hatch, with the parts
+    floor above it. The firmware turns the slant reading into a vertical
+    height with the attitude (roll and pitch; yaw changes nothing) and then
+    corrects for where the sensor is: `range_dx_m` is how far it is ahead of
+    the main wheels (0.14 m in the gear workbench layout) and
+    `main_half_track_m` is half the main-wheel track (0.095 m), so the agl it
+    reports is the height of the lowest main wheel. Nose up 8° in the flare,
+    a sensor 0.14 m ahead of the wheels reads about 2 cm more than the wheel
+    height; without this the touchdown would be called late.
+  * The VL53L1X has a wide cone (about 27°). Over flat ground a tilted
+    reading can come from the near edge of the cone rather than straight
+    along the axis, so check on the bench: hold it 0.5 m above the floor at
+    0°, 10° and 20° of tilt and compare `agl` with a tape measure.
 
 ## Airspeed (optional)
 

@@ -125,7 +125,12 @@ class Sensors:
                 phi = math.radians(fdm["attitude/phi-deg"])
                 theta = math.radians(fdm["attitude/theta-deg"])
                 cos_tilt = math.cos(phi) * math.cos(theta)
-                h_sensor = fdm["position/h-agl-ft"] * FT - 0.015
+                # Sensor in the ventral hatch, 0.14 m ahead of the main
+                # wheels and 0.10 m above them (range_dx_m, range_mount_m):
+                # it rises and falls with pitch and roll like the real one.
+                dn = (-math.sin(theta), math.sin(phi) * math.cos(theta), cos_tilt)
+                drop = -dn[0] * 0.14 + abs(dn[1]) * 0.095 + dn[2] * 0.10
+                h_sensor = fdm["position/h-agl-ft"] * FT - 0.115 + drop
                 slant = h_sensor / max(cos_tilt, 0.05)
                 ok = 0.2 <= slant <= 8.0 and cos_tilt > math.cos(math.radians(40))
                 self.range_m = slant + n(0, 0.02)

@@ -11,6 +11,7 @@
 #include "core/inflight_cal.h"
 #include "core/flight_controller.h"
 #include "core/mixer.h"
+#include "core/range_geom.h"
 #include "core/params.h"
 #include "core/pid.h"
 #include "link/telemetry.h"
@@ -704,7 +705,32 @@ static void testTakeoffAndFbw() {
   CHECK(!c.stabilized && c.roll == 1.0f);
 }
 
+static void testRangeGeometry() {
+  // Down vector in body axes for roll phi, pitch theta (yaw does not matter).
+  auto down = [](float phiDeg, float thDeg) {
+    const float ph = phiDeg * 0.0174533f, th = thDeg * 0.0174533f;
+    Vec3 d = {-sinf(th), sinf(ph) * cosf(th), cosf(ph) * cosf(th)};
+    return d;
+  };
+  const float dx = 0.14f, ht = 0.095f, mount = 0.10f;
+  // Level: the wheels are `mount` below the sensor.
+  CHECK(fabsf(rangeToWheelHeight(1.10f, down(0, 0), dx, ht, mount) - 1.00f) < 1e-4f);
+  // Build a true pose, compute what the sensor would read, invert it.
+  const float cases[][3] = {{0, 8, 0.5f}, {10, 0, 0.3f}, {-15, 5, 0.8f}, {20, 12, 0.05f}, {0, -6, 1.0f}};
+  for (const auto& c : cases) {
+    const Vec3 d = down(c[0], c[1]);
+    const float sensorH = c[2] + rangeWheelDrop(d, dx, ht, mount);  // sensor above flat ground
+    const float slant = sensorH / d.z;                              // beam along body down
+    CHECK(fabsf(rangeToWheelHeight(slant, d, dx, ht, mount) - c[2]) < 1e-4f);
+  }
+  // Nose up 8 deg: the sensor ahead of the wheels rises about dx*sin(8 deg).
+  const float drop8 = rangeWheelDrop(down(0, 8), dx, ht, mount);
+  CHECK(fabsf(drop8 - (dx * sinf(8 * 0.0174533f) + mount * cosf(8 * 0.0174533f))) < 1e-5f);
+  printf("Range geometry: slant, pitch and roll lever arms compensated\n");
+}
+
 int main() {
+  testRangeGeometry();
   testSensorManager();
   testTakeoffAndFbw();
   testPidDampingSign();

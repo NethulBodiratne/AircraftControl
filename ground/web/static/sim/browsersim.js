@@ -286,7 +286,10 @@
       if (o.fitRange) {
         const tof = o.rangeType === "vl53l1x";
         const [roll, pitch] = ac.euler();
-        const cosT = Math.cos(roll) * Math.cos(pitch), hs = -ac.pos[2] - 0.015;
+        const cosT = Math.cos(roll) * Math.cos(pitch);
+        // Sensor in the ventral hatch, 0.14 m ahead of the main wheels and 0.10 m above them.
+        const drop = Math.sin(pitch) * 0.14 + Math.abs(Math.sin(roll) * Math.cos(pitch)) * 0.095 + cosT * 0.10;
+        const hs = -ac.pos[2] - 0.115 + drop;
         const slant = hs / Math.max(cosT, 0.05);
         const ok = slant >= (tof ? 0.04 : 0.2) && slant <= (tof ? 1.3 : 8) && cosT > Math.cos(40 * D2R);
         let isNew = 0;
