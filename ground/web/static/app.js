@@ -439,15 +439,35 @@ function setupCanvas(cv) {
 }
 function cssVar(n) { return getComputedStyle(document.body).getPropertyValue(n).trim(); }
 
+// Hover over a chart: a cursor line with every series' value at that moment.
+// Click: pause all charts (click again to resume) to read them at leisure.
+const CHART_UI = { el: null, x: 0, y: 0, frozenAt: null };
+function chartHook(el) {
+  if (el._hooked) return; el._hooked = true;
+  el.style.position = el.style.position || "relative";
+  el.addEventListener("mousemove", (e) => { const r = el.getBoundingClientRect(); CHART_UI.el = el; CHART_UI.x = e.clientX - r.left; CHART_UI.y = e.clientY - r.top; });
+  el.addEventListener("mouseleave", () => { if (CHART_UI.el === el) CHART_UI.el = null; const tip = el.querySelector(".chart-tip"); if (tip) tip.remove(); });
+  el.addEventListener("click", () => { CHART_UI.frozenAt = CHART_UI.frozenAt == null ? now() : null; });
+}
+// value of a series at time t (linear between samples; none across gaps > 1.5 s)
+function seriesAt(data, t) {
+  let lo = 0, hi = data.length - 1;
+  if (hi < 0 || t < data[0][0] - 0.5 || t > data[hi][0] + 0.5) return null;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (data[m][0] <= t) lo = m; else hi = m; }
+  const [ta, va] = data[lo], [tb, vb] = data[hi];
+  if (tb - ta > 1.5) return Math.abs(t - ta) < Math.abs(t - tb) ? va : vb;
+  return tb === ta ? va : va + (vb - va) * (t - ta) / (tb - ta);
+}
 function drawChart(el, def) {
   let cv = el.querySelector("canvas");
   if (!cv) { cv = document.createElement("canvas"); cv.className = "fill"; el.appendChild(cv); }
+  chartHook(el);
   const c = setupCanvas(cv); if (!c) return;
   const { ctx, w, h } = c;
   const text = cssVar("--muted"), grid = cssVar("--line"), fg = cssVar("--text");
   ctx.clearRect(0, 0, w, h);
-  const t1 = now(), win = 30, t0 = t1 - win;
-  const L = 46, R = 8, T = 20, B = 18, pw = w - L - R, ph = h - T - B;
+  const t1 = CHART_UI.frozenAt != null ? CHART_UI.frozenAt : now(), win = 30, t0 = t1 - win;
+  const L = 52, R = 10, T = 22, B = 20, pw = w - L - R, ph = h - T - B;
   let lo = Infinity, hi = -Infinity, any = false;
   for (const [k] of def.s) for (const [t, v] of H[k] || []) if (t >= t0) { lo = Math.min(lo, v); hi = Math.max(hi, v); any = true; }
   const lines = def.lines ? def.lines() : [];
@@ -458,16 +478,19 @@ function drawChart(el, def) {
   if (hi - lo < 1e-6) { hi += 0.5; lo -= 0.5; }
   const pad = (hi - lo) * 0.08; if (def.min == null) lo -= pad; if (def.max == null) hi += pad;
   const X = (t) => L + (t - t0) / win * pw, Y = (v) => T + (1 - (v - lo) / (hi - lo)) * ph;
-  // grid + labels
-  ctx.font = "11px " + cssVar("--mono"); ctx.fillStyle = text; ctx.strokeStyle = grid; ctx.lineWidth = 1;
-  const step = niceStep((hi - lo) / 4);
+  // grid + labels: a line about every 30 px, vertical lines every 5 s, zero line darker
+  ctx.font = "12px " + cssVar("--mono"); ctx.fillStyle = text; ctx.strokeStyle = grid; ctx.lineWidth = 1;
+  const step = niceStep((hi - lo) / Math.max(3, Math.min(8, ph / 30)));
   for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) {
     const y = Math.round(Y(v)) + 0.5;
-    ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(w - R, y); ctx.stroke();
-    ctx.textAlign = "right"; ctx.fillText(+v.toFixed(4) + "", L - 5, y + 4);
+    ctx.globalAlpha = Math.abs(v) < step * 1e-6 ? 1 : 0.6;
+    ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(w - R, y); ctx.stroke(); ctx.globalAlpha = 1;
+    ctx.textAlign = "right"; ctx.fillText(+v.toPrecision(6) + "", L - 5, y + 4);
   }
-  ctx.textAlign = "center";
-  for (let s = 0; s <= win; s += 10) ctx.fillText(s === win ? "now" : `-${win - s}s`, X(t0 + s), h - 4);
+  ctx.textAlign = "center"; ctx.globalAlpha = 0.35;
+  for (let s = 5; s < win; s += 5) { const x = Math.round(X(t0 + s)) + 0.5; ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, T + ph); ctx.stroke(); }
+  ctx.globalAlpha = 1;
+  for (let s = 0; s <= win; s += 5) ctx.fillText(s === win ? (CHART_UI.frozenAt != null ? "paused" : "now") : `-${win - s}s`, X(t0 + s), h - 5);
   for (const [v, col, label] of lines) {
     ctx.strokeStyle = col; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(L, Y(v)); ctx.lineTo(w - R, Y(v)); ctx.stroke(); ctx.setLineDash([]);
     ctx.fillStyle = col; ctx.textAlign = "left"; ctx.fillText(label, L + 4, Y(v) - 3);
@@ -479,7 +502,7 @@ function drawChart(el, def) {
   ctx.textAlign = "left"; ctx.font = "12px " + cssVar("--sans");
   for (const [k, label, col, dash] of def.s) {
     const data = H[k] || [];
-    ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.setLineDash(dash ? [5, 4] : []);
+    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.setLineDash(dash ? [5, 4] : []);
     ctx.beginPath(); let started = false, prev = null;
     for (const [t, v] of data) {
       if (t < t0) continue;
@@ -494,6 +517,25 @@ function drawChart(el, def) {
     ctx.fillStyle = fg; ctx.fillText(lab, lx + 14, 12);
     lx += ctx.measureText(lab).width + 30;
   }
+  // hover: cursor line, a dot on each series, and their values in a box
+  let tip = el.querySelector(".chart-tip");
+  if (CHART_UI.el !== el || CHART_UI.x < L || CHART_UI.x > w - R) { if (tip) tip.remove(); return; }
+  const tc = t0 + (CHART_UI.x - L) / pw * win;
+  ctx.strokeStyle = fg; ctx.globalAlpha = 0.6; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(CHART_UI.x + 0.5, T); ctx.lineTo(CHART_UI.x + 0.5, T + ph); ctx.stroke(); ctx.globalAlpha = 1;
+  const fmtV = (v) => (Math.abs(v) >= 1000 ? v.toFixed(0) : Math.abs(v) >= 100 ? v.toFixed(1) : Math.abs(v) >= 10 ? v.toFixed(2) : v.toFixed(3));
+  const u = def.unit === "°" ? "°" : " " + (def.unit || "");
+  let rows = `<b>${(t1 - tc).toFixed(1)} s ago</b>`;
+  for (const [k, label, col] of def.s) {
+    const v = seriesAt(H[k] || [], tc);
+    if (v != null) { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(CHART_UI.x, Y(clamp(v, lo, hi)), 3.5, 0, 7); ctx.fill(); }
+    rows += `<br><span class="sw" style="background:${col}"></span>${label}: ${v == null ? "—" : fmtV(v) + u}`;
+  }
+  if (CHART_UI.y >= T && CHART_UI.y <= T + ph) rows += `<br><span style="opacity:.7">cursor: ${fmtV(lo + (1 - (CHART_UI.y - T) / ph) * (hi - lo)) + u}</span>`;
+  if (!tip) { tip = document.createElement("div"); tip.className = "chart-tip"; el.appendChild(tip); }
+  tip.innerHTML = rows;
+  const tw = tip.offsetWidth || 160;
+  tip.style.left = (CHART_UI.x + 14 + tw > w ? CHART_UI.x - 14 - tw : CHART_UI.x + 14) + "px";
+  tip.style.top = Math.max(0, Math.min(h - (tip.offsetHeight || 60), CHART_UI.y - 20)) + "px";
 }
 function niceStep(x) {
   const p = Math.pow(10, Math.floor(Math.log10(Math.max(x, 1e-9)))), f = x / p;
@@ -616,6 +658,15 @@ function drawPFD(cv) {
   ctx.fillText(yaw != null ? `HDG ${(((yaw % 360) + 360) % 360).toFixed(0).padStart(3, "0")}°` : "HDG —", 6, ah + 21);
   ctx.textAlign = "right"; ctx.fillStyle = "#aaa"; ctx.font = "11px " + cssVar("--sans");
   ctx.fillText(fresh("GPS", 3) ? "GPS" : "REL", w - 6, ah + 21);
+  // landing gear annunciator (retractable gear): green down, amber moving, red not confirmed
+  const tk = msg("TKO");
+  if (tk && tk.gear >= 2) {
+    const G = { 2: ["GEAR UP", "#9aa4b2"], 3: ["GEAR ⇅", "#ffb020"], 4: ["GEAR DN", "#3fb950"], 5: ["GEAR ?", "#ff3b3b"] }[tk.gear] || ["GEAR ?", "#ff3b3b"];
+    ctx.font = "bold 12px " + cssVar("--mono"); const tw = ctx.measureText(G[0]).width + 10, gx = w - tapeW - 8 - tw, gy = ah - 22;
+    ctx.fillStyle = "rgba(0,0,0,.55)"; ctx.fillRect(gx, gy, tw, 17);
+    ctx.strokeStyle = G[1]; ctx.lineWidth = 1.5; ctx.strokeRect(gx + 0.5, gy + 0.5, tw - 1, 16);
+    ctx.fillStyle = G[1]; ctx.textAlign = "left"; ctx.fillText(G[0], gx + 5, gy + 13);
+  }
 }
 
 function drawTape(ctx, x, y, w, h, val, minor, major, unit, title, bg, bug, side, bands) {
@@ -743,6 +794,14 @@ function renderTop() {
   $("#phase-pill").className = "pill " + (ph === "EMLAND" || ph === "GLIDEFS" || ph === "RECOVER" ? "crit" : ph === "MANUAL" ? "warn" : "");
   const ap = $("#armed-pill");
   ap.textContent = sys && sys.armed ? "ARMED" : "DISARMED"; ap.className = "pill " + (sys && sys.armed ? "armed" : "");
+  // landing gear: always visible when it retracts
+  const tkg = msg("TKO"), gp = $("#gear-pill");
+  if (tkg && tkg.gear >= 1) {
+    const G = { 1: ["GEAR FIXED", ""], 2: ["GEAR UP", ""], 3: ["GEAR MOVING", "gear-move"], 4: ["GEAR DOWN", "gear-down"], 5: ["GEAR NOT CONFIRMED", "gear-bad"] }[tkg.gear] || ["GEAR ?", "gear-bad"];
+    gp.textContent = G[0] + (tkg.gear >= 2 && tkg.gear_pos != null && tkg.gear_pos <= 100 ? ` ${tkg.gear_pos}%` : "");
+    gp.className = "pill " + G[1];
+    gp.classList.toggle("hidden", false);
+  } else gp.classList.add("hidden");
   const ps = !!(sys && sys.psave), idle = sys && sys.psave === 2;
   $("#psave-pill").classList.toggle("hidden", !ps);
   $("#psave-pill").textContent = idle ? "GROUND IDLE" : "⚡ SAVING";
@@ -1062,6 +1121,7 @@ function drawMap() {
   const st = niceStep(r / 2);
   for (let v = -Math.floor(r / st) * st; v <= r; v += st) { ctx.beginPath(); ctx.moveTo(X(v), 0); ctx.lineTo(X(v), h); ctx.moveTo(0, Y(v)); ctx.lineTo(w, Y(v)); ctx.stroke(); }
   ctx.fillText(`grid ${st} m · N up`, 6, 14);
+  paintRunway(ctx, X, Y, takeoffHeading(mapTrack));
   ctx.strokeStyle = COLORS.a; ctx.lineWidth = 2; ctx.beginPath();
   mapTrack.forEach(([n, e], i) => (i ? ctx.lineTo(X(e), Y(n)) : ctx.moveTo(X(e), Y(n)))); ctx.stroke();
   ctx.fillStyle = COLORS.c; ctx.beginPath(); ctx.arc(X(0), Y(0), 5, 0, 7); ctx.fill();
@@ -1079,7 +1139,7 @@ function drawTruthMap(ctx, w, h) {
   for (let v = -Math.floor(r / st) * st; v <= r; v += st) { ctx.beginPath(); ctx.moveTo(X(v), 0); ctx.lineTo(X(v), h); ctx.moveTo(0, Y(v)); ctx.lineTo(w, Y(v)); ctx.stroke(); }
   ctx.fillStyle = cssVar("--muted"); ctx.font = "11px " + cssVar("--mono");
   ctx.fillText(`SIMULATOR TRUTH (no GPS on the plane) · grid ${st} m · north up`, 6, 14);
-  for (const r of RUNWAY.paint()) { ctx.fillStyle = r.fill; ctx.beginPath(); r.pts.forEach(([n, e], i) => (i ? ctx.lineTo(X(e), Y(n)) : ctx.moveTo(X(e), Y(n)))); ctx.closePath(); ctx.fill(); }
+  paintRunway(ctx, X, Y);
   for (const o of obs) { ctx.fillStyle = o.cls === "tree" ? "#3fb950" : "#8b98a8"; ctx.beginPath(); ctx.arc(X(o.e), Y(o.n), Math.max(4, o.r * sc), 0, 7); ctx.fill(); }
   ctx.strokeStyle = COLORS.a; ctx.lineWidth = 2; ctx.setLineDash([4, 3]); ctx.beginPath();
   tr.forEach(([n, e], i) => (i ? ctx.lineTo(X(e), Y(n)) : ctx.moveTo(X(e), Y(n)))); ctx.stroke(); ctx.setLineDash([]);
@@ -1255,7 +1315,16 @@ function hull(pts) {
   for (const p of pts.reverse()) { while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
   return lo.slice(0, -1).concat(up.slice(0, -1));
 }
-// Simulator runway: north from the take-off point, asphalt with a dashed
+// hdg: runway direction (rad from north), taken from the start of the take-off roll on the live map
+function paintRunway(ctx, X, Y, hdg = 0) {
+  const c = Math.cos(hdg), sn = Math.sin(hdg), rot = ([n, e]) => [n * c - e * sn, n * sn + e * c];
+  for (const r of RUNWAY.paint()) { ctx.fillStyle = r.fill; ctx.beginPath(); r.pts.map(rot).forEach(([n, e], i) => (i ? ctx.lineTo(X(e), Y(n)) : ctx.moveTo(X(e), Y(n)))); ctx.closePath(); ctx.fill(); }
+}
+function takeoffHeading(track) {
+  for (const [n, e] of track) if (Math.hypot(n, e) > 15) return Math.atan2(e, n);
+  return 0;
+}
+// Runway: north from the take-off point (the arming position and heading), asphalt with a dashed
 // centre line and threshold bars at both ends.
 const RUNWAY = {
   n0: -60, n1: 130, half: 8,

@@ -763,6 +763,15 @@ class GroundStation:
 # ===========================================================================
 # HTTP
 # ===========================================================================
+def static_version():
+    """A short tag that changes whenever any file of the web page changes."""
+    latest = 0.0
+    for root, _dirs, files in os.walk(os.path.join(WEB_DIR, "static")):
+        for name in files:
+            latest = max(latest, os.path.getmtime(os.path.join(root, name)))
+    return "%x" % int(latest)
+
+
 def make_app(gcs):
     app = web.Application()
 
@@ -774,7 +783,12 @@ def make_app(gcs):
         html = html.replace("<script src=\"static/sim/fc_wasm.js\">",
                             "<script>window.GCS_BACKEND = true;</script>\n"
                             "<script src=\"static/sim/fc_wasm.js\">", 1)
-        return web.Response(text=html, content_type="text/html")
+        # Cache-busting: the browser re-fetches a script or style whenever
+        # the files change (after a git pull), instead of showing the old one.
+        html = re.sub(r'(src|href)="(static/[^"?]+)"',
+                      lambda m: '%s="%s?v=%s"' % (m.group(1), m.group(2), static_version()), html)
+        return web.Response(text=html, content_type="text/html",
+                            headers={"Cache-Control": "no-cache"})
 
     async def ws_handler(req):
         ws = web.WebSocketResponse(heartbeat=10)

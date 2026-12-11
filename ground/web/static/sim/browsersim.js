@@ -118,7 +118,9 @@ class BrowserSim {
       set("cl_max", clMax);
       set("static_thrust_n", 9.0);
       set("prop_speed_mps", 28.0);
-      set("tail_dragger", this.opts.tailWheel ? 1 : 0);  // like the real plane (or the stand-in's own nose wheel)
+      set("tail_dragger", this.opts.tailWheel ? 1 : 0);
+      // the real plane's retractable mains (the stand-in keeps fixed gear)
+      set("gear_type", this.opts.tailWheel ? 2 : 1);  // like the real plane (or the stand-in's own nose wheel)
       set("runway_length_m", 30);  // the stand-in needs more room than the real plane
       // Gear servo feedback as calibrated on the bench (ADC counts up / down).
       set("gear_fb_up", 900);

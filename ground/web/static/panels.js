@@ -25,7 +25,7 @@ const SIMFIELDS = [
     ["wind", "Wind (m/s)", "range", 0, 10, 0.5], ["windDir", "Wind from (°)", "range", 0, 359, 5],
     ["turbulence", "Turbulence (0–3)", "range", 0, 3, 1]]],
   ["Airframe", [
-    ["tailWheel", "Tail wheel like the real plane (off: the stand-in's nose wheel; applies on the runway)", "check"]]],
+    ["tailWheel", "Real plane: tail wheel and retractable mains (off: the stand-in's fixed nose-wheel gear; applies on the runway)", "check"]]],
   ["Sensors fitted", [
     ["fitAirspeed", "Airspeed (differential sensor)", "check"], ["fitPitotBaro", "Pitot barometer", "check"], ["fitImu2", "Backup IMU", "check"], ["fitMags", "Two compasses", "check"], ["fitCurrent", "Current sensor", "check"], ["fitRange", "Rangefinder", "check"], ["rangeType", "Rangefinder type", "select", ["tfluna", "vl53l1x"], ["TF-Luna lidar (8 m)", "VL53L1X ToF (1.3 m in sun)"]], ["fitGps", "GPS (not in v1)", "check"],
     ["fitEsc", "ESC telemetry (RPM)", "check"], ["detector", "Camera + obstacle detector", "check"],
