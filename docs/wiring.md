@@ -60,21 +60,33 @@ The mission is picked with the console (`mission 3`) and saved in flash.
   (address 0x10). It needs a 5 V supply; its I/O is 3.3 V.
 * **BMP581**: address 0x47 (the driver also tries 0x46).
 * **ICM‑42688‑P on I2C** (XIAO): address 0x68 (AP_AD0 low).
-* **Folding landing gear** (only with `gear_type 2`; Nano ESP32): gear servo
-  on **D1** (1000 µs up, 2000 µs down, `GEAR_UP_US`/`GEAR_DOWN_US`). There is
-  no down-lock switch: the gear's position is read from the **gear servo's
-  own potentiometer**. Open the servo (an SG90 is the easiest), solder a
-  thin wire to the potentiometer's centre (wiper) pin and bring it out as a
-  4th wire (or buy an "analog feedback" servo that already has it). The pot
-  sits across the servo's 5 V, so feed the wire through a **33 kΩ / 47 kΩ
-  divider** (5 V → 2.9 V) to **A3**. Calibrate once on the bench with the
-  plane held off the ground: console `gear cal` drives the gear up and down
-  and stores both readings (`gear_fb_up`, `gear_fb_down`). In flight the
-  gear counts as down and locked at 90 % of that travel, and as jammed if it
-  has not got there `gear_transit_s` + 0.5 s after the command. A retraction
-  that jams is lowered again and stays down for the flight. If the wire
-  breaks (reading far outside the calibrated travel) the gear falls back to
-  the travel time.
+* **Folding landing gear** (only with `gear_type 2`; Nano ESP32): **one**
+  gear servo on **D1** drives both legs (1000 µs up, 2000 µs down,
+  `GEAR_UP_US`/`GEAR_DOWN_US`). In the recommended layout it is an **ES9051**
+  (the control surfaces' servo) lying under the floor on the centre line just
+  ahead of the two hinges; a double horn moves both hinge arms through two
+  ball links about 15 mm long, all inside the gear bay. Pick the horn and
+  arm lengths so the servo's 90° (1000–2000 µs) turns the hinges through
+  their 106°: arm radius about 0.85 × horn radius. There is no down-lock
+  switch: the gear's position is read from the **servo's own
+  potentiometer**. Open the servo, solder a thin wire to the potentiometer's
+  centre (wiper) pin and bring it out as a 4th wire (an SG90 is the easiest
+  to open; on the ES9051 check the wiper swings with the output first). If
+  the wiper cannot be reached, an **AS5600** magnetic angle sensor on one
+  hinge pin with its analog OUT gives the same kind of signal. Because one
+  servo moves both legs, a jam on either leg shows. The pot sits across the
+  servo's 5 V, so feed the wire through a **33 kΩ / 47 kΩ divider**
+  (5 V → 2.9 V) to **A3**. Calibrate once on the bench with the plane held
+  off the ground: console `gear cal` drives the gear up and down and stores
+  both readings (`gear_fb_up`, `gear_fb_down`). In flight the gear counts as
+  down and locked at 90 % of that travel, and as jammed if it has not got
+  there `gear_transit_s` + 0.5 s after the command. A retraction that jams
+  is lowered again and stays down for the flight. If the wire breaks
+  (reading far outside the calibrated travel) the gear falls back to the
+  travel time. The legs press onto hard stops in a landing (the ground force
+  passes the hinge on the down-stop side), so the servo carries no landing
+  load; the geometry is in the landing gear workbench linked from the build
+  plan.
 * **Rangefinder**: either the TF‑Luna (0.2–8 m) or the much cheaper
   **VL53L1X** time-of-flight sensor (address 0x29, 3.3 V, about 4 cm to
   1.3 m in sunlight in the short mode the driver uses, 4 m in the dark). The

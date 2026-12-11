@@ -96,7 +96,27 @@ the runway. The simulators set their stand-in airframe's own data at start-up.
 Results: JSBSim regression median touchdown sink 0.50 -> 0.37 m/s (39/39 pass);
 browser simulator 0.16 - 0.27 m/s.
 
+Later changes: near the ground the flare uses a climb rate from the
+rangefinder and the accelerometer only (the barometer lags and is disturbed
+by ground effect, which read the sink about 0.1 m/s too low), the VL53L1X runs
+at up to 40 Hz below 15 m, `flare_tau_s` is 0.9 and `flare_pitch_deg` 9 (the
+tail-down attitude of the planned gear is 10°). JSBSim touchdown sink: mean
+0.46 -> 0.39 m/s, median 0.37 -> 0.33, 90th percentile 0.91 -> 0.68. A
+tail dragger holds its touchdown attitude + 2° in the roll-out (full up
+elevator at flying speed lifted it off again), and emergency landings level
+the wings below 3 m.
+
 ## Landing gear
+
+The planned gear (geometry in the landing gear workbench linked from the
+build plan): a tail dragger whose mains fold **forward** into a bay under
+the pod floor. Each leg swings about one tilted hinge pin (36° forward,
+106° of swing); one ES9051 servo drives both through short links. The legs
+are 3 mm carbon rods in printed 10 × 4 mm fairings (no metal), with
+20 × 4 mm TPU wheels. The ground force in a landing passes the hinge on the
+down-stop side, so the legs press onto their stops and the servo carries no
+landing load; the rods are the springs (about 0.6 mm of wheel travel per
+newton).
 
 `gear_type`: 0 none (hand launch), 1 fixed (default), 2 folding. Folding gear:
 up above `gear_up_agl_m` in the climb or a holding pattern, down at the start of
