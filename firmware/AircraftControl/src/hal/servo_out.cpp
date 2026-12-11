@@ -40,6 +40,27 @@ void ServoOut::write(uint8_t ch, uint16_t us) {
 #endif
 }
 
+void SingleServo::begin(int8_t pin, uint16_t initialUs) {
+  pin_ = pin;
+  if (pin_ < 0) return;
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcAttach(pin_, kFreq, kBits);
+#else
+  ledcSetup(7, kFreq, kBits);  // channel 7: clear of the main outputs (0-4)
+  ledcAttachPin(pin_, 7);
+#endif
+  write(initialUs);
+}
+
+void SingleServo::write(uint16_t us) {
+  if (pin_ < 0) return;
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcWrite(pin_, usToDuty(us));
+#else
+  ledcWrite(7, usToDuty(us));
+#endif
+}
+
 #elif defined(ARDUINO_ARCH_AVR)
 // ---------------------------------------------------------------------------
 // AVR: Timer1 in CTC mode, prescaler 8 -> 0.5 us ticks at 16 MHz. The ISR

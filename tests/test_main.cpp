@@ -8,10 +8,13 @@
 #include "core/attitude_estimator.h"
 #include "core/events.h"
 #include "core/fc_math.h"
+#include "core/inflight_cal.h"
 #include "core/flight_controller.h"
 #include "core/mixer.h"
+#include "core/range_geom.h"
 #include "core/params.h"
 #include "core/pid.h"
+#include "link/telemetry.h"
 
 static int g_failures = 0;
 static int g_checks = 0;
@@ -48,29 +51,29 @@ static void testMixerConventions() {
   Params p;
   loadDefaultParams(p);
   FcOutputs out;
-  Efforts rollRight = {1.0f, 0.0f, 0.0f, 0.0f};
+  Efforts rollRight = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f};
   mix(p, rollRight, true, out);
   CHECK(out.aileron_left_deg > 0.0f);   // left TE down
   CHECK(out.aileron_right_deg < 0.0f);  // right TE up
   // combined da = (right-left)/2 < 0 => roll right (standard convention)
   CHECK((out.aileron_right_deg - out.aileron_left_deg) * 0.5f < 0.0f);
 
-  Efforts noseUp = {0.0f, 1.0f, 0.0f, 0.0f};
+  Efforts noseUp = {0.0f, 1.0f, 0.0f, 0.0f, 0.0f};
   mix(p, noseUp, true, out);
   CHECK(out.elevator_deg < 0.0f);  // TE up => nose up
 
-  Efforts noseRight = {0.0f, 0.0f, 1.0f, 0.0f};
+  Efforts noseRight = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
   mix(p, noseRight, true, out);
   CHECK(out.rudder_deg < 0.0f);  // TE right => nose right
 
-  Efforts full = {0.0f, 0.0f, 0.0f, 1.0f};
+  Efforts full = {0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
   mix(p, full, false, out);
   CHECK(out.throttle == 0.0f);  // disarmed => no throttle
   CHECK(out.servo_us[SERVO_ESC] == 1000);
   mix(p, full, true, out);
   CHECK(out.servo_us[SERVO_ESC] == 2000);
 
-  Efforts zero = {0, 0, 0, 0};
+  Efforts zero = {0, 0, 0, 0, 0.0f};
   mix(p, zero, true, out);
   CHECK(out.servo_us[SERVO_ELEV] == 1500);
 }
@@ -260,7 +263,8 @@ static void testBenchStateMachine() {
   d.s.mission_select = FC_MISSION_CIRCUIT;
   d.s.arm_request = 1;
   d.run(16.0f);
-  CHECK(d.events[EV_TAKEOFF_ABORT] == 1);
+  // (a bench that does not accelerate fails the acceleration check first)
+  CHECK(d.events[EV_TAKEOFF_ABORT] + d.events[EV_TO_WEAK_ACCEL] == 1);
   CHECK(d.out.throttle == 0.0f);
 
   // Moving during calibration restarts it.
@@ -308,7 +312,427 @@ static void testEventText() {
   CHECK(strcmp(phaseName(FC_PHASE_FLARE), "FLARE") == 0);
 }
 
+// ---------------------------------------------------------------------------
+static void testTelemetryFrames() {
+  printf("Telemetry: frame format, checksum, number formatting\n");
+  char buf[tlm::kMaxLine];
+  tlm::FrameWriter w(buf, sizeof(buf));
+  w.begin("TST");
+  w.addInt(-42);
+  w.addFloat(-0.04f, 1);   // rounds to zero: no "-0.0"
+  w.addFloat(3.14159f, 2);
+  w.addFloat(-12.5f, 1);
+  w.addFloat(NAN, 1);
+  w.addHex(0x1A3);
+  w.addStr("a,b*c");
+  const size_t n = w.finish();
+  CHECK(n > 0);
+  CHECK(strncmp(buf, "$TST,-42,0.0,3.14,-12.5,nan,1A3,a;b;c*", 38) == 0);
+  // Checksum covers everything between '$' and '*'.
+  const char* star = strchr(buf, '*');
+  CHECK(star != nullptr);
+  char hex[3];
+  snprintf(hex, sizeof(hex), "%02X", tlm::checksum(buf + 1, star - buf - 1));
+  CHECK(star[1] == hex[0] && star[2] == hex[1]);
+  CHECK(buf[n - 2] == '\r' && buf[n - 1] == '\n');
+
+  // A frame that cannot fit is refused rather than truncated.
+  char tiny[16];
+  tlm::FrameWriter t(tiny, sizeof(tiny));
+  t.begin("LONG");
+  t.addStr("this text is far too long");
+  CHECK(t.finish() == 0);
+}
+
+static void testTelemetryCommands() {
+  printf("Telemetry: ground-station commands\n");
+  tlm::GcsMessage m;
+  // Build frames with the writer so the checksums are right.
+  char buf[tlm::kMaxLine];
+  tlm::FrameWriter w(buf, sizeof(buf));
+  w.begin("HB"); w.addUInt(17); w.finish();
+  CHECK(tlm::parseGcsLine(buf, m) && m.kind == tlm::GCS_HEARTBEAT && m.seq == 17);
+
+  w.begin("MAN"); w.addUInt(1); w.addInt(500); w.addInt(-1000); w.addInt(0);
+  w.addUInt(250); w.finish();
+  CHECK(tlm::parseGcsLine(buf, m) && m.kind == tlm::GCS_MANUAL);
+  CHECK(m.manual_enable == 1);
+  CHECK_NEAR(m.roll, 0.5f, 1e-4f);
+  CHECK_NEAR(m.pitch, -1.0f, 1e-4f);
+  CHECK_NEAR(m.throttle, 0.25f, 1e-4f);
+  uint16_t rc[FC_RC_CHANNELS];
+  tlm::manualToRc(m, rc);
+  CHECK(rc[RC_ROLL] == 1750 && rc[RC_PITCH] == 1000 && rc[RC_THROTTLE] == 1250);
+  CHECK(rc[RC_YAW] == 1500 && rc[RC_MODE] == 2000);
+  // Round trip through the flight core's own RC conversion.
+  CHECK_NEAR(rcToEffort(rc[RC_ROLL]), 0.5f, 1e-3f);
+  CHECK_NEAR(rcToThrottle(rc[RC_THROTTLE]), 0.25f, 1e-3f);
+
+  w.begin("CMD"); w.addStr("mission 3"); w.finish();
+  CHECK(tlm::parseGcsLine(buf, m) && m.kind == tlm::GCS_COMMAND);
+  CHECK(strcmp(m.command, "mission 3") == 0);
+
+  // Corrupted byte -> checksum mismatch -> rejected.
+  w.begin("MAN"); w.addUInt(1); w.addInt(0); w.addInt(0); w.addInt(0);
+  w.addUInt(900); w.finish();
+  char bad[tlm::kMaxLine];
+  strcpy(bad, buf);
+  bad[12] = (bad[12] == '0') ? '1' : '0';
+  CHECK(!tlm::parseGcsLine(bad, m));
+  // Out-of-range throttle is rejected even with a valid checksum.
+  w.begin("MAN"); w.addUInt(1); w.addInt(0); w.addInt(0); w.addInt(0);
+  w.addUInt(1500); w.finish();
+  CHECK(!tlm::parseGcsLine(buf, m));
+  // Wrong field count.
+  w.begin("MAN"); w.addUInt(1); w.addInt(0); w.finish();
+  CHECK(!tlm::parseGcsLine(buf, m));
+
+  // Line assembler: splits on newline, drops over-long lines.
+  tlm::LineAssembler la;
+  const char* stream = "hello\r\n$HB,1*";
+  int lines = 0;
+  for (const char* p = stream; *p; ++p) lines += la.feed(*p) ? 1 : 0;
+  CHECK(lines == 1);
+  for (int i = 0; i < 300; ++i) la.feed('x');
+  CHECK(!la.feed('\n'));
+  CHECK(la.feed('o') == false && la.feed('k') == false && la.feed('\n'));
+  CHECK(strcmp(la.line(), "ok") == 0);
+}
+
+static void testTelemetryScheduler() {
+  printf("Telemetry: scheduler keeps every message's rate\n");
+  tlm::Scheduler s;
+  s.setProfile(tlm::PROFILE_RADIO);
+  int count[tlm::MSG_COUNT] = {0};
+  // 10 s at 200 Hz, at most one frame per cycle.
+  for (uint32_t ms = 0; ms < 10000; ms += 5) {
+    const int id = s.due(ms);
+    if (id >= 0) {
+      ++count[id];
+      s.sent(id, ms);
+    }
+  }
+  for (int i = 0; i < tlm::MSG_COUNT; ++i) {
+    const int expected = 10000 / s.intervalMs(i);
+    CHECK(count[i] >= expected - 2 && count[i] <= expected + 2);
+  }
+}
+
+static void testTelemetryEncoders() {
+  printf("Telemetry: every encoder fits in one frame\n");
+  FcStatus st;
+  memset(&st, 0, sizeof(st));
+  st.time_ms = 4294967295u;
+  st.roll_deg = -179.9f; st.pitch_deg = 89.9f; st.yaw_deg = -359.9f;
+  st.altitude_m = -1234.56f; st.airspeed_mps = -1.0f; st.battery_v = 12.6f;
+  st.faults = 0xFFFFFFFFu; st.phase = FC_PHASE_EMERGENCY_LAND;
+  FcSensorFrame f;
+  memset(&f, 0, sizeof(f));
+  for (int i = 0; i < 3; ++i) { f.gyro[i] = -34.9f; f.accel[i] = -156.9f; }
+  f.baro_pressure_pa = 101325.0f; f.diff_pressure_pa = -9999.9f;
+  for (int i = 0; i < FC_RC_CHANNELS; ++i) f.rc_us[i] = 2000;
+  FcOutputs o;
+  memset(&o, 0, sizeof(o));
+  o.throttle = 1.0f; o.aileron_left_deg = -25.0f;
+  for (int i = 0; i < 5; ++i) o.servo_us[i] = 2000;
+  tlm::LinkInfo li = {10.5f, 9.9f, 1, 100.0f};
+  char buf[tlm::kMaxLine];
+  CHECK(tlm::encodeAtt(buf, sizeof(buf), st, f) > 0);
+  CHECK(tlm::encodeImu(buf, sizeof(buf), st, f) > 0);
+  CHECK(tlm::encodeAlt(buf, sizeof(buf), st, f) > 0);
+  CHECK(tlm::encodeSen(buf, sizeof(buf), st, f) > 0);
+  CHECK(tlm::encodeOut(buf, sizeof(buf), st, o) > 0);
+  CHECK(tlm::encodeSys(buf, sizeof(buf), st, o, f, li) > 0);
+  CHECK(tlm::encodeRc(buf, sizeof(buf), st, f) > 0);
+  CHECK(tlm::encodeEvt(buf, sizeof(buf), st.time_ms, 2,
+                       "a reasonably long event text for testing") > 0);
+  CHECK(tlm::encodeAck(buf, sizeof(buf), "set roll_kp 1.5", true, "ok") > 0);
+}
+
+// ---------------------------------------------------------------------------
+static void testInflightCal() {
+  printf("In-flight calibration: trims and effectiveness from a simple model\n");
+  Params p;
+  loadDefaultParams(p);
+  InflightCal cal;
+  cal.reset(CAL_TRIM | CAL_ROLL_GAIN, p);
+  Pid rollPid, pitchPid;
+  rollPid.setIntegrator(0.08f);
+  // First-order roll-rate model: p' = (K * effort - p) / tau, with a built-in
+  // rolling moment that needs 0.08 effort to cancel. K is twice the reference.
+  const float K = 2.0f * p.ref_roll_eff, tau = 0.08f, dt = 0.005f;
+  float rate = 0.0f, roll = 0.0f;
+  for (int i = 0; i < 200 * 120 && !cal.allDone(); ++i) {
+    Efforts e = {0.08f - 2.0f * roll - 0.2f * rate + p.trim_roll * 0.0f, 0.0f, 0.0f, 0.5f, 0.0f};
+    CalInput in = {true, 20.0f, roll, 0.03f, rate, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false, false, -1.0f, 0.0f, false, dt};
+    cal.update(in, p, e, rollPid, pitchPid);
+    rate += (K * (e.roll - 0.08f + p.trim_roll * 0.0f) - rate) / tau * dt;
+    roll += rate * dt;
+  }
+  CHECK(cal.allDone());
+  CHECK_NEAR(p.trim_roll, 0.08f, 0.02f);
+  CHECK_NEAR(rollPid.integrator(), 0.0f, 0.02f);  // bumpless hand-over
+  // Effectiveness measured within 25 % -> gains halved (ratio ~0.5).
+  CHECK(cal.status().roll_eff > 0.75f * K && cal.status().roll_eff < 1.25f * K);
+  CHECK(cal.status().roll_ratio > 0.4f && cal.status().roll_ratio < 0.65f);
+  // Not straight -> nothing learned.
+  InflightCal c2;
+  Params p2;
+  loadDefaultParams(p2);
+  c2.reset(CAL_TRIM, p2);
+  for (int i = 0; i < 4000; ++i) {
+    Efforts e = {0.2f, 0.0f, 0.0f, 0.5f, 0.0f};
+    CalInput in = {false, 20.0f, 0, 0, 0, 0, 0, 0, 0, 0, false, false, -1.0f, 0.0f, false, dt};
+    c2.update(in, p2, e, rollPid, pitchPid);
+  }
+  CHECK(!c2.allDone() && p2.trim_roll == 0.0f);
+}
+
+static void testBestCruiseSpeed() {
+  printf("In-flight calibration: best cruise speed from a power sweep\n");
+  // power = 20 + 0.02 v^3 + 400 / v  (parasite + induced): minimum power
+  // near 9.4 m/s, minimum power per distance near 12.4 m/s.
+  float v[5], pw[5];
+  for (int i = 0; i < 5; ++i) {
+    v[i] = 8.0f + 1.5f * i;
+    pw[i] = 20.0f + 0.02f * v[i] * v[i] * v[i] + 400.0f / v[i];
+  }
+  const float vEnd = InflightCal::bestSpeed(v, pw, 5, true);
+  const float vRange = InflightCal::bestSpeed(v, pw, 5, false);
+  CHECK(vEnd > 8.0f && vEnd < 11.0f);
+  CHECK(vRange > vEnd + 1.0f && vRange <= 14.0f);
+}
+
+static void testGcsLinkRules() {
+  printf("Ground-station link: manual-control priority and timeouts\n");
+  char buf[tlm::kMaxLine], cmd[64];
+  tlm::FrameWriter w(buf, sizeof(buf));
+  tlm::GcsLink link;
+  FcSensorFrame f;
+  memset(&f, 0, sizeof(f));
+  // Heartbeats alone never inject anything (autonomous flight unaffected).
+  w.begin("HB"); w.addUInt(1); w.finish();
+  CHECK(link.onLine(buf, 1000, cmd, sizeof(cmd)) == tlm::GCS_HEARTBEAT);
+  CHECK(!link.applyToFrame(f, 1010) && f.rc_ok == 0);
+  // Take control.
+  w.begin("MAN"); w.addUInt(1); w.addInt(300); w.addInt(0); w.addInt(0); w.addUInt(600); w.finish();
+  link.onLine(buf, 1100, cmd, sizeof(cmd));
+  CHECK(link.applyToFrame(f, 1150) && f.rc_ok == 1 && f.rc_us[RC_MODE] == 2000);
+  CHECK(f.rc_us[RC_ROLL] == 1650);
+  // A real RC receiver with signal has priority.
+  FcSensorFrame g;
+  memset(&g, 0, sizeof(g));
+  g.rc_ok = 1;
+  g.rc_us[RC_MODE] = 1000;
+  CHECK(!link.applyToFrame(g, 1150) && g.rc_us[RC_MODE] == 1000);
+  // Sticks stale (> 0.5 s) but link alive -> AUTO, still "RC ok".
+  w.begin("HB"); w.addUInt(2); w.finish();
+  link.onLine(buf, 1700, cmd, sizeof(cmd));
+  memset(&f, 0, sizeof(f));
+  CHECK(!link.applyToFrame(f, 1700) && f.rc_ok == 1 && f.rc_us[RC_MODE] == 1000);
+  // Nothing for > 1 s -> RC lost.
+  memset(&f, 0, sizeof(f));
+  CHECK(!link.applyToFrame(f, 2800) && f.rc_ok == 0);
+  // Commands are passed through.
+  w.begin("CMD"); w.addStr("status"); w.finish();
+  CHECK(link.onLine(buf, 3000, cmd, sizeof(cmd)) == tlm::GCS_COMMAND && strcmp(cmd, "status") == 0);
+  // command ids: executed once, a re-send (lost ACK) only re-acknowledged
+  w.begin("CMD"); w.addStr("#42 arm yes"); w.finish();
+  CHECK(link.onLine(buf, 3100, cmd, sizeof(cmd)) == tlm::GCS_COMMAND && strcmp(cmd, "arm yes") == 0 &&
+        strcmp(link.ackCmd(), "#42 arm yes") == 0);
+  CHECK(link.onLine(buf, 3200, cmd, sizeof(cmd)) == tlm::GCS_COMMAND_REPEAT);
+  w.begin("CMD"); w.addStr("#43 disarm"); w.finish();
+  CHECK(link.onLine(buf, 3300, cmd, sizeof(cmd)) == tlm::GCS_COMMAND && strcmp(cmd, "disarm") == 0);
+}
+
+// Redundancy layer: failover, frozen IMU, barometer backup, compass heading.
+static void testSensorManager() {
+  printf("Sensor manager: failover and compass heading\n");
+  fc::Params p;
+  fc::loadDefaultParams(p);
+  fc::SensorManager sm;
+  FcSensorFrame in, out;
+  memset(&in, 0, sizeof(in));
+  in.imu_ok = in.imu2_ok = 1;
+  in.accel[2] = in.accel2[2] = -9.81f;
+  in.baro_ok = in.baro2_ok = 1;
+  in.baro_pressure_pa = 100000.0f;
+  in.baro2_pa = 100080.0f;       // 80 Pa dynamic pressure
+  uint32_t t = 1000;
+  float v = 0.0f;
+  for (int i = 0; i < 4000; ++i, t += 5) {  // both IMUs alive, 20 s (noise differs)
+    in.gyro[0] = 0.001f * (i % 7);
+    in.gyro2[0] = 0.01f + 0.001f * (i % 5);   // backup has a 0.01 rad/s offset
+    in.imu_new = in.imu2_new = 1;
+    in.baro_new = in.baro2_new = (i % 4) == 0;
+    p.as_src = 1.0f;
+    sm.process(in, out, p, t, 0.005f, true, 0.0f, 0.0f);
+  }
+  CHECK(sm.status().imu_active == 1 && !sm.status().imu_disagree);
+  CHECK_NEAR(out.diff_pressure_pa, 80.0f, 0.5f);
+  CHECK(out.airspeed_ok == 1);
+  // Main IMU freezes: same numbers every sample, while the backup is alive.
+  const float frozen = in.gyro[0];
+  for (int i = 0; i < 60; ++i, t += 5) {
+    in.gyro[0] = frozen;
+    in.gyro2[0] = 0.01f + 0.001f * (i % 5);
+    sm.process(in, out, p, t, 0.005f, true, 0.0f, 0.0f);
+  }
+  CHECK(sm.status().imu_active == 2);
+  CHECK((sm.faultBits() & FC_FAULT_IMU_BACKUP) != 0);
+  CHECK_NEAR(out.gyro[0], in.gyro2[0] - 0.01f, 0.004f);  // offset removed: no jump
+  int ev = 0, sawBackup = 0;
+  while ((ev = sm.takeEvent(&v)) != 0) if (ev == fc::EV_IMU_BACKUP) sawBackup = 1;
+  CHECK(sawBackup);
+  // Latched in flight: the main IMU coming back does not flip it back.
+  for (int i = 0; i < 20; ++i, t += 5) {
+    in.gyro[0] = 0.001f * (i % 7);
+    sm.process(in, out, p, t, 0.005f, true, 0.0f, 0.0f);
+  }
+  CHECK(sm.status().imu_active == 2);
+  // Static barometer lost: pitot barometer minus the held dynamic pressure.
+  in.baro_ok = 0;
+  for (int i = 0; i < 10; ++i, t += 5) sm.process(in, out, p, t, 0.005f, true, 0.0f, 0.0f);
+  CHECK(sm.status().baro_src == 2 && out.baro_ok == 1 && out.airspeed_ok == 0);
+  CHECK_NEAR(out.baro_pressure_pa, 100000.0f, 3.0f);
+  // Compass: calibrated field, heading 90 deg (nose east): body field is
+  // (0, -Bn, Bd); the backup compass sees the same.
+  fc::SensorManager sm2;
+  p.mag_field = 0.5f;
+  memset(&in, 0, sizeof(in));
+  in.imu_ok = 1; in.accel[2] = -9.81f; in.baro_ok = 1; in.baro_pressure_pa = 100000.0f;
+  in.mag1_ok = in.mag2_ok = 1;
+  const float bn = 0.2f, bd = sqrtf(0.25f - 0.04f);
+  in.mag1[0] = 0.0f; in.mag1[1] = -bn; in.mag1[2] = bd;
+  memcpy(in.mag2, in.mag1, sizeof(in.mag1));
+  for (int i = 0; i < 20; ++i, t += 20) {
+    in.imu_new = in.mag1_new = in.mag2_new = 1;
+    sm2.process(in, out, p, t, 0.02f, false, 0.0f, 0.0f);
+  }
+  CHECK(sm2.headingValid());
+  CHECK_NEAR(sm2.heading(), 1.5708f, 0.01f);
+  // Same heading with the plane pitched 20 deg nose up (tilt compensation).
+  const float th = 0.349f;
+  // NED field (0, Bn, Bd) for yaw 90; body = Ry(th)^T * Rz(90)^T * ned
+  const float m0 = 0.0f, m1 = -bn, m2 = bd;            // after yaw
+  in.mag1[0] = cosf(th) * m0 - sinf(th) * m2;
+  in.mag1[1] = m1;
+  in.mag1[2] = sinf(th) * m0 + cosf(th) * m2;
+  memcpy(in.mag2, in.mag1, sizeof(in.mag1));
+  for (int i = 0; i < 5; ++i, t += 20) sm2.process(in, out, p, t, 0.02f, false, 0.0f, th);
+  CHECK_NEAR(sm2.heading(), 1.5708f, 0.01f);
+  // A magnet near the boom compass: field strength wrong -> backup used.
+  in.mag1[2] += 0.3f;
+  for (int i = 0; i < 5; ++i, t += 20) sm2.process(in, out, p, t, 0.02f, false, 0.0f, th);
+  CHECK(sm2.status().mag_active == 2);
+}
+
+// Take-off speeds and the fly-by-wire stick shaping.
+static void testTakeoffAndFbw() {
+  printf("Take-off speeds (V1/VR/V2) and fly-by-wire shaping\n");
+  fc::Params p;
+  fc::loadDefaultParams(p);
+  fc::TakeoffSpeeds t = fc::computeTakeoffSpeeds(p, 1.225f);
+  // VS = sqrt(2 m g / (rho S CLmax)) for the defaults
+  CHECK_NEAR(t.vs, sqrtf(2.0f * p.mass_kg * 9.80665f / (1.225f * p.wing_area_m2 * p.cl_max)), 0.01f);
+  CHECK_NEAR(t.vr, 1.1f * t.vs, 0.01f);
+  CHECK_NEAR(t.v2, 1.2f * t.vs, 0.01f);
+  CHECK(t.v1 > 0.0f && t.v1 <= t.vr);
+  CHECK(t.runwayOk && t.distRequired < p.runway_length_m);
+  // A shorter runway lowers V1; too short refuses.
+  p.runway_length_m = 7.0f;
+  fc::TakeoffSpeeds t2 = fc::computeTakeoffSpeeds(p, 1.225f);
+  CHECK(t2.v1 < t.v1);
+  p.runway_length_m = 3.0f;
+  CHECK(!fc::computeTakeoffSpeeds(p, 1.225f).runwayOk);
+  p.runway_length_m = 10.0f;
+  // Grass needs more runway than asphalt.
+  p.runway_mu = 0.12f;
+  CHECK(fc::computeTakeoffSpeeds(p, 1.225f).distRequired > t.distRequired);
+  p.runway_mu = 0.05f;
+  // Braking: spoilers alone help a little, reverse thrust a lot.
+  p.brake_spoiler_deg = 0.0f;
+  const float v1Coast = fc::computeTakeoffSpeeds(p, 1.225f).v1;
+  CHECK_NEAR(v1Coast, fc::computeTakeoffSpeeds(p, 1.225f).v1Coast, 1e-4f);
+  p.brake_spoiler_deg = 15.0f;
+  const float v1Spoil = fc::computeTakeoffSpeeds(p, 1.225f).v1;
+  CHECK(v1Spoil >= v1Coast);
+  p.esc_3d = 1.0f;
+  fc::TakeoffSpeeds tr = fc::computeTakeoffSpeeds(p, 1.225f);
+  CHECK(tr.v1 > v1Spoil + 1.0f);
+  CHECK(tr.v1 <= tr.vr);
+  printf("  V1 coast %.2f, spoilers %.2f, reverse+spoilers %.2f m/s (VR %.2f)\n",
+         static_cast<double>(v1Coast), static_cast<double>(v1Spoil),
+         static_cast<double>(tr.v1), static_cast<double>(tr.vr));
+  // A 3D ESC: stop at the centre pulse, reverse below it, also disarmed.
+  {
+    FcOutputs o;
+    fc::Efforts rev = {0.0f, 0.0f, 0.0f, -1.0f, 1.0f};
+    fc::mix(p, rev, false, o);
+    CHECK(o.servo_us[fc::SERVO_ESC] == 1500);
+    fc::mix(p, rev, true, o);
+    CHECK(o.servo_us[fc::SERVO_ESC] == 1000);
+    CHECK(o.aileron_left_deg < -10.0f && o.aileron_right_deg < -10.0f);  // spoilers
+    fc::Efforts fwd = {0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
+    fc::mix(p, fwd, true, o);
+    CHECK(o.servo_us[fc::SERVO_ESC] == 2000);
+  }
+  p.esc_3d = 0.0f;
+  {  // a normal ESC never reverses
+    FcOutputs o;
+    fc::Efforts rev = {0.0f, 0.0f, 0.0f, -1.0f, 0.0f};
+    fc::mix(p, rev, true, o);
+    CHECK(o.servo_us[fc::SERVO_ESC] == 1000);
+  }
+  // Stick shaping: deadband, expo, full deflection stays full.
+  CHECK(fc::FlyByWire::shape(0.02f, 0.3f) == 0.0f);
+  CHECK_NEAR(fc::FlyByWire::shape(1.0f, 0.3f), 1.0f, 1e-5f);
+  CHECK_NEAR(fc::FlyByWire::shape(-1.0f, 0.3f), -1.0f, 1e-5f);
+  CHECK(fc::FlyByWire::shape(0.5f, 0.3f) < 0.5f);
+  // Stabilized law: centred sticks hold the altitude after 0.3 s.
+  fc::FlyByWire f;
+  fc::PilotInput in = {0, 0, 0, 0.4f};
+  fc::FbwCommand c = f.update(in, p, true, 20.0f, 0.0f, 0.02f);
+  CHECK(c.stabilized && !c.holdAlt);
+  for (int i = 0; i < 20; ++i) c = f.update(in, p, true, 20.0f, 0.0f, 0.02f);
+  CHECK(c.holdAlt && fabsf(c.altSp - 20.0f) < 0.01f);
+  in.roll = 1.0f; in.pitch = 1.0f;
+  c = f.update(in, p, true, 20.0f, 0.0f, 0.02f);
+  CHECK_NEAR(c.bankSp, p.fbw_bank_max_deg * 0.01745329f, 1e-4f);
+  CHECK(!c.holdAlt && fabsf(c.vzSp - p.climb_max_mps) < 1e-4f);
+  // On the ground: direct.
+  c = f.update(in, p, false, 0.0f, 0.0f, 0.02f);
+  CHECK(!c.stabilized && c.roll == 1.0f);
+}
+
+static void testRangeGeometry() {
+  // Down vector in body axes for roll phi, pitch theta (yaw does not matter).
+  auto down = [](float phiDeg, float thDeg) {
+    const float ph = phiDeg * 0.0174533f, th = thDeg * 0.0174533f;
+    Vec3 d = {-sinf(th), sinf(ph) * cosf(th), cosf(ph) * cosf(th)};
+    return d;
+  };
+  const float dx = 0.14f, ht = 0.095f, mount = 0.10f;
+  // Level: the wheels are `mount` below the sensor.
+  CHECK(fabsf(rangeToWheelHeight(1.10f, down(0, 0), dx, ht, mount) - 1.00f) < 1e-4f);
+  // Build a true pose, compute what the sensor would read, invert it.
+  const float cases[][3] = {{0, 8, 0.5f}, {10, 0, 0.3f}, {-15, 5, 0.8f}, {20, 12, 0.05f}, {0, -6, 1.0f}};
+  for (const auto& c : cases) {
+    const Vec3 d = down(c[0], c[1]);
+    const float sensorH = c[2] + rangeWheelDrop(d, dx, ht, mount);  // sensor above flat ground
+    const float slant = sensorH / d.z;                              // beam along body down
+    CHECK(fabsf(rangeToWheelHeight(slant, d, dx, ht, mount) - c[2]) < 1e-4f);
+  }
+  // Nose up 8 deg: the sensor ahead of the wheels rises about dx*sin(8 deg).
+  const float drop8 = rangeWheelDrop(down(0, 8), dx, ht, mount);
+  CHECK(fabsf(drop8 - (dx * sinf(8 * 0.0174533f) + mount * cosf(8 * 0.0174533f))) < 1e-5f);
+  printf("Range geometry: slant, pitch and roll lever arms compensated\n");
+}
+
 int main() {
+  testRangeGeometry();
+  testSensorManager();
+  testTakeoffAndFbw();
   testPidDampingSign();
   testMixerConventions();
   testAttitudeEstimator();
@@ -316,6 +740,13 @@ int main() {
   testParams();
   testBenchStateMachine();
   testEventText();
+  testInflightCal();
+  testTelemetryFrames();
+  testTelemetryCommands();
+  testBestCruiseSpeed();
+  testGcsLinkRules();
+  testTelemetryScheduler();
+  testTelemetryEncoders();
   printf("\n%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

@@ -1,0 +1,142 @@
+# Redundant sensors
+
+The v1 plane has no GPS and no RC receiver, so when a sensor fails, nobody can
+take over. Instead the plane carries spares, compares them all the time, and
+keeps flying on the healthy one. When nothing is left to fly on, it glides
+down with the motor off.
+
+| Sensor | Main | Backup | Different type? |
+|---|---|---|---|
+| IMU (gyro + accelerometer) | ICM‑42688‑P on SPI, FC shelf | ICM‑20948 on I2C, same shelf, axes parallel | yes: different chip, bus and maker family |
+| Compass | QMC5883L inside the tail boom | the ICM‑20948's built‑in AK09916 | yes |
+| Static pressure (altitude) | BMP581 | BMP280 on the pitot tube, minus the dynamic pressure | yes |
+| Airspeed | BMP280 (pitot) − BMP581 (static) | none: flies on pitch and throttle | — |
+| Height near the ground | TF‑Luna | barometer + touchdown detection | yes |
+| Thrust | motor + ESC | none: current check → glide down | — |
+
+All of the code lives in `core/sensor_manager.{h,cpp}`, between the raw sensor
+frame and the flight controller. It is the same code on the board, in the
+native simulator and in the browser simulator. It is left out on the Arduino
+Nano (2 KB of RAM).
+
+## How each failure is handled
+
+**IMU.** Each IMU is checked every sample: data arriving (100 ms timeout),
+finite numbers, physically possible values (< 2000 °/s, < 16 g), and a
+"frozen bus" check (40 identical gyro samples in a row while the other IMU
+is clearly alive). A hard fault switches to the other IMU at once. While both
+work, the backup's small offset from the main one is learned (5 s time
+constant), so the switch causes no jump. In flight the switch is **latched**:
+the plane does not flip back to a main IMU that came back. Without a backup,
+an IMU failure still ends in the motor-off glide (`GLIDEFS`).
+
+If both IMUs keep working but **disagree** (gyro difference > 14 °/s for
+0.75 s, or accelerometer > 4 m/s²), there is no way to tell which is wrong.
+The main IMU stays in use, the `DISAGREE` fault and an event are raised, and
+the plane will not arm until they agree again. (Three IMUs could vote; for a
+plane that flies for 10 minutes the extra cost and wiring are not worth it.)
+
+**Barometer.** If the static BMP581 fails, the pitot BMP280 stands in for it:
+total pressure minus the last known dynamic pressure. Altitude keeps working,
+the plane does not go into the emergency landing it would otherwise do, and
+`BARO_BACKUP` is set. Airspeed is lost at that moment (it needs both), so the
+controller flies on pitch, like a plane without a pitot.
+
+**Compass.** Both compasses are corrected for hard iron (offset), soft iron
+(per-axis scale) and battery current (gauss per ampere), then:
+
+* field strength must be 0.8–1.2 × the calibrated Earth field — a magnet, a
+  current loop or a bad calibration fails this; a rejected compass must read
+  correctly for 3 s before it is trusted again;
+* the two tilt-compensated headings must agree within 20° (3 s).
+
+The boom compass is preferred; if it is rejected, the backup takes over. If
+they disagree and both pass the strength check, **neither** is used and the
+gyro carries the heading — on a short flight that drifts only a few degrees,
+while a wrong compass would steer the plane off. The heading is pulled
+toward the compass slowly in flight (`mag_gain`, 10 s time constant) and
+quickly on the ground.
+
+*Why not three compasses?* With a third (for example a 9‑axis main IMU), the
+two inside the fuselage would sit in the same motor and battery field and
+could out-vote the clean boom compass in exactly the failure that matters.
+Two different compasses in two different places, plus the gyro as referee,
+is the better arrangement.
+
+**Motor.** If the throttle is above 50 % for 2 s and the pack current stays
+below `motor_fail_a` (1 A), the motor or ESC has failed: `MOTOR` fault,
+event, and the glide-down landing (needs the current sensor).
+
+**Before take-off.** Arming is refused when the plane is on a backup, a
+fitted backup has failed, sensors disagree, or a compass procedure is
+running.
+
+## Power: everything stays on
+
+The backups draw very little, and they are only useful if they are warm and
+already agree when the main sensor fails:
+
+| Part | Current | In power-saving mode |
+|---|---|---|
+| ICM‑20948 (accel + gyro + compass) | ~3 mA | read at 10 Hz instead of 100 Hz |
+| QMC5883L | under 1 mA at 100 Hz | read at 10 Hz |
+| BMP280 | ~0.7 mA at 26 Hz | read at 10 Hz |
+
+About 5 mA in total (~25 mW), under 0.1 % of the cruise current.
+
+## Ground procedures
+
+**Compass calibration** (`magcal start`, or *Developer → Redundancy &
+compass → Calibrate compass*). Away from cars and steel, turn the plane
+slowly through every direction for 15–20 s: nose up, nose down, each wingtip
+down, upside down. A least-squares ellipsoid fit gives the offsets and
+scales of both compasses and the field strength (`mag_field`). It finishes
+by itself when all eight direction sectors are covered (`magcal stop`
+finishes early). Redo it after moving anything magnetic near a compass.
+
+**Compass motor test** (`magmot start`, *Motor test*). Needs the current
+sensor. **The propeller spins** (0 → 60 % over 8 s, while disarmed): hold the
+plane firmly. The interference per ampere of both compasses is fitted by
+least squares into `mag1_c*` / `mag2_c*`. Movement (> 35 °/s) stops the test.
+
+**Airspeed zero** (`aszero`, *Zero airspeed*). With `as_src = 1` the two
+barometers never read exactly the same; the difference at zero airspeed is
+stored in `as_zero_pa`. It also runs at every ground calibration. Cover the
+pitot tip, no wind.
+
+## Parameters
+
+| Name | Default | Meaning |
+|---|---|---|
+| `as_src` | 0 (set to 1 automatically at boot when a BMP280 is found and no MS4525) | airspeed source |
+| `as_zero_pa` | 0 | pitot − static barometer at zero airspeed |
+| `motor_fail_a` | 1.0 | current below which high throttle means a failed motor (0 = off) |
+| `mag_use` | 1 | use the compass once calibrated |
+| `mag_field` | 0 | calibrated field strength (0 = not calibrated: compass not used) |
+| `mag_decl_deg` | 0 | magnetic declination |
+| `mag_gain` | 0.1 | heading correction rate in flight, 1/s |
+| `mag1_o*`, `mag1_s*`, `mag1_c*` | 0, 1, 0 | boom compass offset, scale, current coefficient (x, y, z) |
+| `mag2_o*`, `mag2_s*`, `mag2_c*` | 0, 1, 0 | backup compass |
+
+## Telemetry and screens
+
+`RED` message (1 Hz radio, 2 Hz USB): see
+[telemetry-protocol.md](telemetry-protocol.md). New fault bits 13–17:
+`IMU_BACKUP`, `BARO_BACKUP`, `MAG`, `MOTOR`, `DISAGREE`. The ground station
+shows them on *Developer → Redundancy & compass* (which sensor flies, the
+cross-check charts, the calibration buttons), on *Health & faults*, and as
+spoken warnings.
+
+## Simulator
+
+The browser simulator models the backup IMU (its own bias and noise), both
+compasses (different hard/soft iron, and current interference ~0.3 mG/A in
+the boom vs ~2 mG/A at the CG), and the pitot barometer (its own offset and
+drift). The Simulator panel can switch each one off and inject: main IMU
+frozen, backup IMU, pitot barometer, either compass, a magnet near the boom
+compass, plus the existing IMU / barometer / motor failures. During compass
+calibration the simulator turns the plane around for you.
+
+The drivers (`hal/imu_icm20948`, `hal/baro_bmp280`, `hal/mag_qmc5883l`) follow
+the datasheets but have **not run on hardware yet**: check them with the
+`sensors` console command before the first flight.

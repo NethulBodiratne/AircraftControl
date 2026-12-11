@@ -1,0 +1,66 @@
+/* AircraftControl telemetry protocol, JavaScript side.
+ * Mirrors ground/protocol.py and firmware/.../link/telemetry.cpp
+ * (docs/telemetry-protocol.md). Used by the in-browser simulator link. */
+"use strict";
+(function () {
+  const FIELDS = {
+    ATT: ["t_ms", "roll", "pitch", "yaw", "roll_sp", "pitch_sp", "p_dps", "q_dps", "r_dps"],
+    IMU: ["t_ms", "ax", "ay", "az", "gx", "gy", "gz", "imu_ok"],
+    ALT: ["t_ms", "alt", "alt_sp", "agl", "vz", "airspeed", "range_m", "range_valid"],
+    SEN: ["t_ms", "baro_pa", "baro_temp_c", "baro_ok", "range_ok", "diff_pa", "airspeed_ok", "battery_ok", "imu_ok"],
+    OUT: ["t_ms", "armed", "throttle", "ail_l", "ail_r", "elev", "rud", "us_ail_l", "us_ail_r", "us_elev", "us_rud", "us_esc"],
+    SYS: ["t_ms", "phase", "mission", "mission_select", "armed", "airborne", "calibrated", "faults", "batt_v",
+      "batt_warn_v", "batt_crit_v", "loop_ms", "rc_ok", "gcs_manual", "cpu_pct", "batt_a", "psave"],
+    RC: ["t_ms", "rc_ok", "ch1", "ch2", "ch3", "ch4", "ch5", "ch6"],
+    CAL: ["t_ms", "mask", "done", "p_trim", "p_thr", "p_roll", "p_pitch", "test", "trim_roll", "trim_pitch",
+      "thr_cruise", "roll_eff", "pitch_eff", "roll_ratio", "pitch_ratio", "p_speed", "speed_best"],
+    SPD: ["t_ms", "n", "power_measured", "objective", "cruise_speed", "v1", "p1", "v2", "p2", "v3", "p3", "v4", "p4", "v5", "p5"],
+    TKO: ["t_ms", "vs", "v1", "vr", "v2", "accel0", "d_req", "runway", "rwy_ok", 
+      "v_roll", "dist", "gear", "gear_pos", "td_vz", "fbw", "fbw_stab", "a_ratio"],
+    RED: ["t_ms", "imu_act", "imu1_ok", "imu2_ok", "imu_dis", "gyro_diff", "baro_src", "baro1_ok", "baro2_ok", "as_src",
+      "mag_act", "mag1_ok", "mag2_ok", "mag1_n", "mag2_n", "mag_hdg", "hdg_diff", "mag_dis", "magcal", "magcal_pct", "magmot", "magmot_pct"],
+    EVT: ["t_ms", "level", "text"],
+    ACK: ["cmd", "ok", "text"],
+    GPS: ["t_ms", "fix", "sats", "lat", "lon", "alt_msl", "gs", "track"],
+    ESC: ["t_ms", "rpm", "current_a", "temp_c", "esc_v"],
+    OBS: ["t_ms", "cls", "conf", "bearing", "elev", "dist_m", "top", "width"],
+    CAM: ["t_ms", "recording", "photos", "free_mb"],
+  };
+  const STRINGS = new Set(["phase", "text", "cmd", "cls"]);
+
+  function checksum(body) {
+    let c = 0;
+    for (let i = 0; i < body.length; i++) c ^= body.charCodeAt(i) & 0xff;
+    return c;
+  }
+  function frame(type, ...fields) {
+    const body = [type, ...fields.map((f) => String(f).replace(/[,*$]/g, ";").replace(/[\r\n]/g, " "))].join(",");
+    return "$" + body + "*" + checksum(body).toString(16).toUpperCase().padStart(2, "0") + "\r\n";
+  }
+  function parseLine(raw) {
+    const line = raw.replace(/[\r\n]+$/, "");
+    if (line[0] !== "$") return ["console", line];
+    const star = line.lastIndexOf("*");
+    if (star < 2 || line.length < star + 3) throw new Error("missing checksum");
+    const body = line.slice(1, star);
+    if (checksum(body) !== parseInt(line.slice(star + 1, star + 3), 16)) throw new Error("checksum mismatch");
+    const parts = body.split(",");
+    const type = parts[0], names = FIELDS[type];
+    if (!names) return [type, { raw: parts.slice(1) }];
+    if (parts.length - 1 !== names.length) throw new Error(`${type}: ${parts.length - 1} fields, expected ${names.length}`);
+    const out = {};
+    names.forEach((n, i) => {
+      const v = parts[i + 1];
+      out[n] = STRINGS.has(n) ? v : n === "faults" ? parseInt(v, 16) : v === "nan" ? NaN : parseFloat(v);
+    });
+    return [type, out];
+  }
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, +v));
+  window.Protocol = {
+    FIELDS, frame, parseLine, checksum,
+    heartbeat: (seq) => frame("HB", seq >>> 0),
+    manual: (en, r, p, y, t) => frame("MAN", en ? 1 : 0, Math.round(clamp(r, -1, 1) * 1000),
+      Math.round(clamp(p, -1, 1) * 1000), Math.round(clamp(y, -1, 1) * 1000), Math.round(clamp(t, 0, 1) * 1000)),
+    command: (text) => frame("CMD", String(text).trim()),
+  };
+})();

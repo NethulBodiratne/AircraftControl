@@ -76,6 +76,17 @@
   X(orbit_bank_deg, 20.0f, 5.0f, 35.0f, "orbit bank angle")                   \
   X(orbit_time_s, 30.0f, 1.0f, 300.0f, "orbit duration")                      \
   X(taxi_time_s, 5.0f, 1.0f, 60.0f, "taxi duration")                          \
+  X(tune_time_s, 100.0f, 20.0f, 300.0f, "max time of the in-flight calibration") \
+  X(tune_leg_s, 12.0f, 4.0f, 30.0f, "straight leg length while calibrating")   \
+  /* ---- In-flight calibration (see inflight_cal.h) ---- */                 \
+  X(cal_mask, 0.0f, 0.0f, 31.0f, "learn in flight: 1 trim 2 throttle 4 roll 8 pitch 16 cruise speed") \
+  X(cruise_obj, 0.0f, 0.0f, 1.0f, "best cruise speed for: 0 range (distance), 1 endurance (time)") \
+  X(cal_spd_lo, 0.8f, 0.5f, 1.0f, "cruise-speed sweep: lowest speed / cruise speed") \
+  X(cal_spd_hi, 1.35f, 1.0f, 2.0f, "cruise-speed sweep: highest speed / cruise speed") \
+  X(trim_roll, 0.0f, -0.3f, 0.3f, "aileron trim (effort, learned)")          \
+  X(trim_pitch, 0.0f, -0.3f, 0.3f, "elevator trim (effort, learned)")        \
+  X(ref_roll_eff, 2.4f, 0.1f, 50.0f, "roll rate per effort the gains suit")   \
+  X(ref_pitch_eff, 2.7f, 0.1f, 50.0f, "pitch rate per effort the gains suit") \
   /* ---- Landing ---- */                                                    \
   X(approach_sink_mps, 0.8f, 0.2f, 3.0f, "descent rate on approach")          \
   X(approach_pitch_deg, -1.0f, -8.0f, 5.0f, "pitch held while descending")   \
@@ -83,15 +94,87 @@
   X(sink_thr_ki, 0.08f, 0.0f, 1.0f, "sink-rate throttle integral gain")      \
   X(flare_agl_m, 0.9f, 0.2f, 3.0f, "flare start height")                      \
   X(flare_sink_mps, 0.25f, 0.0f, 1.5f, "descent rate during flare")           \
-  X(flare_pitch_deg, 8.0f, 0.0f, 15.0f, "max pitch in flare")                 \
+  X(flare_pitch_deg, 9.0f, 0.0f, 15.0f, "max pitch in flare")                 \
   X(touchdown_agl_m, 0.12f, 0.02f, 0.5f, "AGL that means wheels down")        \
   X(range_mount_m, 0.10f, 0.0f, 0.5f, "rangefinder height when on wheels")   \
+  X(range_dx_m, 0.14f, -0.5f, 0.5f, "rangefinder distance ahead of the main wheels") \
+  X(main_half_track_m, 0.095f, 0.0f, 0.3f, "half the main-wheel track") \
+  /* ---- Obstacle avoidance ("avoid" command from the ground station) ---- */ \
+  X(avoid_climb_m, 10.0f, 2.0f, 40.0f, "extra height for an 'avoid climb'")   \
+  X(avoid_turn_deg, 45.0f, 10.0f, 120.0f, "heading change for 'avoid left/right'") \
+  X(avoid_time_s, 8.0f, 2.0f, 30.0f, "how long an avoidance lasts")            \
+  X(avoid_bank_deg, 35.0f, 10.0f, 50.0f, "bank angle of an avoidance turn")    \
+  X(avoid_climb_mps, 3.0f, 0.5f, 8.0f, "climb rate allowed for 'avoid climb'") \
+  /* ---- Sensor calibration ---- */                                         \
+  X(batt_scale, 1.0f, 0.5f, 2.0f, "battery voltage calibration factor")       \
   /* ---- Safety ---- */                                                     \
   X(batt_warn_v, 10.5f, 3.0f, 30.0f, "battery warning (3S ~3.5 V/cell)")      \
   X(batt_crit_v, 9.9f, 3.0f, 30.0f, "battery critical -> land now")           \
   X(max_flight_s, 180.0f, 10.0f, 1800.0f, "land after this flight time")      \
   X(max_alt_m, 30.0f, 3.0f, 120.0f, "altitude ceiling")                       \
   X(efail_bank_deg, 15.0f, 5.0f, 30.0f, "bank of failsafe descending orbit")  \
+  X(glide_failsafe, 1.0f, 0.0f, 1.0f, "failsafe landing: 1 glide with the motor off, 0 powered descent") \
+  X(glide_speed_mps, 11.0f, 5.0f, 30.0f, "airspeed held by pitch while gliding (pitot fitted)") \
+  X(glide_pitch_deg, -3.0f, -12.0f, 5.0f, "pitch held while gliding without a pitot") \
+  X(power_save, 0.0f, 0.0f, 1.0f, "1 = poll slow sensors and send telemetry at minimum rates") \
+  X(as_src, 0.0f, 0.0f, 1.0f, "airspeed from: 0 differential sensor, 1 pitot barometer minus static barometer") \
+  X(as_zero_pa, 0.0f, -2000.0f, 2000.0f, "pitot minus static barometer at zero airspeed (aszero)") \
+  X(motor_fail_a, 1.0f, 0.0f, 20.0f, "motor failure: below this current at high throttle (0 = off)") \
+  /* ---- Fly-by-wire (manual flying through the flight controller) ---- */ \
+  X(fbw_mode, 1.0f, 0.0f, 1.0f, "manual: 0 direct (sticks move the surfaces), 1 stabilized") \
+  X(fbw_bank_max_deg, 40.0f, 10.0f, 60.0f, "stabilized: bank at full roll stick") \
+  X(fbw_pitch_max_deg, 18.0f, 5.0f, 30.0f, "stabilized: highest nose-up attitude") \
+  X(fbw_pitch_min_deg, -20.0f, -40.0f, -5.0f, "stabilized: lowest nose-down attitude") \
+  X(fbw_expo, 0.3f, 0.0f, 0.9f, "stick expo: softer around the centre") \
+  X(fbw_thr_slew, 1.5f, 0.2f, 10.0f, "throttle change per second at most (manual)") \
+  /* ---- Take-off performance: V1, VR, V2 ---- */ \
+  X(vspeeds_auto, 1.0f, 0.0f, 1.0f, "1 = compute V1/VR/V2 from the runway and aircraft data") \
+  X(runway_length_m, 10.0f, 2.0f, 1000.0f, "usable runway length") \
+  X(runway_mu, 0.05f, 0.01f, 0.4f, "rolling resistance: 0.03 smooth, 0.05 hard, 0.1 short grass") \
+  X(mass_kg, 0.81f, 0.1f, 20.0f, "take-off mass") \
+  X(wing_area_m2, 0.29f, 0.02f, 5.0f, "wing area") \
+  X(cl_max, 1.1f, 0.5f, 2.0f, "maximum lift coefficient") \
+  X(cd0, 0.05f, 0.01f, 0.3f, "drag coefficient on the ground roll") \
+  X(static_thrust_n, 7.5f, 0.5f, 100.0f, "static thrust at take-off throttle") \
+  X(prop_speed_mps, 25.0f, 5.0f, 100.0f, "airspeed at which the propeller stops pulling") \
+  /* ---- Landing gear ---- */ \
+  X(gear_type, 1.0f, 0.0f, 2.0f, "0 none (hand launch), 1 fixed, 2 retractable") \
+  X(gear_transit_s, 2.0f, 0.3f, 10.0f, "retractable gear: travel time up or down") \
+  X(gear_up_agl_m, 6.0f, 2.0f, 50.0f, "retract above this height after take-off") \
+  X(ina_shunt_mohm, 2.0f, 0.1f, 100.0f, "INA226 current sensor shunt, milliohm (R002 = 2)") \
+  X(pi_off_s, 120.0f, 0.0f, 3600.0f, "switch the Pi off after this long in ground idle (0 = never)") \
+  X(gear_fb_up, 0.0f, 0.0f, 4095.0f, "retractable gear: servo feedback reading with the gear up (0 = not calibrated)") \
+  X(gear_fb_down, 0.0f, 0.0f, 4095.0f, "retractable gear: servo feedback reading with the gear down") \
+  /* ---- Braking on the ground: reverse thrust and spoilers ---- */ \
+  X(esc_3d, 0.0f, 0.0f, 1.0f, "1 = bidirectional (3D) ESC: centre pulse = stop, below = reverse") \
+  X(brake_rev, 0.6f, 0.0f, 1.0f, "reverse throttle used to brake on the ground (needs esc_3d)") \
+  X(brake_spoiler_deg, 15.0f, 0.0f, 30.0f, "both ailerons up while braking: dumps lift, adds drag") \
+  X(tail_dragger, 1.0f, 0.0f, 1.0f, "1 = tail wheel (mains ahead of the CG), 0 = nose wheel") \
+  X(flare_tau_s, 0.9f, 0.2f, 3.0f, "flare: sink rate = height / tau (exponential flare)") \
+  X(mag_use, 1.0f, 0.0f, 1.0f, "use the magnetometers for heading once calibrated") \
+  X(mag_field, 0.0f, 0.0f, 2.0f, "Earth field strength after calibration, gauss (0 = not calibrated)") \
+  X(mag_decl_deg, 0.0f, -180.0f, 180.0f, "magnetic declination added to the heading") \
+  X(mag_gain, 0.1f, 0.0f, 2.0f, "heading correction rate from the magnetometer, 1/s") \
+  X(mag1_ox, 0.0f, -2.0f, 2.0f, "boom magnetometer hard-iron offset x, gauss") \
+  X(mag1_oy, 0.0f, -2.0f, 2.0f, "boom magnetometer hard-iron offset y") \
+  X(mag1_oz, 0.0f, -2.0f, 2.0f, "boom magnetometer hard-iron offset z") \
+  X(mag1_sx, 1.0f, 0.2f, 5.0f, "boom magnetometer scale x (soft iron)") \
+  X(mag1_sy, 1.0f, 0.2f, 5.0f, "boom magnetometer scale y") \
+  X(mag1_sz, 1.0f, 0.2f, 5.0f, "boom magnetometer scale z") \
+  X(mag1_cx, 0.0f, -0.1f, 0.1f, "boom magnetometer current interference x, gauss per A") \
+  X(mag1_cy, 0.0f, -0.1f, 0.1f, "boom magnetometer current interference y") \
+  X(mag1_cz, 0.0f, -0.1f, 0.1f, "boom magnetometer current interference z") \
+  X(mag2_ox, 0.0f, -2.0f, 2.0f, "backup magnetometer hard-iron offset x, gauss") \
+  X(mag2_oy, 0.0f, -2.0f, 2.0f, "backup magnetometer hard-iron offset y") \
+  X(mag2_oz, 0.0f, -2.0f, 2.0f, "backup magnetometer hard-iron offset z") \
+  X(mag2_sx, 1.0f, 0.2f, 5.0f, "backup magnetometer scale x") \
+  X(mag2_sy, 1.0f, 0.2f, 5.0f, "backup magnetometer scale y") \
+  X(mag2_sz, 1.0f, 0.2f, 5.0f, "backup magnetometer scale z") \
+  X(mag2_cx, 0.0f, -0.1f, 0.1f, "backup magnetometer current interference x, gauss per A") \
+  X(mag2_cy, 0.0f, -0.1f, 0.1f, "backup magnetometer current interference y") \
+  X(mag2_cz, 0.0f, -0.1f, 0.1f, "backup magnetometer current interference z") \
+  X(curr_scale, 40.0f, 1.0f, 500.0f, "current sensor: A per volt at the pin") \
+  X(curr_offset_v, 0.33f, 0.0f, 3.3f, "current sensor: pin voltage at 0 A") \
   X(arm_hold_s, 1.0f, 0.2f, 5.0f, "arm input hold time")                      \
   /* ---- Estimators ---- */                                                 \
   X(att_kp, 1.0f, 0.0f, 10.0f, "attitude filter accel trust")                 \

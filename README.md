@@ -1,4 +1,26 @@
-# AircraftControl <br>
+# AircraftControl
+
+Autonomous flight controller for a 3D-printed plane: portable C++ flight
+core (ESP32 / Arduino), a JSBSim software-in-the-loop simulator that runs the
+same code, and a ground station.
+
+| | |
+|---|---|
+| Flight software | `firmware/AircraftControl` (Arduino IDE / arduino-cli, PlatformIO) |
+| Simulator | `python3 sim/sil.py --mission circuit --plot` — see [docs/simulation.md](docs/simulation.md) |
+| Ground station | `python3 ground/gcs.py` — see [docs/ground-station.md](docs/ground-station.md) |
+| Fly the simulator from the ground station | `python3 sim/sil.py --gcs` + `python3 ground/gcs.py --link udp` |
+| Simulator in the browser (no install) | open `ground/web/index.html` → Start the simulator |
+| Calibration (ground, weight & balance, in flight) | [docs/inflight-calibration.md](docs/inflight-calibration.md) |
+| Telemetry protocol | [docs/telemetry-protocol.md](docs/telemetry-protocol.md) |
+| Hardware, wiring, conventions | [docs/hardware.md](docs/hardware.md), [docs/wiring.md](docs/wiring.md), [docs/conventions.md](docs/conventions.md) |
+| Real aircraft model (from XFLR5) | [docs/aero-analysis.md](docs/aero-analysis.md) |
+| Before flying | [docs/flight-test-plan.md](docs/flight-test-plan.md) |
+
+---
+
+## Original project notes (first version)
+
 
 This project has two variations. <br>
 A. Arduino Flight Controller. aircraft_control1_Ardu.ino: C++ code which reads sensors to fly the plane in various modes. Designed to run on an Arduino. <br>

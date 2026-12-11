@@ -64,7 +64,21 @@ keep it away from the ESC, and route servo wires away from the SPI lines.
   * TF‑Luna cannot see closer than 0.2 m. The firmware treats a reading that
     drops below that minimum near the ground as "on the ground". Set
     `range_mount_m` to the sensor's height above the runway with the
-    aircraft on its wheels.
+    aircraft level on its wheels.
+  * Mounting: the sensor sits in a ventral access hatch at the lowest point
+    of the pod, looking straight down through the hatch, with the parts
+    floor above it. The firmware turns the slant reading into a vertical
+    height with the attitude (roll and pitch; yaw changes nothing) and then
+    corrects for where the sensor is: `range_dx_m` is how far it is ahead of
+    the main wheels (0.14 m in the gear workbench layout) and
+    `main_half_track_m` is half the main-wheel track (0.095 m), so the agl it
+    reports is the height of the lowest main wheel. Nose up 8° in the flare,
+    a sensor 0.14 m ahead of the wheels reads about 2 cm more than the wheel
+    height; without this the touchdown would be called late.
+  * The VL53L1X has a wide cone (about 27°). Over flat ground a tilted
+    reading can come from the near edge of the cone rather than straight
+    along the axis, so check on the bench: hold it 0.5 m above the floor at
+    0°, 10° and 20° of tilt and compare `agl` with a tape measure.
 
 ## Airspeed (optional)
 
@@ -87,3 +101,31 @@ when it is connected to an ESP32.
 * ArduPilot VL53L0X/VL53L1X page; ST community threads on VL53L1X in sunlight.
 * Holybro / RMRC MS4525DO module specifications; PX4 airspeed sensor docs.
 * Seeed XIAO ESP32‑S3 wiki (dimensions).
+
+## Is one ESP32 enough?
+
+Yes, for flying, telemetry (including Wi-Fi) and a future GPS. Not for
+vision. Rough budget on an ESP32-S3 (240 MHz, dual core, hardware
+floating point), per 5 ms control cycle at 200 Hz:
+
+| Work | Time | Notes |
+|---|---|---|
+| Flight core (estimators, state machine, PIDs, calibration) | ~5–20 µs | 0.1 µs on a PC; tens of times slower on the ESP32 |
+| IMU read over SPI | ~30–60 µs | every cycle |
+| Barometer / rangefinder / pitot over I2C | ~100–300 µs | staggered, one sensor per cycle |
+| Telemetry frame + UDP/serial write | ~50–300 µs | at most one frame per cycle |
+| **Total** | **~0.3–0.7 ms of 5 ms (~5–15 %)** | |
+
+The Wi-Fi stack runs on the other core. The firmware measures its own load:
+`SYS.cpu_pct`, shown in Developer → Health, with a caution above 80 %. Check
+it on the real board. A GPS (NMEA or UBX parsing) adds little; a full EKF
+would still fit.
+
+What does need extra hardware:
+
+* **Camera**: always a separate camera board (ESP32-CAM / XIAO ESP32-S3
+  Sense). The camera interface and JPEG encoding would disturb the 200 Hz
+  control timing, and a camera crash must never affect flying.
+* **Vision**: on the ground station (laptop/phone, through the video stream)
+  or on an onboard computer (Pi Zero 2 W / Pi 5). See
+  [ground-station.md](ground-station.md#obstacle-avoidance-later).

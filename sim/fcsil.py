@@ -11,14 +11,15 @@ FC_RC_CHANNELS = 6
 
 PHASES = ["BOOT", "CALIB", "DISARM", "ARMING", "TAXI", "TOROLL", "CLIMB",
           "CRUISE", "ORBIT", "APPRCH", "FLARE", "ROLLOUT", "RECOVER", "EMLAND",
-          "GLIDEFS", "MANUAL", "LANDED"]
+          "GLIDEFS", "MANUAL", "LANDED", "TUNE"]
 PHASE = {name: i for i, name in enumerate(PHASES)}
 
-MISSIONS = {"none": 0, "calibrate": 1, "taxi": 2, "circuit": 3, "orbit": 4}
+MISSIONS = {"none": 0, "calibrate": 1, "taxi": 2, "circuit": 3, "orbit": 4,
+            "tune": 5}
 
 FAULT_BITS = ["IMU", "BARO", "RANGE", "AIRSPEED", "BATT_LOW", "BATT_CRIT",
               "RC_LOST", "UPSET", "TAKEOFF_ABORT", "FLIGHT_TIME", "CONFIG",
-              "NOT_LEVEL"]
+              "NOT_LEVEL", "LOW_ENERGY"]
 
 
 def fault_names(bits):
@@ -44,11 +45,28 @@ class SensorFrame(ctypes.Structure):
         ("airspeed_new", ctypes.c_uint8),
         ("battery_v", ctypes.c_float),
         ("battery_ok", ctypes.c_uint8),
+        ("current_ok", ctypes.c_uint8),
+        ("battery_a", ctypes.c_float),
         ("rc_us", ctypes.c_uint16 * FC_RC_CHANNELS),
         ("rc_ok", ctypes.c_uint8),
         ("mission_select", ctypes.c_uint8),
         ("arm_request", ctypes.c_uint8),
         ("_pad", ctypes.c_uint8 * 2),
+        ("gyro2", ctypes.c_float * 3),
+        ("accel2", ctypes.c_float * 3),
+        ("imu2_ok", ctypes.c_uint8),
+        ("imu2_new", ctypes.c_uint8),
+        ("mag1_ok", ctypes.c_uint8),
+        ("mag1_new", ctypes.c_uint8),
+        ("mag1", ctypes.c_float * 3),
+        ("mag2", ctypes.c_float * 3),
+        ("mag2_ok", ctypes.c_uint8),
+        ("mag2_new", ctypes.c_uint8),
+        ("baro2_ok", ctypes.c_uint8),
+        ("baro2_new", ctypes.c_uint8),
+        ("baro2_pa", ctypes.c_float),
+        ("gear_fb", ctypes.c_uint16),
+        ("_pad2", ctypes.c_uint8 * 2),
     ]
 
 
@@ -63,7 +81,8 @@ class Outputs(ctypes.Structure):
         ("armed", ctypes.c_uint8),
         ("error_led", ctypes.c_uint8),
         ("status_led", ctypes.c_uint8),
-        ("_pad", ctypes.c_uint8 * 3),
+        ("gear_down", ctypes.c_uint8),
+        ("_pad", ctypes.c_uint8 * 2),
     ]
 
 
@@ -116,12 +135,30 @@ class FlightCore:
         lib.fc_get_param.argtypes = [ctypes.c_void_p, ctypes.c_char_p,
                                      ctypes.POINTER(ctypes.c_float)]
         lib.fc_param_name.restype = ctypes.c_char_p
+        lib.fc_param_description.restype = ctypes.c_char_p
         lib.fc_step.argtypes = [ctypes.c_void_p, ctypes.POINTER(SensorFrame),
                                 ctypes.c_uint32, ctypes.POINTER(Outputs),
                                 ctypes.POINTER(Status)]
         lib.fc_poll_event.argtypes = [ctypes.c_void_p, ctypes.c_char_p,
                                       ctypes.c_int]
         lib.fc_request_calibration.argtypes = [ctypes.c_void_p]
+        lib.fc_request_disarm.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.fc_request_avoid.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.fc_request_glide.argtypes = [ctypes.c_void_p]
+        lib.fc_tlm_frame.argtypes = [ctypes.c_void_p, ctypes.c_int,
+                                     ctypes.POINTER(SensorFrame),
+                                     ctypes.POINTER(Outputs), ctypes.c_int,
+                                     ctypes.c_char_p, ctypes.c_int]
+        lib.fc_tlm_event.argtypes = [ctypes.c_uint32, ctypes.c_int,
+                                     ctypes.c_char_p, ctypes.c_char_p,
+                                     ctypes.c_int]
+        lib.fc_tlm_ack.argtypes = [ctypes.c_char_p, ctypes.c_int,
+                                   ctypes.c_char_p, ctypes.c_char_p,
+                                   ctypes.c_int]
+        lib.fc_gcs_parse.argtypes = [ctypes.c_char_p,
+                                     ctypes.POINTER(ctypes.c_float),
+                                     ctypes.POINTER(ctypes.c_uint16),
+                                     ctypes.c_char_p, ctypes.c_int]
         self._lib = lib
 
         sizes = [ctypes.c_int() for _ in range(3)]
@@ -165,14 +202,82 @@ class FlightCore:
         return [self._lib.fc_param_name(i).decode()
                 for i in range(self._lib.fc_param_count())]
 
+    def param_description(self, name):
+        names = self.param_names()
+        return (self._lib.fc_param_description(names.index(name)) or b"").decode()
+
     def step(self, frame, now_us):
         self._lib.fc_step(self._h, ctypes.byref(frame),
                           ctypes.c_uint32(int(now_us) & 0xFFFFFFFF),
                           ctypes.byref(self.out), ctypes.byref(self.status))
         return self.out, self.status
 
+    def request_disarm(self, force=False):
+        self._lib.fc_request_disarm(self._h, 1 if force else 0)
+
+    def request_avoid(self, kind):
+        return bool(self._lib.fc_request_avoid(self._h, kind))
+
+    def request_glide(self):
+        return bool(self._lib.fc_request_glide(self._h))
+
+    def request_calibration(self):
+        self._lib.fc_request_calibration(self._h)
+
     def events(self):
         """Yield (time_s, level, text) for events since the last call."""
         while self._lib.fc_poll_event(self._h, self._buf, len(self._buf)):
             t, lvl, text = self._buf.value.decode().split("|", 2)
             yield float(t), int(lvl), text
+
+
+# --- Ground-station link (same C++ encoder/parser as the firmware) ----------
+TLM_MSGS = ["SYS", "ATT", "ALT", "OUT", "IMU", "RC", "SEN", "CAL"]
+GCS_KINDS = {1: "HB", 2: "MAN", 3: "CMD"}
+
+
+class TelemetryCodec:
+    """Encodes telemetry and parses ground-station frames with link/telemetry.cpp."""
+
+    def __init__(self, core):
+        self._core = core
+        self._lib = core._lib
+        self._buf = ctypes.create_string_buffer(160)
+        self._vals = (ctypes.c_float * 5)()
+        self._rc = (ctypes.c_uint16 * FC_RC_CHANNELS)()
+        self._cmd = ctypes.create_string_buffer(64)
+
+    def frame(self, msg, frame, out, gcs_manual=False):
+        n = self._lib.fc_tlm_frame(self._core._h, TLM_MSGS.index(msg),
+                                   ctypes.byref(frame), ctypes.byref(out),
+                                   1 if gcs_manual else 0, self._buf,
+                                   len(self._buf))
+        return self._buf.raw[:n]
+
+    def event(self, t_s, level, text):
+        n = self._lib.fc_tlm_event(int(t_s * 1000) & 0xFFFFFFFF, level,
+                                   text.encode(), self._buf, len(self._buf))
+        return self._buf.raw[:n]
+
+    def ack(self, cmd, ok, text):
+        n = self._lib.fc_tlm_ack(cmd.encode()[:60], 1 if ok else 0,
+                                 text.encode()[:60], self._buf, len(self._buf))
+        return self._buf.raw[:n]
+
+    def parse(self, line):
+        """Returns (kind, data) or (None, None). MAN data: dict with rc list."""
+        if isinstance(line, str):
+            line = line.encode()
+        kind = self._lib.fc_gcs_parse(line.strip(), self._vals, self._rc,
+                                      self._cmd, len(self._cmd))
+        name = GCS_KINDS.get(kind)
+        if name == "MAN":
+            return name, {"enable": self._vals[0] > 0.5,
+                          "roll": self._vals[1], "pitch": self._vals[2],
+                          "yaw": self._vals[3], "throttle": self._vals[4],
+                          "rc": list(self._rc)}
+        if name == "HB":
+            return name, {"seq": int(self._vals[0])}
+        if name == "CMD":
+            return name, {"text": self._cmd.value.decode(errors="replace")}
+        return None, None

@@ -18,8 +18,17 @@ jobs:
         run: cmake -S . -B build && cmake --build build -j
       - name: Unit tests
         run: ctest --test-dir build --output-on-failure
+      - name: Telemetry protocol (firmware C++ vs ground station Python)
+        run: python3 tests/test_protocol.py
       - name: Flight regression (fixed scenarios + 20 random)
         run: python3 sim/regression.py --monte-carlo 20
+      - name: Ground-station link against the simulator
+        run: python3 tests/test_gcs_link.py
+      - name: Browser simulator (flight core compiled to WebAssembly)
+        run: |
+          sudo apt-get install -y clang lld
+          sim/wasm/build.sh
+          node tests/test_browser_sim.js
 
   firmware:
     runs-on: ubuntu-latest
@@ -42,3 +51,9 @@ jobs:
           arduino-cli core install "$(echo '${{ matrix.fqbn }}' | cut -d: -f1-2)"
       - name: Compile
         run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} firmware/AircraftControl
+      - name: Compile with the telemetry radio link (TELEM_UART 1)
+        if: matrix.fqbn != 'esp32:esp32:XIAO_ESP32S3'
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DTELEM_UART=1" firmware/AircraftControl
+      - name: Compile with Wi-Fi telemetry (TELEM_UART 2, ESP32 only)
+        if: startsWith(matrix.fqbn, 'esp32:')
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DTELEM_UART=2" firmware/AircraftControl

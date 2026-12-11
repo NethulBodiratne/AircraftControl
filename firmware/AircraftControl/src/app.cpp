@@ -13,31 +13,55 @@
 #include "core/flight_controller.h"
 #include "core/mixer.h"
 #include "hal/airspeed_ms4525.h"
+#include "hal/baro_bmp280.h"
+#include "hal/imu_icm20948.h"
+#include "hal/mag_qmc5883l.h"
 #include "hal/baro_bmp581.h"
 #include "hal/imu_icm42688.h"
-#include "hal/rangefinder_tfluna.h"
+#include "hal/rangefinder.h"
+#include "hal/baro_static.h"
+#include "hal/power_ina226.h"
 #include "hal/rc_ppm.h"
 #include "hal/servo_out.h"
 #include "hal/storage.h"
+#include "link/telemetry.h"
 
 #if defined(ARDUINO_ARCH_AVR)
 #include <avr/wdt.h>
+#endif
+#if TELEM_UART == 2
+#include <WiFi.h>
+#include <WiFiUdp.h>
 #endif
 
 namespace {
 
 fc::FlightController gFc;
 hal::ImuIcm42688 gImu;
-hal::BaroBmp581 gBaro;
-hal::RangefinderTfLuna gRange;
+hal::BaroStatic gBaro;       // BMP581, or a BMP280 at 0x77
+hal::PowerIna226 gIna;        // optional I2C current / voltage monitor
+bool gInaPresent = false;
+bool gPiOn = true;            // Pi Zero 5 V switch (PIN_PI_POWER)
+uint32_t gIdleSinceMs = 0;
+uint16_t gRangeHz = 0;
+hal::Rangefinder gRange;
 hal::AirspeedMs4525 gAirspeed;
 hal::RcPpm gRc;
 hal::ServoOut gServos;
+#if defined(ARDUINO_ARCH_ESP32)
+hal::SingleServo gGearServo;  // retractable landing gear
+#endif
 hal::FlightLog gLog;
 
 FcSensorFrame gFrame;
 FcOutputs gOut;
 bool gBaroPresent = false, gRangePresent = false, gAirspeedPresent = false;
+#if FC_REDUNDANCY
+hal::ImuIcm20948 gImu2;      // backup IMU + backup magnetometer
+hal::MagQmc5883l gMag1;      // boom magnetometer
+hal::BaroBmp280 gBaro2;      // pitot barometer
+bool gImu2Present = false, gMag1Present = false, gBaro2Present = false;
+#endif
 bool gConsoleArm = false;
 uint8_t gStoredMission = FC_MISSION_NONE;
 bool gStream = false;       // print telemetry to the console at 10 Hz
@@ -46,8 +70,80 @@ uint32_t gServoTestStartMs = 0;
 uint32_t gCycle = 0;
 uint32_t gNextCycleUs = 0;
 uint32_t gMaxLoopUs = 0;
+float gCpuPct = 0.0f;       // share of the control period spent working (filtered)
 bool gWasArmed = false;
 const uint32_t kPeriodUs = 1000000UL / CONTROL_RATE_HZ;
+// On the ground with nothing to do, the loop runs at kIdleHz and every
+// sensor at its slowest rate that still keeps the health checks happy.
+const uint32_t kIdleHz = 25;
+uint32_t gLoopHz = CONTROL_RATE_HZ;
+uint32_t gPeriodUs = kPeriodUs;
+bool gIdle = false;
+
+// ---- Ground-station link ----
+#if TELEM_UART == 1
+#define TLM_PORT Serial1
+#elif TELEM_UART == 0
+#define TLM_PORT Serial
+#endif
+tlm::Scheduler gTlmSched;
+tlm::GcsLink gLink;              // heartbeat + manual-control rules (shared code)
+enum TlmMode { TLM_AUTO = 0, TLM_ON, TLM_OFF };
+TlmMode gTlmMode = TLM_AUTO;
+tlm::Profile gBaseProfile = tlm::PROFILE_USB;  // profile when not power saving
+bool gGcsManualActive = false;   // ground station is flying right now
+uint32_t gTlmDropped = 0;        // frames skipped because the port was busy
+const uint32_t kTlmAutoTimeoutMs = 5000;  // USB: stop streaming without a GCS
+uint32_t gAszeroUntilMs = 0;     // airspeed re-zero in progress until then
+
+#if TELEM_UART == 2
+// ---- Wi-Fi: UDP to the ground station (port 14560), listen on 14561 ----
+WiFiUDP gUdp;
+IPAddress gGcsIp;
+bool gGcsIpKnown = false;
+const uint16_t kUdpGcsPort = 14560, kUdpAircraftPort = 14561;
+char gWifiSsid[33] = "", gWifiPass[65] = "";
+
+void wifiStart() {
+  WiFi.persistent(false);
+  WiFi.setSleep(false);  // power save adds 100+ ms latency
+  if (gWifiSsid[0]) {
+    // Join a network: phone hotspot, laptop hotspot or a field router.
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(true);
+    WiFi.begin(gWifiSsid, gWifiPass);
+  } else {
+    // Default: the plane is the access point. Join "AircraftControl" from
+    // the laptop/phone (password below) and the plane is 192.168.4.1.
+    WiFi.mode(WIFI_AP);
+    WiFi.softAP("AircraftControl", gWifiPass[0] ? gWifiPass : "flyplane1");
+  }
+  gUdp.begin(kUdpAircraftPort);
+  gGcsIpKnown = false;
+}
+
+void wifiStatus() {
+  if (WiFi.getMode() == WIFI_AP) {
+    Serial.print(F("wifi: access point 'AircraftControl', IP "));
+    Serial.print(WiFi.softAPIP());
+    Serial.print(F(", clients "));
+    Serial.println(WiFi.softAPgetStationNum());
+  } else {
+    Serial.print(F("wifi: joining '"));
+    Serial.print(gWifiSsid);
+    Serial.print(WiFi.status() == WL_CONNECTED ? F("' connected, IP ") : F("' not connected "));
+    if (WiFi.status() == WL_CONNECTED) {
+      Serial.print(WiFi.localIP());
+      Serial.print(F(", signal "));
+      Serial.print(WiFi.RSSI());
+      Serial.print(F(" dBm"));
+    }
+    Serial.println();
+  }
+  Serial.print(F("ground station: "));
+  if (gGcsIpKnown) Serial.println(gGcsIp); else Serial.println(F("not heard yet (broadcasting)"));
+}
+#endif
 
 // --------------------------------------------------------------------------
 // Event output: console + flight log
@@ -59,9 +155,31 @@ void printTime(Print& out, uint32_t ms) {
   out.print(buf);
 }
 
+bool telemetryActive();
+void sendTelemetryFrame(const char* buf, size_t len, bool important);
+
 void onEvent(void*, uint32_t timeMs, fc::EventId id, float value) {
+#if HAS_PARAM_STORAGE
+  if (id == fc::EV_GEAR_CAL && value > 0.0f) hal::saveParams(gFc.params());
+#endif
   char text[64];
   fc::eventText(id, text, sizeof(text));
+  if (telemetryActive()) {
+    char full[96];
+    if (id == fc::EV_PHASE) {
+      snprintf(full, sizeof(full), "%s %s", text,
+               fc::phaseName(static_cast<uint8_t>(value)));
+    } else {
+      // No %f on AVR: print value with 3 decimals by hand.
+      const long milli = static_cast<long>(value * 1000.0f + (value < 0 ? -0.5f : 0.5f));
+      const long a = milli < 0 ? -milli : milli;
+      snprintf(full, sizeof(full), "%s %s%ld.%03ld", text, milli < 0 ? "-" : "",
+               a / 1000, a % 1000);
+    }
+    char frame[tlm::kMaxLine];
+    const size_t n = tlm::encodeEvt(frame, sizeof(frame), timeMs, fc::eventLevel(id), full);
+    sendTelemetryFrame(frame, n, true);
+  }
   printTime(Serial, timeMs);
   const uint8_t lvl = fc::eventLevel(id);
   Serial.print(lvl == 2 ? F("ERROR ") : (lvl == 1 ? F("WARN  ") : F("")));
@@ -90,6 +208,38 @@ void onEvent(void*, uint32_t timeMs, fc::EventId id, float value) {
 }
 
 // --------------------------------------------------------------------------
+// Power by phase: the rangefinder only ranges fast near the ground, and the
+// Pi Zero (the biggest load on the ground) is switched off after pi_off_s of
+// ground idle and back on as soon as anything starts.
+// --------------------------------------------------------------------------
+void setPiPower(bool on) {
+  if (PIN_PI_POWER < 0 || on == gPiOn) return;
+  gPiOn = on;
+  digitalWrite(PIN_PI_POWER, on ? PI_POWER_ON_LEVEL : !PI_POWER_ON_LEVEL);
+  Serial.println(on ? F("Pi on") : F("Pi off (ground idle)"));
+}
+
+void updatePowerSwitches(bool idle) {
+  const uint32_t ms = millis();
+  if (!idle) gIdleSinceMs = 0;
+  else if (gIdleSinceMs == 0) gIdleSinceMs = ms ? ms : 1;
+  const float offS = gFc.params().pi_off_s;
+  if (!idle) setPiPower(true);
+  else if (offS > 0.5f && ms - gIdleSinceMs > static_cast<uint32_t>(offS * 1000.0f)) setPiPower(false);
+  if (gRangePresent) {
+    // Fast only where height above ground matters: on the ground rolling,
+    // low, landing, or flying by hand. High in the climb/cruise: 5 Hz.
+    const FcStatus& st = gFc.status();
+    const uint8_t ph = st.phase;
+    const bool high = st.airborne && st.altitude_m > 15.0f &&
+                      (ph == FC_PHASE_CLIMB || ph == FC_PHASE_CRUISE || ph == FC_PHASE_ORBIT ||
+                       ph == FC_PHASE_TUNE);
+    const uint16_t hz = idle || high ? 5 : 100;
+    if (hz != gRangeHz && gRange.setFrameRate(hz)) gRangeHz = hz;
+  }
+}
+
+// --------------------------------------------------------------------------
 // Inputs
 // --------------------------------------------------------------------------
 float readBatteryVolts() {
@@ -100,6 +250,32 @@ float readBatteryVolts() {
 #endif
   return pinV * BATTERY_DIVIDER;
 }
+
+// Current sensor (Hall or shunt amplifier): linear, A = (pin V - offset) x scale.
+// A pin that reads (close to) 0 V means nothing is connected.
+bool readCurrentAmps(float* amps) {
+#if defined(ARDUINO_ARCH_ESP32)
+  if (PIN_CURRENT < 0) return false;
+  const float pinV = analogReadMilliVolts(PIN_CURRENT) * 0.001f;
+  if (pinV < 0.05f) return false;
+  *amps = (pinV - gFc.params().curr_offset_v) * gFc.params().curr_scale;
+  return true;
+#else
+  (void)amps;
+  return false;
+#endif
+}
+
+// Sensor polling rates (Hz). Power saving keeps the IMU and the control loop
+// at full rate (the plane must still be flown) and slows everything else to
+// the least that keeps the estimators and the health timeouts (500 ms) happy.
+struct SensorRates { uint16_t baro, range, airspeed, battery, imu2; };
+const SensorRates kRatesNormal = {50, 100, 50, 50, 100};
+const SensorRates kRatesSave = {10, 10, 10, 5, 10};
+// Idle: just above the health timeouts (baro/range/airspeed 500 ms, backup
+// IMU 100 ms): 5 Hz and 12.5 Hz on the 25 Hz idle loop.
+const SensorRates kRatesIdle = {5, 5, 5, 5, 12};
+bool gPowerSave = false;
 
 uint8_t readMissionSwitches() {
   if (PIN_MISSION_0 < 0) return gStoredMission;
@@ -116,8 +292,13 @@ void readSensors() {
   gFrame.imu_ok = gImu.ok() ? 1 : 0;
 
   // Slower I2C sensors are staggered so no cycle reads them all.
-  const uint32_t div50 = CONTROL_RATE_HZ / 50;   // 50 Hz
-  const uint32_t div100 = CONTROL_RATE_HZ / 100; // 100 Hz
+  const SensorRates& r = gIdle ? kRatesIdle : (gPowerSave ? kRatesSave : kRatesNormal);
+  const uint32_t div50 = gLoopHz / r.baro;        // barometer
+  const uint32_t div100 = gLoopHz / r.range;      // rangefinder
+  const uint32_t divAs = gLoopHz / r.airspeed;    // airspeed
+  const uint32_t divBat = gLoopHz / r.battery;    // battery V and A
+  const uint32_t divImu2 = gLoopHz / r.imu2 ? gLoopHz / r.imu2 : 1;  // backup IMU
+  (void)divImu2;  // (no backup IMU on the Nano)
   gFrame.baro_new = 0;
   gFrame.range_new = 0;
   gFrame.airspeed_new = 0;
@@ -131,6 +312,40 @@ void readSensors() {
   }
   gFrame.baro_ok = (gBaroPresent && gBaro.ok()) ? 1 : 0;
 
+#if FC_REDUNDANCY
+  // Redundant sensors stay powered and are read all the time (they are the
+  // cross-check); in power-save mode they are read slowly, not switched off.
+  gFrame.imu2_new = gFrame.mag1_new = gFrame.mag2_new = gFrame.baro2_new = 0;
+  if (gImu2Present && (gCycle % divImu2) == 0)
+    gFrame.imu2_new = gImu2.read(gFrame.gyro2, gFrame.accel2) ? 1 : 0;
+  gFrame.imu2_ok = (gImu2Present && gImu2.ok()) ? 1 : 0;
+  if ((gCycle % div50) == (div50 > 4 ? 4 : 0)) {
+    if (gMag1Present) gFrame.mag1_new = gMag1.read(gFrame.mag1) ? 1 : 0;
+    if (gImu2Present) gFrame.mag2_new = gImu2.readMag(gFrame.mag2) ? 1 : 0;
+  }
+  gFrame.mag1_ok = (gMag1Present && gMag1.ok()) ? 1 : 0;
+  gFrame.mag2_ok = (gImu2Present && gImu2.magOk()) ? 1 : 0;
+  if (gBaro2Present && (gCycle % div50) == (div50 > 2 ? 2 : 0)) {
+    float p2, t2;
+    if (gBaro2.read(&p2, &t2)) {
+      gFrame.baro2_pa = p2;
+      gFrame.baro2_new = 1;
+    }
+  }
+  gFrame.baro2_ok = (gBaro2Present && gBaro2.ok()) ? 1 : 0;
+#endif
+  // Landing-gear position from the gear servo's potentiometer wiper, 10 Hz.
+#if defined(ARDUINO_ARCH_ESP32)
+  if (PIN_GEAR_FB >= 0 && gFc.params().gear_type > 1.5f) {
+    if (gCycle % (gLoopHz / 10 > 0 ? gLoopHz / 10 : 1) == 0)
+      gFrame.gear_fb = static_cast<uint16_t>(analogRead(PIN_GEAR_FB));
+  } else {
+    gFrame.gear_fb = FC_GEAR_FB_NONE;
+  }
+#else
+  gFrame.gear_fb = FC_GEAR_FB_NONE;
+#endif
+
   if (gRangePresent && (gCycle % div100) == (div100 > 1 ? 1 : 0)) {
     float d;
     bool in;
@@ -142,13 +357,15 @@ void readSensors() {
   }
   gFrame.range_ok = (gRangePresent && gRange.ok()) ? 1 : 0;
 
-  if (gAirspeedPresent && (gCycle % div50) == (div50 > 2 ? 2 : 0)) {
+  if (gAirspeedPresent && (gCycle % divAs) == (divAs > 2 ? 2 : 0)) {
     float dp;
     if (gAirspeed.read(&dp)) {
       gFrame.diff_pressure_pa = dp;
       gFrame.airspeed_new = 1;
-      // Zero the pitot during the first seconds after power-up (motor off).
-      if (millis() < 4000) gAirspeed.accumulateZero(gAirspeed.lastRawPa());
+      // Zero the pitot during the first seconds after power-up (motor off),
+      // or when asked to ("aszero").
+      if (millis() < 4000 || millis() < gAszeroUntilMs)
+        gAirspeed.accumulateZero(gAirspeed.lastRawPa());
     }
   }
   static bool zeroed = false;
@@ -156,14 +373,34 @@ void readSensors() {
     gAirspeed.finishZero();
     zeroed = true;
   }
+  if (gAszeroUntilMs && millis() >= gAszeroUntilMs) {
+    gAirspeed.finishZero();
+    gAszeroUntilMs = 0;
+    Serial.println(F("airspeed zeroed"));
+  }
   gFrame.airspeed_ok = (gAirspeedPresent && gAirspeed.ok() && zeroed) ? 1 : 0;
 
-  if ((gCycle % div50) == 3 % (div50 ? div50 : 1)) {
-    gFrame.battery_v = readBatteryVolts();
+  if ((gCycle % divBat) == 3 % (divBat ? divBat : 1)) {
+    float v, sh;
+    if (gInaPresent && gIna.read(&v, &sh)) {  // INA226: voltage and current
+      gFrame.battery_v = v * gFc.params().batt_scale;
+      gFrame.battery_a = sh / (gFc.params().ina_shunt_mohm * 0.001f);
+      gFrame.current_ok = 1;
+    } else {
+      gFrame.battery_v = readBatteryVolts() * gFc.params().batt_scale;
+      float a;
+      gFrame.current_ok = readCurrentAmps(&a) ? 1 : 0;
+      if (gFrame.current_ok) gFrame.battery_a = a;
+    }
   }
   gFrame.battery_ok = gFrame.battery_v > 2.0f ? 1 : 0;
 
   gFrame.rc_ok = gRc.read(gFrame.rc_us, FC_RC_CHANNELS) ? 1 : 0;
+
+  // Ground-station manual control enters through the RC path, so the flight
+  // core's pilot-override and RC-loss logic applies unchanged (rules in
+  // tlm::GcsLink::applyToFrame and docs/telemetry-protocol.md).
+  gGcsManualActive = gLink.applyToFrame(gFrame, millis());
   gFrame.mission_select = readMissionSwitches();
   gFrame.arm_request =
       ((PIN_ARM_SWITCH >= 0 && digitalRead(PIN_ARM_SWITCH) == LOW) ||
@@ -182,7 +419,11 @@ void setErrorLed(bool on) {
 
 void applyOutputs() {
   for (uint8_t i = 0; i < hal::kMaxServos; ++i) gServos.write(i, gOut.servo_us[i]);
+#if defined(ARDUINO_ARCH_ESP32)
+  if (gFc.params().gear_type > 1.5f) gGearServo.write(gOut.gear_down ? GEAR_DOWN_US : GEAR_UP_US);
+#endif
   bool status = gOut.status_led != 0;
+  if (gPowerSave && gOut.armed) status = false;  // no point lighting it in the air
   if (PIN_ERROR_LED < 0 && gOut.error_led) {
     status = ((millis() / 80) % 2) != 0;  // no error LED: fast flicker
   }
@@ -248,9 +489,112 @@ void printTelemetryAvr() {
 #endif
 
 // --------------------------------------------------------------------------
+// Ground-station telemetry (docs/telemetry-protocol.md)
+// --------------------------------------------------------------------------
+bool telemetryActive() {
+  if (gTlmMode == TLM_ON) return true;
+  if (gTlmMode == TLM_OFF) return false;
+#if TELEM_UART == 1 || TELEM_UART == 2
+  return true;  // radio / Wi-Fi: always stream so the plane stays visible
+#else
+  return gLink.heard(millis(), kTlmAutoTimeoutMs);
+#endif
+}
+
+void sendTelemetryFrame(const char* buf, size_t len, bool important) {
+  if (len == 0) return;
+#if TELEM_UART == 2
+  (void)important;
+  // One small UDP packet per frame; broadcast until the ground station has
+  // been heard, then straight to it.
+  if (WiFi.getMode() == WIFI_STA && WiFi.status() != WL_CONNECTED) return;
+  const IPAddress dest = gGcsIpKnown ? gGcsIp
+      : (WiFi.getMode() == WIFI_AP ? WiFi.softAPBroadcastIP() : WiFi.broadcastIP());
+  if (gUdp.beginPacket(dest, kUdpGcsPort)) {
+    gUdp.write(reinterpret_cast<const uint8_t*>(buf), len);
+    if (!gUdp.endPacket()) ++gTlmDropped;
+  } else {
+    ++gTlmDropped;
+  }
+#else
+  // Never block the control loop on a slow port. availableForWrite() == 0
+  // can also mean "not implemented" on some cores, so only trust non-zero.
+  const int room = TLM_PORT.availableForWrite();
+  if (room > 0 && static_cast<size_t>(room) < len && !important) {
+    ++gTlmDropped;
+    return;
+  }
+  TLM_PORT.write(reinterpret_cast<const uint8_t*>(buf), len);
+#endif
+}
+
+void pollTelemetry() {
+  if (!telemetryActive()) return;
+  const uint32_t ms = millis();
+  const int id = gTlmSched.due(ms);
+  if (id < 0) return;
+  const FcStatus& s = gFc.status();
+  char buf[tlm::kMaxLine];
+  size_t n = 0;
+  switch (id) {
+    case tlm::MSG_SYS: {
+      tlm::LinkInfo li;
+      li.batt_warn_v = gFc.params().batt_warn_v;
+      li.batt_crit_v = gFc.params().batt_crit_v;
+      li.gcs_manual = gGcsManualActive ? 1 : 0;
+      li.cpu_pct = gCpuPct;
+      li.power_save = gIdle ? 2 : (gPowerSave ? 1 : 0);
+      n = tlm::encodeSys(buf, sizeof(buf), s, gOut, gFrame, li);
+      break;
+    }
+    case tlm::MSG_ATT: n = tlm::encodeAtt(buf, sizeof(buf), s, gFrame); break;
+    case tlm::MSG_ALT: n = tlm::encodeAlt(buf, sizeof(buf), s, gFrame); break;
+    case tlm::MSG_OUT: n = tlm::encodeOut(buf, sizeof(buf), s, gOut); break;
+    case tlm::MSG_IMU: n = tlm::encodeImu(buf, sizeof(buf), s, gFrame); break;
+    case tlm::MSG_RC: n = tlm::encodeRc(buf, sizeof(buf), s, gFrame); break;
+    case tlm::MSG_SEN: n = tlm::encodeSen(buf, sizeof(buf), s, gFc.usedFrame(gFrame)); break;
+    case tlm::MSG_CAL: n = tlm::encodeCal(buf, sizeof(buf), s, gFc.calStatus()); break;
+    case tlm::MSG_SPD:
+      n = tlm::encodeSpd(buf, sizeof(buf), s, gFc.calStatus(), gFc.params().cruise_obj,
+                         gFc.params().cruise_speed_mps);
+      break;
+    case tlm::MSG_TKO:
+      n = tlm::encodeTko(buf, sizeof(buf), s, gFc.takeoff(), gFc.params().runway_length_m,
+                         gFc.params().fbw_mode);
+      break;
+#if FC_REDUNDANCY
+    case tlm::MSG_RED:
+      n = tlm::encodeRed(buf, sizeof(buf), s, gFc.redundancy(), gFc.params().as_src);
+      break;
+#endif
+    default: break;
+  }
+  sendTelemetryFrame(buf, n, false);
+  gTlmSched.sent(id, ms);
+}
+
+void handleCommand(char* line);
+
+void handleGcsLine(const char* line) {
+  char cmd[64];
+  // Corrupted frames return GCS_NONE and are ignored silently.
+  const tlm::GcsKind kind = gLink.onLine(line, millis(), cmd, sizeof(cmd));
+  if (kind == tlm::GCS_COMMAND || kind == tlm::GCS_COMMAND_REPEAT) {
+    if (kind == tlm::GCS_COMMAND) {  // a repeat (lost ACK) is only acknowledged again
+      char copy[sizeof(cmd)];
+      memcpy(copy, cmd, sizeof(cmd));
+      handleCommand(copy);  // replies on the USB console as usual
+    }
+    char buf[tlm::kMaxLine];
+    sendTelemetryFrame(buf, tlm::encodeAck(buf, sizeof(buf), gLink.ackCmd(), true,
+                                           kind == tlm::GCS_COMMAND ? "done" : "repeat"), true);
+  }
+}
+
+// --------------------------------------------------------------------------
 // Console
 // --------------------------------------------------------------------------
-char gLine[64];
+char gLine[96];
 uint8_t gLineLen = 0;
 
 void printStatus() {
@@ -273,6 +617,13 @@ void printStatus() {
   Serial.print(F("  range ")); Serial.print(gRangePresent && gRange.ok());
   Serial.print(F("  airspeed ")); Serial.print(gAirspeedPresent && gAirspeed.ok());
   Serial.print(F("  rc ")); Serial.println(gFrame.rc_ok);
+#if FC_REDUNDANCY
+  Serial.print(F("backup: imu2 ")); Serial.print(gImu2Present && gImu2.ok());
+  Serial.print(F(" (whoami 0x")); Serial.print(gImu2.whoAmI(), HEX);
+  Serial.print(F(")  mag boom ")); Serial.print(gMag1Present && gMag1.ok());
+  Serial.print(F("  mag imu2 ")); Serial.print(gImu2.magOk());
+  Serial.print(F("  pitot baro ")); Serial.println(gBaro2Present && gBaro2.ok());
+#endif
   Serial.print(F("loop max ")); Serial.print(gMaxLoopUs);
   Serial.print(F(" us of ")); Serial.println(kPeriodUs);
 }
@@ -289,6 +640,19 @@ void printSensors() {
   Serial.print(F("range m ")); Serial.print(gFrame.range_m, 2);
   Serial.print(F(" valid ")); Serial.println(gFrame.range_in_limits);
   Serial.print(F("pitot Pa ")); Serial.println(gFrame.diff_pressure_pa, 1);
+#if FC_REDUNDANCY
+  Serial.print(F("gyro2 rad/s ")); Serial.print(gFrame.gyro2[0], 3); Serial.print(' ');
+  Serial.print(gFrame.gyro2[1], 3); Serial.print(' '); Serial.println(gFrame.gyro2[2], 3);
+  Serial.print(F("accel2 m/s2 ")); Serial.print(gFrame.accel2[0], 2); Serial.print(' ');
+  Serial.print(gFrame.accel2[1], 2); Serial.print(' '); Serial.println(gFrame.accel2[2], 2);
+  Serial.print(F("mag boom G ")); Serial.print(gFrame.mag1[0], 3); Serial.print(' ');
+  Serial.print(gFrame.mag1[1], 3); Serial.print(' '); Serial.println(gFrame.mag1[2], 3);
+  Serial.print(F("mag imu2 G ")); Serial.print(gFrame.mag2[0], 3); Serial.print(' ');
+  Serial.print(gFrame.mag2[1], 3); Serial.print(' '); Serial.println(gFrame.mag2[2], 3);
+  Serial.print(F("  (nose north, level: x positive, y near 0, z positive in the northern hemisphere)"));
+  Serial.println();
+  Serial.print(F("pitot baro Pa ")); Serial.println(gFrame.baro2_pa, 1);
+#endif
   Serial.print(F("battery V ")); Serial.println(gFrame.battery_v, 2);
   Serial.print(F("rc us"));
   for (uint8_t i = 0; i < FC_RC_CHANNELS; ++i) {
@@ -305,6 +669,22 @@ void printHelp() {
   Serial.println(F("  servotest        move surfaces to check directions"));
   Serial.println(F("  mission N        0 none,1 calib,2 taxi,3 circuit,4 orbit"));
   Serial.println(F("  arm yes | disarm bench arming (MOTOR WILL RUN!)"));
+  Serial.println(F("  tlm on|off|auto | tlm usb|radio   ground-station link"));
+  Serial.println(F("  aszero           re-zero the airspeed sensor (no wind on it)"));
+  Serial.println(F("  avoid climb|left|right|off   obstacle avoidance (in flight)"));
+  Serial.println(F("  glide                        motor off, circle down and land"));
+  Serial.println(F("  gear up|down                 retractable gear (manual flying)"));
+  Serial.println(F("  gear cal                     calibrate the gear servo feedback (bench)"));
+  Serial.println(F("  pi on|off                    switch the Pi Zero's 5 V (PIN_PI_POWER)"));
+  Serial.println(F("  fbw stab|direct              manual flying: stabilized or direct"));
+#if FC_REDUNDANCY
+  Serial.println(F("  magcal start|stop            compass calibration (turn the plane around)"));
+  Serial.println(F("  magmot start|stop            compass motor test (PROPELLER SPINS)"));
+#endif
+  Serial.println(F("  powersave on|off             minimum sensor and telemetry rates"));
+#if TELEM_UART == 2
+  Serial.println(F("  wifi | wifi ap [PASSWORD] | wifi join SSID PASSWORD"));
+#endif
 #if FC_PARAM_TABLE
   Serial.println(F("  params | get NAME | set NAME VALUE | save | defaults"));
 #endif
@@ -357,6 +737,79 @@ void handleCommand(char* line) {
     } else {
       Serial.println(F("type 'arm yes' to confirm"));
     }
+  } else if (!strcmp(cmd, "tlm") && a1) {
+    if (!strcmp(a1, "on")) gTlmMode = TLM_ON;
+    else if (!strcmp(a1, "off")) gTlmMode = TLM_OFF;
+    else if (!strcmp(a1, "auto")) gTlmMode = TLM_AUTO;
+    else if (!strcmp(a1, "usb")) gTlmSched.setProfile(gBaseProfile = tlm::PROFILE_USB);
+    else if (!strcmp(a1, "radio")) gTlmSched.setProfile(gBaseProfile = tlm::PROFILE_RADIO);
+    Serial.print(F("telemetry ")); Serial.print(telemetryActive() ? F("on") : F("off"));
+    Serial.print(F(", dropped frames ")); Serial.println(gTlmDropped);
+  } else if (!strcmp(cmd, "glide")) {
+    Serial.println(gFc.requestGlide() ? F("gliding down") : F("glide refused (not flying)"));
+  } else if (!strcmp(cmd, "powersave") && a1) {
+    const bool on = !strcmp(a1, "on") || !strcmp(a1, "1");
+    gFc.params().power_save = on ? 1.0f : 0.0f;
+    Serial.println(on ? F("power saving on") : F("power saving off"));
+  } else if (!strcmp(cmd, "avoid") && a1) {
+    const int k = !strcmp(a1, "climb") ? 1 : !strcmp(a1, "left") ? 2 : !strcmp(a1, "right") ? 3 : 0;
+    Serial.println(gFc.requestAvoid(k) ? F("avoid ok") : F("avoid refused"));
+  } else if (!strcmp(cmd, "aszero")) {
+    if (armed) Serial.println(F("refused while armed"));
+    else if (gFc.params().as_src > 0.5f) {
+      gFc.requestAirspeedZero();
+      Serial.println(F("zeroing airspeed for 3 s - keep wind off the pitot"));
+    } else if (!gAirspeedPresent) Serial.println(F("no airspeed sensor"));
+    else {
+      gAszeroUntilMs = millis() + 3000;
+      Serial.println(F("zeroing airspeed for 3 s - keep wind off the pitot"));
+    }
+  } else if (!strcmp(cmd, "pi") && a1) {
+    if (PIN_PI_POWER < 0) Serial.println(F("no Pi power switch (PIN_PI_POWER)"));
+    else setPiPower(!strcmp(a1, "on"));
+  } else if (!strcmp(cmd, "gear") && a1 && !strcmp(a1, "cal")) {
+    Serial.println(gFc.requestGearCal()
+                       ? F("gear calibration: HOLD THE PLANE OFF THE GROUND - gear goes up, then down")
+                       : F("refused: needs retractable gear, disarmed, on the bench"));
+  } else if (!strcmp(cmd, "gear") && a1) {
+    const bool down = !strcmp(a1, "down");
+    Serial.println(gFc.requestGear(down) ? (down ? F("gear going down") : F("gear going up"))
+                                         : F("refused: fixed gear, or not flying manually"));
+  } else if (!strcmp(cmd, "fbw") && a1) {
+    const bool stab = !strcmp(a1, "stab") || !strcmp(a1, "on") || !strcmp(a1, "1");
+    gFc.params().fbw_mode = stab ? 1.0f : 0.0f;
+    Serial.println(stab ? F("manual flying: stabilized") : F("manual flying: direct"));
+#if FC_REDUNDANCY
+  } else if (!strcmp(cmd, "magcal") && a1) {
+    const bool start = !strcmp(a1, "start");
+    const bool ok = gFc.requestMagCal(start);
+    Serial.println(start ? (ok ? F("compass calibration: turn the plane through every orientation")
+                               : F("refused while armed"))
+                         : (ok ? F("compass calibrated") : F("compass calibration failed")));
+  } else if (!strcmp(cmd, "magmot") && a1) {
+    const bool start = !strcmp(a1, "start");
+    const bool ok = gFc.requestMagMot(start);
+    Serial.println(start ? (ok ? F("compass motor test: PROPELLER WILL SPIN - hold the plane")
+                               : F("refused: armed, or no current sensor"))
+                         : F("compass motor test stopped"));
+#endif
+#if TELEM_UART == 2
+  } else if (!strcmp(cmd, "wifi")) {
+    if (a1 && !strcmp(a1, "ap")) {
+      gWifiSsid[0] = '\0';
+      strncpy(gWifiPass, a2 ? a2 : "", sizeof(gWifiPass) - 1);
+      if (gWifiPass[0] && strlen(gWifiPass) < 8) { Serial.println(F("password needs 8+ characters")); return; }
+      hal::saveWifi(gWifiSsid, gWifiPass);
+      wifiStart();
+    } else if (a1 && !strcmp(a1, "join") && a2) {
+      char* pass = strtok(nullptr, " ");
+      strncpy(gWifiSsid, a2, sizeof(gWifiSsid) - 1);
+      strncpy(gWifiPass, pass ? pass : "", sizeof(gWifiPass) - 1);
+      hal::saveWifi(gWifiSsid, gWifiPass);
+      wifiStart();
+    }
+    wifiStatus();
+#endif
   } else if (!strcmp(cmd, "disarm")) {
     gConsoleArm = false;
     gFc.requestDisarm(false);
@@ -370,8 +823,11 @@ void handleCommand(char* line) {
     }
   } else if (!strcmp(cmd, "get") && a1) {
     float v;
-    if (fc::paramGet(gFc.params(), a1, &v)) Serial.println(v, 4);
-    else Serial.println(F("unknown parameter"));
+    if (fc::paramGet(gFc.params(), a1, &v)) {
+      Serial.print(a1); Serial.print(F(" = ")); Serial.println(v, 4);  // parsed by the GCS
+    } else {
+      Serial.println(F("unknown parameter"));
+    }
   } else if (!strcmp(cmd, "set") && a1 && a2) {
     if (armed) {
       Serial.println(F("refused while armed"));
@@ -411,18 +867,59 @@ void handleCommand(char* line) {
   }
 }
 
+void dispatchLine(char* line) {
+  if (line[0] == '$') handleGcsLine(line);  // ground-station frame
+  else handleCommand(line);                 // typed console command
+}
+
 void pollConsole() {
   while (Serial.available()) {
     const char c = static_cast<char>(Serial.read());
     if (c == '\r') continue;
     if (c == '\n') {
       gLine[gLineLen] = '\0';
-      if (gLineLen) handleCommand(gLine);
+      if (gLineLen) dispatchLine(gLine);
       gLineLen = 0;
     } else if (gLineLen < sizeof(gLine) - 1) {
       gLine[gLineLen++] = c;
     }
   }
+#if TELEM_UART == 2
+  // Ground-station frames over UDP (several lines per packet are fine).
+  int n = gUdp.parsePacket();
+  while (n > 0) {
+    gGcsIp = gUdp.remoteIP();
+    gGcsIpKnown = true;
+    static tlm::LineAssembler udp;
+    char chunk[64];
+    while (n > 0) {
+      const int got = gUdp.read(reinterpret_cast<uint8_t*>(chunk), sizeof(chunk));
+      if (got <= 0) break;
+      n -= got;
+      for (int i = 0; i < got; ++i) {
+        if (udp.feed(chunk[i])) {
+          char line[tlm::kMaxLine];
+          strncpy(line, udp.line(), sizeof(line) - 1);
+          line[sizeof(line) - 1] = '\0';
+          dispatchLine(line);
+        }
+      }
+    }
+    udp.feed('\n');  // a packet always ends a line
+    n = gUdp.parsePacket();
+  }
+#endif
+#if TELEM_UART == 1
+  static tlm::LineAssembler radio;
+  while (Serial1.available()) {
+    if (radio.feed(static_cast<char>(Serial1.read()))) {
+      char line[tlm::kMaxLine];
+      strncpy(line, radio.line(), sizeof(line) - 1);
+      line[sizeof(line) - 1] = '\0';
+      dispatchLine(line);
+    }
+  }
+#endif
 }
 
 }  // namespace
@@ -430,6 +927,22 @@ void pollConsole() {
 // ==========================================================================
 void setup() {
   Serial.begin(115200);
+#if TELEM_UART == 1
+#if defined(ARDUINO_ARCH_ESP32)
+  Serial1.setTxBufferSize(1024);  // a full telemetry burst never blocks
+  Serial1.begin(TELEM_BAUD, SERIAL_8N1, TELEM_RX_PIN, TELEM_TX_PIN);
+#else
+  Serial1.begin(TELEM_BAUD);
+#endif
+  gTlmSched.setProfile(tlm::PROFILE_RADIO);
+  gBaseProfile = tlm::PROFILE_RADIO;
+#elif TELEM_UART == 2
+  hal::loadWifi(gWifiSsid, sizeof(gWifiSsid), gWifiPass, sizeof(gWifiPass));
+  wifiStart();                     // the Wi-Fi stack runs on the other core
+  gTlmSched.setProfile(tlm::PROFILE_USB);
+#else
+  gTlmSched.setProfile(tlm::PROFILE_USB);
+#endif
 #if defined(ARDUINO_ARCH_AVR)
   wdt_disable();
 #endif
@@ -438,6 +951,10 @@ void setup() {
       PIN_SERVO_AIL_L, PIN_SERVO_AIL_R, PIN_SERVO_ELEV, PIN_SERVO_RUD, PIN_ESC};
   const uint16_t initialUs[hal::kMaxServos] = {1500, 1500, 1500, 1500, 1000};
   gServos.begin(servoPins, initialUs);
+#if defined(ARDUINO_ARCH_ESP32)
+  gGearServo.begin(PIN_GEAR_SERVO, GEAR_DOWN_US);  // power up with the gear down
+#endif
+  gFrame.gear_fb = FC_GEAR_FB_NONE;
 
   pinMode(PIN_STATUS_LED, OUTPUT);
   if (PIN_ERROR_LED >= 0) pinMode(PIN_ERROR_LED, OUTPUT);
@@ -469,12 +986,32 @@ void setup() {
 #endif
   gBaroPresent = gBaro.begin();
   gRangePresent = gRange.begin();
+  gInaPresent = gIna.begin();
   gAirspeedPresent = gAirspeed.begin();
-  gRc.begin(PIN_PPM);
+#if FC_REDUNDANCY
+  {
+    const hal::AxisMap imu2Axes = BACKUP_IMU_AXES;
+    const hal::AxisMap mag1Axes = BOOM_MAG_AXES;
+    gImu2Present = gImu2.begin(imu2Axes, BACKUP_IMU_ADDR);
+    gMag1Present = gMag1.begin(mag1Axes);
+    gBaro2Present = gBaro2.begin(0x76);
+    Serial.print(F("backup IMU ")); Serial.print(gImu2Present ? F("ok") : F("-"));
+    Serial.print(F("  boom compass ")); Serial.print(gMag1Present ? F("ok") : F("-"));
+    if (!gMag1Present && gMag1.foundP()) Serial.print(F(" (QMC5883P found - not supported)"));
+    Serial.print(F("  IMU compass ")); Serial.print(gImu2.magOk() ? F("ok") : F("-"));
+    Serial.print(F("  pitot baro ")); Serial.println(gBaro2Present ? F("ok") : F("-"));
+  }
+#endif
+  if (PIN_PI_POWER < 0 || PIN_PI_POWER != PIN_PPM) gRc.begin(PIN_PPM);
+  if (PIN_PI_POWER >= 0) {
+    pinMode(PIN_PI_POWER, OUTPUT);
+    digitalWrite(PIN_PI_POWER, PI_POWER_ON_LEVEL);
+  }
 
   Serial.print(F("IMU ")); Serial.print(imuOk ? F("ok") : F("NOT FOUND"));
-  Serial.print(F("  baro ")); Serial.print(gBaroPresent ? F("ok") : F("-"));
-  Serial.print(F("  rangefinder ")); Serial.print(gRangePresent ? F("ok") : F("-"));
+  Serial.print(F("  baro ")); Serial.print(gBaroPresent ? gBaro.name() : "-");
+  Serial.print(F("  INA226 ")); Serial.print(gInaPresent ? F("ok") : F("-"));
+  Serial.print(F("  rangefinder ")); Serial.print(gRangePresent ? gRange.name() : "-");
   Serial.print(F("  airspeed ")); Serial.println(gAirspeedPresent ? F("ok") : F("-"));
 
   gFc.setEventSink(onEvent, nullptr);
@@ -483,6 +1020,19 @@ void setup() {
     gFc.applyParams();
     Serial.println(F("parameters loaded from flash"));
   }
+  // A bidirectional (3D) ESC stops at the centre pulse: never leave it at
+  // the bottom of the range, which would mean full reverse.
+  if (gFc.params().esc_3d > 0.5f)
+    gServos.write(fc::SERVO_ESC, static_cast<uint16_t>(
+        0.5f * (gFc.params().esc_min_us + gFc.params().esc_max_us) + 0.5f));
+#if FC_REDUNDANCY
+  // No differential airspeed sensor but a pitot barometer: airspeed from the
+  // two barometers (the v1 build).
+  if (!gAirspeedPresent && gBaro2Present && gFc.params().as_src < 0.5f) {
+    gFc.params().as_src = 1.0f;
+    Serial.println(F("airspeed from the pitot barometer (as_src = 1)"));
+  }
+#endif
   gStoredMission = hal::loadMission(FC_MISSION_NONE);
   gLog.begin();
 
@@ -498,14 +1048,41 @@ void loop() {
   pollConsole();
   const uint32_t now = micros();
   if (static_cast<int32_t>(now - gNextCycleUs) < 0) return;  // not time yet
-  gNextCycleUs += kPeriodUs;
-  if (static_cast<int32_t>(now - gNextCycleUs) > static_cast<int32_t>(4 * kPeriodUs)) {
-    gNextCycleUs = now + kPeriodUs;  // fell far behind: re-sync
+  gNextCycleUs += gPeriodUs;
+  if (static_cast<int32_t>(now - gNextCycleUs) > static_cast<int32_t>(4 * gPeriodUs)) {
+    gNextCycleUs = now + gPeriodUs;  // fell far behind: re-sync
   }
 #if defined(ARDUINO_ARCH_AVR)
   wdt_reset();
 #endif
 
+  // Power saving follows the parameter (console, ground station or flash).
+  const bool save = gFc.params().power_save > 0.5f;
+  if (save != gPowerSave) {
+    gPowerSave = save;
+    gTlmSched.setProfile(save || gIdle ? tlm::PROFILE_SAVE : gBaseProfile);
+#if defined(ARDUINO_ARCH_ESP32)
+    // 160 MHz is plenty for the 200 Hz loop; check SYS.cpu_pct.
+    setCpuFrequencyMhz(gIdle ? 80 : (save ? 160 : 240));
+#endif
+  }
+  // Ground idle: nothing armed, nothing running -> slowest rates until a
+  // mission starts (the arm request ends it at once).
+  const bool idle = gFc.idle() && !gFrame.arm_request && !gServoTest;
+  if (idle != gIdle) {
+    gIdle = idle;
+    gLoopHz = idle ? kIdleHz : CONTROL_RATE_HZ;
+    gPeriodUs = 1000000UL / gLoopHz;
+    gCycle = 0;
+    gTlmSched.setProfile(idle || gPowerSave ? tlm::PROFILE_SAVE : gBaseProfile);
+#if defined(ARDUINO_ARCH_ESP32)
+    setCpuFrequencyMhz(idle ? 80 : (gPowerSave ? 160 : 240));
+#if TELEM_UART == 2
+    if (WiFi.getMode() == WIFI_STA) WiFi.setSleep(idle);  // modem sleep on the ground
+#endif
+#endif
+  }
+  updatePowerSwitches(idle);
   readSensors();
   gFc.update(gFrame, now, gOut);
   if (gServoTest && !gOut.armed) runServoTest();
@@ -542,7 +1119,10 @@ void loop() {
   }
   (void)div25;
 
+  pollTelemetry();
+
   ++gCycle;
   const uint32_t used = micros() - now;
   if (used > gMaxLoopUs) gMaxLoopUs = used;
+  gCpuPct += (100.0f * used / gPeriodUs - gCpuPct) * 0.01f;
 }

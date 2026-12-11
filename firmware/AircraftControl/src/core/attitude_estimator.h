@@ -42,9 +42,15 @@ class AttitudeEstimator {
   Vec3 downInBody() const;
   // Rotate a body vector into the NED frame.
   Vec3 bodyToNed(const Vec3& v) const;
+  // Pull the yaw toward a measured heading (rad) by at most rate*dt; roll and
+  // pitch are untouched (rotation about the NED down axis).
+  void correctYaw(float heading, float rate, float dt);
+  // Jump the yaw to a heading (first magnetometer fix).
+  void snapYaw(float heading);
 
  private:
   void updateEuler();
+  void rotateYaw(float angle);
 
   float q0_, q1_, q2_, q3_;  // body -> NED quaternion
   float biasX_, biasY_, biasZ_;  // integral feedback (rad/s)

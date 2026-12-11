@@ -124,6 +124,10 @@
     <property value="0">fcs/sil/aileron-left-deg</property>
     <property value="0">fcs/sil/aileron-right-deg</property>
     <property value="0">fcs/sil/rudder-deg</property>
+    <!-- "What if the real plane differs?" knobs for testing (sil.py options) -->
+    <property value="1">fcs/sil/aileron-effect</property>
+    <property value="1">fcs/sil/elevator-effect</property>
+    <property value="0">fcs/sil/roll-asymmetry</property>
     <channel name="Pitch">
       <pure_gain name="fcs/elevator-cmd-rad">
         <input>fcs/sil/elevator-deg</input>
@@ -324,6 +328,15 @@
 
     <!-- ======================= ROLL ======================= -->
     <axis name="ROLL">
+      <function name="aero/moment/Roll_asymmetry">
+        <description>Test knob: built-in rolling moment (warped wing, CG off-centre)</description>
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>metrics/bw-ft</property>
+          <property>fcs/sil/roll-asymmetry</property>
+        </product>
+      </function>
       <function name="aero/moment/Roll_beta">
         <description>Dihedral effect</description>
         <product>
@@ -361,6 +374,7 @@
           <property>metrics/Sw-sqft</property>
           <property>metrics/bw-ft</property>
           <property>fcs/aileron-pos-rad</property>
+          <property>fcs/sil/aileron-effect</property>
           <value>-0.17</value>
         </product>
       </function>
@@ -419,6 +433,7 @@
           <property>metrics/Sw-sqft</property>
           <property>metrics/cbarw-ft</property>
           <property>fcs/elevator-pos-rad</property>
+          <property>fcs/sil/elevator-effect</property>
           <value>-1.00</value>
         </product>
       </function>

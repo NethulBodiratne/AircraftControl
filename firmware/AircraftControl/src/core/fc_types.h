@@ -64,9 +64,11 @@ typedef struct FcSensorFrame {
   uint8_t airspeed_ok;
   uint8_t airspeed_new;
 
-  // Battery
+  // Battery (current is optional: a Hall or shunt sensor on the main lead)
   float battery_v;
   uint8_t battery_ok;
+  uint8_t current_ok;     // battery_a is measured
+  float battery_a;        // A drawn from the pack (motor + avionics)
 
   // RC receiver (optional, PPM). Values in microseconds (1000..2000).
   uint16_t rc_us[FC_RC_CHANNELS];
@@ -76,7 +78,35 @@ typedef struct FcSensorFrame {
   uint8_t mission_select; // 0..7 from DIP switches (or console)
   uint8_t arm_request;    // 1 while the ARM button/switch/command is active
   uint8_t _pad[2];
+
+  // ---- Redundant sensors (all optional) ----
+  // Backup IMU, mounted next to the main one with the same axes.
+  float gyro2[3];         // rad/s, body FRD
+  float accel2[3];        // m/s^2 specific force, body FRD
+  uint8_t imu2_ok;
+  uint8_t imu2_new;
+  // Magnetometers, gauss, body FRD axes, raw (uncalibrated).
+  // 1 = main, out on the tail boom; 2 = backup, inside the backup IMU.
+  uint8_t mag1_ok;
+  uint8_t mag1_new;
+  float mag1[3];
+  float mag2[3];
+  uint8_t mag2_ok;
+  uint8_t mag2_new;
+  // Second barometer on the pitot tube (total pressure). With as_src = 1
+  // airspeed comes from it minus the static barometer, and it stands in for
+  // the static barometer if that one fails.
+  uint8_t baro2_ok;
+  uint8_t baro2_new;
+  float baro2_pa;
+  // Retractable gear servo position, read from the servo's potentiometer
+  // wiper: raw ADC counts (0..4095). FC_GEAR_FB_NONE = no feedback wire
+  // (the gear then counts as down gear_transit_s after the command).
+  uint16_t gear_fb;
+  uint8_t _pad2[2];
 } FcSensorFrame;
+
+#define FC_GEAR_FB_NONE 0xFFFFu
 
 // Outputs computed by the flight core.
 typedef struct FcOutputs {
@@ -91,7 +121,8 @@ typedef struct FcOutputs {
   uint8_t armed;
   uint8_t error_led;      // 1 = solid on
   uint8_t status_led;     // blink pattern state (1 = on this cycle)
-  uint8_t _pad[3];
+  uint8_t gear_down;      // retractable gear command: 1 = down, 0 = up
+  uint8_t _pad[2];
 } FcOutputs;
 
 // Mission IDs (selected by DIP switches before arming).
@@ -101,7 +132,8 @@ enum FcMission {
   FC_MISSION_TAXI = 2,          // taxi straight, stop, disarm
   FC_MISSION_CIRCUIT = 3,       // take-off -> level cruise -> land
   FC_MISSION_ORBIT = 4,         // take-off -> constant-bank orbit -> land
-  FC_MISSION_COUNT = 5
+  FC_MISSION_TUNE = 5,          // take-off -> learn trims/gains (cal_mask) -> land
+  FC_MISSION_COUNT = 6
 };
 
 // Flight phases of the state machine.
@@ -123,6 +155,7 @@ enum FcPhase {
   FC_PHASE_GLIDE_FAILSAFE,  // IMU lost: motor off, surfaces at trim
   FC_PHASE_MANUAL,          // RC pilot override (pass-through)
   FC_PHASE_LANDED,
+  FC_PHASE_TUNE,            // racetrack while learning trims and gains
   FC_PHASE_COUNT
 };
 
@@ -139,7 +172,13 @@ enum FcFaultBits {
   FC_FAULT_TAKEOFF_ABORT  = 1 << 8,
   FC_FAULT_FLIGHT_TIME    = 1 << 9,
   FC_FAULT_CONFIG         = 1 << 10,
-  FC_FAULT_NOT_LEVEL      = 1 << 11
+  FC_FAULT_NOT_LEVEL      = 1 << 11,
+  FC_FAULT_LOW_ENERGY     = 1 << 12,  // elevator full nose-up, not climbing: stall risk
+  FC_FAULT_IMU_BACKUP     = 1 << 13,  // flying on the backup IMU
+  FC_FAULT_BARO_BACKUP    = 1 << 14,  // altitude from the pitot barometer
+  FC_FAULT_MAG            = 1 << 15,  // no usable magnetometer (heading on gyro only)
+  FC_FAULT_MOTOR          = 1 << 16,  // throttle up but no current: motor/ESC failed
+  FC_FAULT_DISAGREE       = 1 << 17   // redundant sensors disagree
 };
 
 // Telemetry / status snapshot.

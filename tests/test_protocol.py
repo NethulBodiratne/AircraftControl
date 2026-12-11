@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Checks that the Python ground station and the C++ firmware agree on the
+telemetry protocol. Needs the host build: cmake -S . -B build && cmake --build build
+Run: python3 tests/test_protocol.py
+"""
+import os
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "ground"))
+import protocol  # noqa: E402
+
+
+def find_sample():
+    for name in ("telemetry_sample", "telemetry_sample.exe",
+                 os.path.join("Release", "telemetry_sample.exe")):
+        p = os.path.join(ROOT, "build", name)
+        if os.path.exists(p):
+            return p
+    raise SystemExit("build/telemetry_sample not found - build first")
+
+
+def main():
+    gcs_frames = [
+        protocol.heartbeat(42),
+        protocol.manual(True, 0.5, -1.0, 0.25, 0.75),
+        protocol.manual(False, 0, 0, 0, 0),
+        protocol.command("mission 3"),
+        protocol.command("set roll_kp 1.25"),
+        "$MAN,1,0,0,0,500*00\r\n",          # wrong checksum
+    ]
+    res = subprocess.run([find_sample()], input="".join(gcs_frames),
+                         capture_output=True, text=True, check=True)
+    lines = res.stdout.splitlines()
+    end = lines.index("END")
+    telemetry, parsed = lines[:end], lines[end + 1:]
+
+    fails = 0
+
+    def check(cond, what):
+        nonlocal fails
+        if not cond:
+            fails += 1
+            print("  FAIL", what)
+
+    got = {}
+    for line in telemetry:
+        mtype, data = protocol.parse_line(line)
+        got[mtype] = data
+    check(set(got) == {"ATT", "IMU", "ALT", "SEN", "OUT", "SYS", "RC", "EVT",
+                       "ACK", "CAL", "SPD", "RED", "TKO"}, f"message set {sorted(got)}")
+    r = got["RED"]
+    check(r["imu_act"] == 2 and r["imu1_ok"] == 0 and r["imu2_ok"] == 1 and
+          r["gyro_diff"] == 3.4 and r["mag1_n"] == 1.02 and r["mag_hdg"] == -123.4 and
+          r["magcal_pct"] == 75 and r["magmot_pct"] == 0 and r["as_src"] == 1, f"RED {r}")
+    k = got["TKO"]
+    check(k["vr"] == 7.2 and k["v1"] == 2.9 and k["d_req"] == 7.6 and k["runway"] == 10.0 and
+          k["gear"] == 4 and k["td_vz"] == -0.12 and k["fbw_stab"] == 1 and k["a_ratio"] == 0.93, f"TKO {k}")
+    check(got["SPD"]["cruise_speed"] == 12.5 and got["SPD"]["objective"] == 1, "SPD")
+    c = got["CAL"]
+    check(c["mask"] == 15 and c["done"] == 3 and c["p_roll"] == 66 and
+          c["trim_roll"] == -0.042 and c["thr_cruise"] == 0.53, f"CAL {c}")
+    check(got["SYS"]["cpu_pct"] == 37, "SYS cpu")
+    a = got["ATT"]
+    check(a["t_ms"] == 123456 and a["roll"] == -12.3 and a["yaw"] == 271.0, "ATT")
+    check(abs(a["r_dps"] - 17.2) < 0.06, "ATT gyro deg/s")
+    check(got["IMU"]["az"] == -9.81 and got["IMU"]["imu_ok"] == 1, "IMU")
+    check(got["ALT"]["alt"] == 25.37 and got["ALT"]["range_valid"] == 1, "ALT")
+    check(got["SEN"]["baro_pa"] == 101024.5, "SEN")
+    o = got["OUT"]
+    check(o["armed"] == 1 and o["throttle"] == 0.62 and o["us_esc"] == 1620, "OUT")
+    s = got["SYS"]
+    check(s["phase"] == "CRUISE" and s["faults"] == 0x11 and
+          s["batt_v"] == 11.48 and s["batt_warn_v"] == 10.5, "SYS")
+    check([f["name"] for f in protocol.fault_list(s["faults"])] ==
+          ["IMU", "BATT_LOW"], "fault names")
+    check(s["phase"] in protocol.PHASES, "phase has a description")
+    check(got["RC"]["ch3"] == 1100, "RC")
+    check(got["EVT"]["text"] == "BATTERY LOW 10.4", "EVT")
+    check(got["ACK"]["cmd"] == "mission 3" and got["ACK"]["ok"] == 1, "ACK")
+
+    check(parsed[0] == "HB 42", f"HB parsed as {parsed[0]}")
+    check(parsed[1] == "MAN 1 0.500 -1.000 0.250 0.750", f"MAN {parsed[1]}")
+    check(parsed[2] == "MAN 0 0.000 0.000 0.000 0.000", f"MAN off {parsed[2]}")
+    check(parsed[3] == "CMD mission 3", f"CMD {parsed[3]}")
+    check(parsed[4] == "CMD set roll_kp 1.25", f"CMD {parsed[4]}")
+    check(parsed[5] == "INVALID", "bad checksum rejected")
+
+    # Damaged telemetry is rejected by the Python decoder too.
+    bad = telemetry[0][:-4] + "*00"
+    try:
+        protocol.parse_line(bad)
+        check(False, "damaged frame accepted")
+    except protocol.ProtocolError:
+        pass
+    check(protocol.parse_line("hello")[0] == "console", "console text")
+
+    print("protocol: %s" % ("OK" if not fails else f"{fails} failures"))
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

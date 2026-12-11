@@ -16,6 +16,9 @@ bool saveParams(const fc::Params& p);
 void eraseParams();
 uint8_t loadMission(uint8_t fallback);  // for boards without DIP switches
 void saveMission(uint8_t mission);
+// Wi-Fi network for TELEM_UART 2 (empty SSID = the plane is the access point).
+bool loadWifi(char* ssid, size_t ssidCap, char* pass, size_t passCap);
+void saveWifi(const char* ssid, const char* pass);
 
 // --- flight log ---
 class FlightLog {

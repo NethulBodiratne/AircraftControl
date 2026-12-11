@@ -1,0 +1,201 @@
+// telemetry.h - Ground-station link: text telemetry frames and GCS commands.
+//
+// Plain C++ with no Arduino dependency, so the same code is unit-tested on
+// the PC (tests/test_main.cpp) and the Python ground station can be checked
+// against it. The wire format is documented in docs/telemetry-protocol.md.
+//
+// Frame format (NMEA style, readable in any serial monitor):
+//
+//     $TYPE,field1,field2,...*HH\r\n
+//
+// HH is the XOR of every character between '$' and '*', as two upper-case
+// hex digits. Lines that do not start with '$' are ordinary console text.
+#ifndef TELEMETRY_H
+#define TELEMETRY_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "../core/fc_types.h"
+#include "../core/inflight_cal.h"
+#include "../core/sensor_manager.h"
+#include "../core/flight_controller.h"
+
+namespace tlm {
+
+const size_t kMaxLine = 128;
+
+// XOR checksum of n characters.
+uint8_t checksum(const char* s, size_t n);
+
+// Builds one frame into a caller-owned buffer. Never overflows: if the frame
+// does not fit, ok() turns false and finish() returns 0.
+class FrameWriter {
+ public:
+  FrameWriter(char* buf, size_t cap);
+  void begin(const char* type);
+  void addInt(int32_t v);
+  void addUInt(uint32_t v);
+  void addFloat(float v, uint8_t decimals);  // non-finite -> "nan"
+  void addHex(uint32_t v);
+  void addStr(const char* s);                // ',' and '*' are replaced
+  size_t finish();                           // appends *HH\r\n, returns length
+  bool ok() const { return ok_; }
+
+ private:
+  void put(char c);
+  void sep();
+  char* buf_;
+  size_t cap_, len_;
+  bool ok_;
+  bool first_;
+};
+
+// Extra numbers that the flight-core structs do not carry.
+struct LinkInfo {
+  float batt_warn_v;
+  float batt_crit_v;
+  uint8_t gcs_manual;  // 1 while the ground station is flying manually
+  float cpu_pct;       // control-loop work time / period (NaN = unknown)
+  uint8_t power_save;  // 1 = power-saving rates in use
+};
+
+// One encoder per message type. Each returns the frame length (0 = error).
+size_t encodeAtt(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f);
+size_t encodeImu(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f);
+size_t encodeAlt(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f);
+size_t encodeSen(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f);
+size_t encodeOut(char* buf, size_t cap, const FcStatus& s, const FcOutputs& o);
+size_t encodeSys(char* buf, size_t cap, const FcStatus& s, const FcOutputs& o,
+                 const FcSensorFrame& f, const LinkInfo& li);
+size_t encodeRc(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f);
+size_t encodeCal(char* buf, size_t cap, const FcStatus& s, const fc::CalStatus& c);
+// Cruise-speed sweep: measured airspeed / power points and the result.
+size_t encodeSpd(char* buf, size_t cap, const FcStatus& s, const fc::CalStatus& c,
+                 float cruiseObj, float cruiseSpeed);
+// Redundant sensors: which one is in use, health, cross-checks, compass
+// calibration progress.
+size_t encodeRed(char* buf, size_t cap, const FcStatus& s,
+                 const fc::RedundancyStatus& r, float asSrc);
+// Take-off speeds, roll progress, landing gear, fly-by-wire state.
+size_t encodeTko(char* buf, size_t cap, const FcStatus& s,
+                 const fc::FlightController::TakeoffInfo& t, float runwayM,
+                 float fbwMode);
+size_t encodeEvt(char* buf, size_t cap, uint32_t timeMs, uint8_t level,
+                 const char* text);
+size_t encodeAck(char* buf, size_t cap, const char* cmd, bool ok, const char* text);
+
+// Telemetry messages in priority order (the scheduler favours earlier ones
+// when several are due at once).
+enum MsgId { MSG_SYS = 0, MSG_ATT, MSG_ALT, MSG_OUT, MSG_IMU, MSG_RC, MSG_SEN, MSG_CAL, MSG_SPD, MSG_RED, MSG_TKO, MSG_COUNT };
+
+// Rate profiles: a 57600-baud telemetry radio carries ~5.7 kB/s, USB much
+// more. "Radio" uses about 2 kB/s so commands and events always fit.
+// "Save" is the power-saving profile: every message at its slowest useful
+// rate (about 0.6 kB/s), so the radio transmits as little as possible.
+enum Profile { PROFILE_RADIO = 0, PROFILE_USB = 1, PROFILE_SAVE = 2 };
+
+// Picks at most one message per call so a slow port never stalls the
+// control loop.
+class Scheduler {
+ public:
+  Scheduler();
+  void setProfile(Profile p);
+  // Returns the most overdue MsgId, or -1 when nothing is due.
+  int due(uint32_t nowMs);
+  // Call after the message was actually sent.
+  void sent(int id, uint32_t nowMs);
+  uint16_t intervalMs(int id) const { return interval_[id]; }
+
+ private:
+  uint16_t interval_[MSG_COUNT];
+  uint32_t next_[MSG_COUNT];
+};
+
+// ----------------------------------------------------------------------------
+// Ground station -> aircraft
+// ----------------------------------------------------------------------------
+// GCS_COMMAND_REPEAT: a command whose "#id" was already executed (the ground
+// station re-sent it because the ACK was lost): answer with ACK again, but
+// do not execute it twice.
+enum GcsKind { GCS_NONE = 0, GCS_HEARTBEAT, GCS_MANUAL, GCS_COMMAND, GCS_COMMAND_REPEAT };
+
+struct GcsMessage {
+  GcsKind kind;
+  uint32_t seq;          // heartbeat sequence number
+  uint8_t manual_enable; // MAN: 1 = ground station is flying
+  float roll, pitch, yaw;// MAN: pilot-style efforts -1..1 (roll right, nose up, nose right)
+  float throttle;        // MAN: 0..1
+  char command[64];      // CMD: console command text, e.g. "mission 3"
+};
+
+// Accumulates bytes into lines. Returns true when a complete line is ready.
+class LineAssembler {
+ public:
+  LineAssembler() : len_(0), overflow_(false) { buf_[0] = '\0'; }
+  bool feed(char c);
+  const char* line() const { return buf_; }
+  size_t length() const { return len_; }
+
+ private:
+  char buf_[kMaxLine];
+  size_t len_;
+  bool overflow_;
+};
+
+// Parses one "$..." line (with or without the trailing CR/LF). Returns false
+// when the line is not a valid ground-station frame (bad checksum, unknown
+// type, wrong field count, out-of-range values).
+bool parseGcsLine(const char* line, GcsMessage& out);
+
+// Converts a manual-control message into RC pulse widths that the flight
+// core already understands (the same path a real RC receiver uses).
+void manualToRc(const GcsMessage& m, uint16_t rc_us[FC_RC_CHANNELS]);
+
+// Link state shared by the firmware and the simulators: heartbeat, manual
+// control and its safety timeouts (docs/telemetry-protocol.md).
+const uint32_t kGcsLinkTimeoutMs = 1000;  // no frames -> link lost
+const uint32_t kGcsManTimeoutMs = 500;    // no stick frames -> back to auto
+
+class GcsLink {
+ public:
+  GcsLink() : lastRxMs_(0), lastManMs_(0), seen_(false), active_(false), idPos_(0) {
+    for (int i = 0; i < kIds; ++i) ids_[i] = -1;
+    ackCmd_[0] = '\0';
+    man_.kind = GCS_NONE;
+    man_.manual_enable = 0;
+    man_.roll = man_.pitch = man_.yaw = man_.throttle = 0.0f;
+    man_.command[0] = '\0';
+  }
+  // Feeds one "$..." line. Returns its kind (GCS_NONE = invalid); for a
+  // command, copies its text into cmd without the optional "#id " prefix.
+  // A command whose id was seen among the last 16 returns GCS_COMMAND_REPEAT.
+  GcsKind onLine(const char* line, uint32_t nowMs, char* cmd, size_t cmdCap);
+  // The command text to put in the ACK, with its "#id " prefix, so the
+  // ground station can match the ACK to what it sent.
+  const char* ackCmd() const { return ackCmd_; }
+  // Manual control enters through the RC fields:
+  //  * a real RC receiver with signal (f.rc_ok already 1) has priority;
+  //  * nothing is injected until the ground station first takes control;
+  //  * stick frames older than 0.5 s -> mode switch AUTO;
+  //  * no frames for 1 s -> RC lost (failsafe landing if it was flying).
+  // Returns true while the ground station is flying.
+  bool applyToFrame(FcSensorFrame& f, uint32_t nowMs);
+  bool heard(uint32_t nowMs, uint32_t withinMs) const {
+    return lastRxMs_ != 0 && (nowMs - lastRxMs_) < withinMs;
+  }
+  bool manualActive() const { return active_; }
+
+ private:
+  uint32_t lastRxMs_, lastManMs_;
+  GcsMessage man_;
+  bool seen_, active_;
+  static const int kIds = 16;
+  long ids_[kIds];
+  int idPos_;
+  char ackCmd_[64];
+};
+
+}  // namespace tlm
+
+#endif  // TELEMETRY_H

@@ -1,0 +1,409 @@
+#!/usr/bin/env node
+// Browser simulator check: the WebAssembly build of the flight core flies the
+// stand-in plane (ground/web/static/sim) through a circuit and the in-flight
+// calibration, and the JavaScript protocol decoder agrees with the C++
+// encoder (build/telemetry_sample). Run after sim/wasm/build.sh:
+//   node tests/test_browser_sim.js
+"use strict";
+globalThis.window = globalThis;
+const fs = require("fs"), vm = require("vm"), path = require("path"), cp = require("child_process");
+const ROOT = path.join(__dirname, "..");
+for (const f of ["fc_wasm.js", "aircraft.js", "protocol.js", "fdm.js", "deadreckon.js", "browsersim.js"])
+  vm.runInThisContext(fs.readFileSync(path.join(ROOT, "ground/web/static/sim", f), "utf8"), { filename: f });
+globalThis.S = { settings: {} };   // the planner reads ground-station settings
+vm.runInThisContext(fs.readFileSync(path.join(ROOT, "ground/web/static/planner.js"), "utf8"), { filename: "planner.js" });
+
+// Circuit with a tree on the climb-out: crashes without avoidance, and the
+// planner + flight-controller "avoid" command must get it round safely.
+async function treeOnClimbOut(auto) {
+  let crash = null, sys = null, alt = null, att = null, obs = [], sent = 0;
+  const sim = await BrowserSim.create((l) => {
+    const [t, d] = Protocol.parseLine(l);
+    if (t === "SYS") sys = d; if (t === "ALT") alt = d; if (t === "ATT") att = d; if (t === "OBS") obs.push(d);
+  }, (e) => { crash = e.text; });
+  sim.setOptions({ obstacles: "path" });
+  let hb = 0, lastSent = -99;
+  for (let i = 0; i < 20 * 120 && !crash; i++) {
+    sim.advance(0.05);
+    if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++));
+    if (i === 80) sim.rx(Protocol.command("mission 3"));
+    if (i === 90) sim.rx(Protocol.command("arm yes"));
+    if (obs.length) { const nw = Math.max(...obs.map((o) => o.t_ms)); obs = obs.filter((o) => o.t_ms >= nw - 250); }
+    if (auto && sys && sys.airborne && alt) {
+      const p = obs.map((d) => planAvoidance(d, { speed: alt.airspeed > 0 ? alt.airspeed : 12, agl: alt.agl, roll: att ? att.roll : 0 }, planCaps(), obs))
+        .filter((q) => q.onCourse && q.best).sort((a, b) => a.tHit - b.tHit)[0];
+      if (p && p.best.margin < 2 && sim.t - lastSent > 4) { lastSent = sim.t; sent++; sim.rx(Protocol.command("avoid " + p.best.kind)); }
+    }
+    if (i > 400 && sys && !sys.armed) break;
+  }
+  return { crash, sent, landed: sys && !sys.armed };
+}
+
+let fails = 0;
+const check = (c, what) => { if (!c) { fails++; console.log("  FAIL", what); } else if (process.env.VERBOSE) console.log("  ok  ", what); };
+
+// 1. JS decoder vs C++ encoder
+const sample = path.join(ROOT, "build", "telemetry_sample");
+if (fs.existsSync(sample)) {
+  const out = cp.execFileSync(sample, { input: "" }).toString().split("\n");
+  const got = {};
+  for (const l of out.slice(0, out.indexOf("END"))) { const [t, d] = Protocol.parseLine(l); got[t] = d; }
+  check(got.SYS && got.SYS.phase === "CRUISE" && got.SYS.faults === 0x11 && got.SYS.cpu_pct === 37, "JS decodes SYS");
+  check(got.CAL && got.CAL.trim_roll === -0.042 && got.CAL.p_roll === 66, "JS decodes CAL");
+  check(got.OUT && got.OUT.us_esc === 1620, "JS decodes OUT");
+} else console.log("  (build/telemetry_sample missing: skipped protocol cross-check)");
+
+// 2. Planner: a plane already in a right turn is not told to reverse into a
+// left turn when continuing right clears the obstacle about as well.
+{
+  const tree = { bearing: 2, dist_m: 70, top: 8, width: 8, cls: "tree" };
+  const banked = planAvoidance(tree, { speed: 14, agl: 30, roll: 30 }, planCaps(), [tree]);
+  const level = planAvoidance(tree, { speed: 14, agl: 30, roll: 0 }, planCaps(), [tree]);
+  check(!banked.onCourse || (banked.best && banked.best.kind !== "left"), "planner keeps turning right when already banked right (got " + (banked.best ? banked.best.kind : banked.onCourse) + ")");
+  // a level plane heading straight at it still gets a plan
+  check(level.onCourse && level.best, "planner finds an avoidance for a level plane");
+  const lt = level.options.find((o) => o.kind === "left"), bt = banked.options.length ? banked.options.find((o) => o.kind === "left") : null;
+  check(!bt || !bt.ok || bt.margin < lt.margin, "a roll reversal costs time in the plan");
+}
+
+async function fly(mission, cal, opts, seconds) {
+  const phases = [], evts = []; let crash = null, last = {};
+  const sim = await BrowserSim.create((line) => {
+    const [t, d] = Protocol.parseLine(line);
+    if (t === "SYS" && phases[phases.length - 1] !== d.phase) phases.push(d.phase);
+    if (t === "EVT") evts.push(d.text);
+    last[t] = d;
+  }, (e) => { crash = e.text; });
+  sim.setOptions(opts);
+  let hb = 0, done = false;
+  for (let i = 0; i < 20 * seconds && !done; i++) {
+    sim.advance(0.05);
+    if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++));
+    if (i === 60) { if (cal) sim.rx(Protocol.command("set cal_mask " + cal)); sim.rx(Protocol.command("mission " + mission)); }
+    if (i === 70) sim.rx(Protocol.command("arm yes"));
+    if (crash) break;
+    done = i > 200 && last.SYS && !last.SYS.armed && phases.includes("ROLLOUT");
+  }
+  return { phases, evts, crash, last, sim };
+}
+
+const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
+(async () => {
+  const c = await fly(3, 0, {}, 200);
+  check(!c.crash && c.phases.includes("CRUISE") && c.phases.includes("ROLLOUT") && !c.last.SYS.armed,
+    "circuit: " + c.phases.join(">") + (c.crash ? " crash " + c.crash : ""));
+  const t = await fly(5, 15, { ailEffect: 0.5, elevEffect: 0.6, rollAsym: 0.004 }, 260);
+  check(!t.crash && t.last.CAL && t.last.CAL.done === 15, "calibration flight completes: " + JSON.stringify(t.last.CAL));
+  check(t.last.CAL && t.last.CAL.roll_ratio > 1.3 && t.last.CAL.pitch_ratio > 1.3, "weak controls detected (gains scaled up)");
+  // manual take-over through the protocol, then hand back
+  const m = await BrowserSim.create(() => {}, () => {});
+  let sys = null;
+  m.onLine = (line) => { const [ty, d] = Protocol.parseLine(line); if (ty === "SYS") sys = d; };
+  let hb = 0;
+  for (let i = 0; i < 20 * 40; i++) {
+    m.advance(0.05);
+    if (i % 10 === 0) m.rx(Protocol.heartbeat(hb++));
+    if (i === 60) m.rx(Protocol.command("mission 4"));
+    if (i === 70) m.rx(Protocol.command("arm yes"));
+    if (i >= 500 && i < 600) m.rx(Protocol.manual(true, 0, 0.05, 0, 0.6));
+    if (i === 590) check(sys && sys.phase === "MANUAL" && sys.gcs_manual === 1, "manual take-over: " + JSON.stringify(sys && sys.phase));
+  }
+  check(sys && sys.phase !== "MANUAL", "hand-back to the autopilot: " + (sys && sys.phase));
+  {
+    // dead reckoning: air data + heading must beat the IMU-only solution
+    const sim = await BrowserSim.create(() => {}, () => {});
+    sim.setOptions({ wind: 3, windDir: 250 });
+    let hb = 0; const run = (s) => { for (let i = 0; i < s * 20; i++) { sim.advance(0.05); if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++)); } };
+    run(4); sim.rx(Protocol.command("mission 4")); run(0.5); sim.rx(Protocol.command("arm yes")); run(14);
+    sim.startDeadReckoning(false); run(60);
+    const l = sim.dr.hist[sim.dr.hist.length - 1];
+    check(l.air_mag.err < l.imu.err && l.air_wifi.err < 600 && l.headingErr < 20,
+      `dead reckoning after 60 s: imu ${l.imu.err.toFixed(0)} m, air+mag ${l.air_mag.err.toFixed(0)} m, +wifi ${l.air_wifi.err.toFixed(0)} m, heading err ${l.headingErr.toFixed(1)} deg`);
+  }
+  {
+    // command ids: a re-sent command (lost ACK) is acknowledged again but not executed twice
+    const acks = [];
+    const sim = await BrowserSim.create((l) => { const [t, d] = Protocol.parseLine(l); if (t === "ACK") acks.push(d); }, () => {});
+    sim.rx(Protocol.command("#7 set avoid_time_s 9")); sim.advance(0.3);
+    sim.rx(Protocol.command("#7 set avoid_time_s 9")); sim.advance(0.3);
+    check(acks.length === 2 && acks[0].cmd === "#7 set avoid_time_s 9" && acks[0].text === "done" && acks[1].text === "repeat",
+      "repeated command id is re-acknowledged, not re-run: " + JSON.stringify(acks));
+  }
+  {
+    // power saving: telemetry and slow sensors drop to their minimum rates
+    const count = {}; let sys = null;
+    const sim = await BrowserSim.create((l) => { const [t, d] = Protocol.parseLine(l); count[t] = (count[t] || 0) + 1; if (t === "SYS") sys = d; }, () => {});
+    let hb = 0; const run = (s) => { for (let i = 0; i < s * 20; i++) { sim.advance(0.05); if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++)); } };
+    // On the ground with nothing to do: idle (psave 2), minimum rates.
+    run(4); const b0 = count.IMU || 0; run(5); const idle = (count.IMU || 0) - b0; const idleFlag = sys && sys.psave;
+    check(idleFlag === 2 && idle < 10, `ground idle: IMU telemetry ${idle} msgs/5 s, psave=${idleFlag}`);
+    // A mission starts: full rates at once.
+    sim.rx(Protocol.command("mission 4")); run(0.5); sim.rx(Protocol.command("arm yes")); run(15);
+    const before = count.IMU || 0; run(5); const normal = (count.IMU || 0) - before; const flyFlag = sys && sys.psave;
+    sim.rx(Protocol.command("powersave on")); run(2); const b2 = count.IMU || 0; run(10); const saving = (count.IMU || 0) - b2;
+    check(flyFlag === 0 && sys && sys.psave === 1 && normal > 100 && saving < 10, `power saving: IMU telemetry ${normal} msgs/5 s flying, ${saving} msgs/10 s saving, psave=${sys && sys.psave}`);
+  }
+  {
+    // glide down: motor stops, the plane circles down and lands without a crash
+    let crash = null, st = {}, maxThr = 0;
+    const sim = await BrowserSim.create((l) => { const [t, d] = Protocol.parseLine(l); st[t] = d; }, (e) => { crash = e.text; });
+    // (OUT and SYS are sent at different rates: only count OUT frames made
+    // after the switch to EMLAND, not one still in flight from before it.)
+    let emT = null;
+    let hb = 0; const run = (s) => { for (let i = 0; i < s * 20; i++) { sim.advance(0.05); if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++));
+      if (st.SYS && st.SYS.phase === "EMLAND" && emT === null) emT = st.SYS.t_ms;
+      if (emT !== null && st.SYS && st.SYS.phase === "EMLAND" && st.OUT && st.OUT.t_ms > emT + 150) maxThr = Math.max(maxThr, st.OUT.throttle); } };
+    run(3); sim.rx(Protocol.command("set target_alt_m 25")); sim.rx(Protocol.command("mission 4")); run(0.5); sim.rx(Protocol.command("arm yes"));
+    run(35); sim.rx(Protocol.command("glide"));
+    for (let i = 0; i < 120 && !(st.SYS && !st.SYS.armed); i++) run(1);
+    check(!crash && maxThr < 0.01 && st.SYS && !st.SYS.armed, `glide down: lands with the motor off (max throttle ${maxThr}, crash ${crash})`);
+  }
+  {
+    // best cruise speed: the sweep finishes and sets a speed inside the tested range
+    let crash = null, st = {};
+    const sim = await BrowserSim.create((l) => { const [t, d] = Protocol.parseLine(l); st[t] = d; }, (e) => { crash = e.text; });
+    let hb = 0; const run = (s) => { for (let i = 0; i < s * 20; i++) { sim.advance(0.05); if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++)); } };
+    run(3); sim.rx(Protocol.command("set cal_mask 16")); sim.rx(Protocol.command("set cruise_obj 1")); run(0.5);
+    sim.rx(Protocol.command("mission 5")); run(0.5); sim.rx(Protocol.command("arm yes"));
+    for (let i = 0; i < 260 && !(st.SYS && !st.SYS.armed && i > 30); i++) run(1);
+    const s = st.SPD;
+    check(!crash && s && s.n === 5 && s.cruise_speed >= s.v1 - 0.5 && s.cruise_speed <= s.v5 + 0.5 && st.CAL.speed_best > 0,
+      "best cruise speed sweep: " + JSON.stringify(s) + " crash " + crash);
+  }
+  // ---- redundant sensors ----
+  const rig = async (opts) => {
+    const r = { st: {}, evts: [], crash: null, phases: [] };
+    r.sim = await BrowserSim.create((l) => {
+      const [t, d] = Protocol.parseLine(l); r.st[t] = d;
+      if (t === "EVT") r.evts.push(d.text);
+      if (t === "SYS" && r.phases[r.phases.length - 1] !== d.phase) r.phases.push(d.phase);
+    }, (e) => { r.crash = e.text; });
+    if (opts) r.sim.setOptions(opts);
+    let hb = 0;
+    r.run = (sec, each) => { for (let i = 0; i < sec * 20; i++) { r.sim.advance(0.05); if (i % 10 === 0) r.sim.rx(Protocol.heartbeat(hb++)); if (each) each(); } };
+    r.cmd = (c) => r.sim.rx(Protocol.command(c));
+    r.p = (n) => r.sim._param(n);
+    r.yawTruth = () => ((r.sim.ac.euler()[2] / D2R) + 360) % 360;
+    return r;
+  };
+  const angDiff = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
+  const D2R = Math.PI / 180;
+  {
+    // compass calibration + motor test, then the compass heading is used
+    const r = await rig();
+    r.run(3); r.cmd("magcal start"); r.run(30);
+    const red = r.st.RED;
+    check(red && red.magcal === 2 && Math.abs(r.p("mag_field") - 0.49) < 0.05 && Math.abs(r.p("mag1_ox") - 0.03) < 0.01 && Math.abs(r.p("mag2_oy") - 0.05) < 0.01,
+      `compass calibration: state ${red && red.magcal}, field ${r.p("mag_field").toFixed(3)} G, boom offset x ${r.p("mag1_ox").toFixed(3)}, backup offset y ${r.p("mag2_oy").toFixed(3)}`);
+    r.run(5);
+    check(r.st.RED.mag_act === 1 && angDiff(r.st.RED.mag_hdg, r.yawTruth()) < 4 && angDiff(r.st.ATT.yaw, r.yawTruth()) < 4,
+      `compass heading in use: compass ${fmtN(r.st.RED.mag_hdg)}°, estimate ${fmtN(r.st.ATT.yaw)}°, truth ${fmtN(r.yawTruth())}°`);
+    r.cmd("magmot start"); r.run(16);
+    const c2 = r.p("mag2_cx"), c1 = Math.hypot(r.p("mag1_cx"), r.p("mag1_cy"), r.p("mag1_cz"));
+    check(r.st.RED.magmot === 2 && Math.abs(c2 - 2e-3) < 6e-4 && c1 < 1e-3,
+      `compass motor test: backup cx ${c2.toExponential(2)} G/A (true 2.0e-3), boom |c| ${c1.toExponential(2)} (true 4e-4), state ${r.st.RED.magmot}`);
+    // A magnet near the boom compass: rejected, the backup compass takes over
+    r.sim.setOptions({ fail: { magNoise: true } }); r.run(6);
+    check(r.st.RED.mag1_ok === 0 && r.st.RED.mag_act === 2, `magnet near the boom compass: boom ok ${r.st.RED.mag1_ok}, compass in use ${r.st.RED.mag_act}`);
+    r.sim.setOptions({ fail: { magNoise: false } });
+  }
+  {
+    // main IMU freezes in flight: backup takes over, the flight goes on
+    const r = await rig();
+    r.run(3); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(30);
+    r.sim.setOptions({ fail: { imuFreeze: true } }); r.run(25);
+    const ok = !r.crash && r.st.RED.imu_act === 2 && r.st.SYS.armed && /CRUISE|ORBIT/.test(r.st.SYS.phase) && (r.st.SYS.faults & (1 << 13)) &&
+      r.evts.some((e) => /backup IMU/.test(e)) && Math.abs(r.st.ATT.roll - r.sim.ac.euler()[0] / D2R) < 5;
+    check(ok, `main IMU frozen in flight: imu ${r.st.RED.imu_act}, phase ${r.st.SYS.phase}, roll est ${fmtN(r.st.ATT.roll)} vs ${fmtN(r.sim.ac.euler()[0] / D2R)}, crash ${r.crash}`);
+  }
+  {
+    // without a backup IMU an IMU failure still ends in the motor-off glide
+    const r = await rig({ fitImu2: false });
+    r.run(3); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(30);
+    r.sim.setOptions({ fail: { imu: true } }); r.run(3);
+    check(r.st.SYS.phase === "GLIDEFS", `no backup IMU: IMU loss -> ${r.st.SYS.phase}`);
+  }
+  {
+    // static barometer fails in flight: the pitot barometer keeps the altitude
+    const r = await rig();
+    r.run(3); r.cmd("set target_alt_m 25"); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(35);
+    r.sim.setOptions({ fail: { baro: true } }); r.run(30);
+    const h = -r.sim.ac.pos[2];
+    check(!r.crash && r.st.RED.baro_src === 2 && /CRUISE|ORBIT|APPRCH|FLARE/.test(r.st.SYS.phase) && Math.abs(h - 25) < 6,
+      `static barometer lost: altitude from ${r.st.RED.baro_src}, phase ${r.st.SYS.phase}, true height ${h.toFixed(1)} m (target 25)`);
+  }
+  {
+    // airspeed from the two barometers (no differential sensor)
+    const r = await rig({ fitAirspeed: false });
+    r.run(3); r.cmd("set as_src 1"); r.run(0.5); r.cmd("calib"); r.run(8);
+    r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(40);
+    const v = r.st.ALT.airspeed, vt = r.sim.ac.aero.V;
+    check(Math.abs(r.p("as_zero_pa") - r.sim.baro2Offset) < 6 && Math.abs(v - vt) < 1.5,
+      `two-barometer airspeed: zero ${r.p("as_zero_pa").toFixed(1)} Pa (true ${r.sim.baro2Offset.toFixed(1)}), airspeed ${fmtN(v)} vs true ${vt.toFixed(1)} m/s`);
+  }
+  {
+    // motor failure: no current at high throttle -> glide down and land
+    const r = await rig();
+    r.run(3); r.cmd("set target_alt_m 25"); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(35);
+    r.sim.setOptions({ fail: { motor: true } }); r.run(8);
+    const detected = (r.st.SYS.faults & (1 << 16)) && r.st.SYS.phase === "EMLAND";
+    for (let i = 0; i < 120 && r.st.SYS.armed; i++) r.run(1);
+    check(detected && !r.crash && !r.st.SYS.armed, `motor failure detected (${detected ? "yes" : "no"}), glide landing, crash ${r.crash}`);
+  }
+  {
+    // a dead backup IMU blocks arming
+    const r = await rig();
+    r.run(3); r.sim.setOptions({ fail: { imu2: true } }); r.run(1); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(3);
+    check(!r.st.SYS.armed && r.evts.some((e) => /arming refused/.test(e)), "arming refused with a failed backup IMU");
+  }
+  // ---- fly-by-wire, take-off speeds, landing gear, landings ----
+  {
+    // stabilized manual: let go of the sticks right after taking over -> level, altitude held
+    const r = await rig();
+    r.run(3); r.cmd("set target_alt_m 25"); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(40);
+    const h0 = -r.sim.ac.pos[2], thr = r.st.OUT.throttle;
+    for (let i = 0; i < 20 * 20; i++) { r.sim.rx(Protocol.manual(true, 0, 0, 0, thr)); r.run(0.05); }
+    const h1 = -r.sim.ac.pos[2], roll = r.sim.ac.euler()[0] / D2R;
+    check(!r.crash && r.st.SYS.phase === "MANUAL" && Math.abs(h1 - h0) < 2 && Math.abs(roll) < 5 && r.st.TKO.fbw_stab === 1,
+      `stabilized manual, hands off for 20 s: height ${h0.toFixed(1)} -> ${h1.toFixed(1)} m, bank ${roll.toFixed(0)}°, crash ${r.crash}`);
+    // full right stick: bank limited to fbw_bank_max_deg
+    for (let i = 0; i < 20 * 4; i++) { r.sim.rx(Protocol.manual(true, 1, 0, 0, thr)); r.run(0.05); }
+    const bank = r.sim.ac.euler()[0] / D2R;
+    // full back stick with the throttle closed: the protections stop a stall
+    let maxAlpha = 0;
+    for (let i = 0; i < 20 * 12; i++) { r.sim.rx(Protocol.manual(true, 0, 1, 0, 0)); r.run(0.05); if (-r.sim.ac.pos[2] > 2) maxAlpha = Math.max(maxAlpha, r.sim.ac.aero.alpha / D2R); }
+    check(!r.crash && bank > 30 && bank < 46 && maxAlpha < 11,
+      `stabilized limits: full roll stick -> ${bank.toFixed(0)}° bank; full back stick, throttle closed -> max angle of attack ${maxAlpha.toFixed(1)}° (stall ~11°), crash ${r.crash}`);
+  }
+  {
+    // direct law: the old pass-through, hands off it drifts (kept for pilots who want it)
+    const r = await rig();
+    r.run(3); r.cmd("fbw direct"); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(40);
+    for (let i = 0; i < 20 * 3; i++) { r.sim.rx(Protocol.manual(true, 0, 0, 0, 0.4)); r.run(0.05); }
+    check(r.st.TKO.fbw === 0 && r.st.TKO.fbw_stab === 0, "direct law selectable (fbw direct)");
+  }
+  {
+    // take-off speeds: computed on the ground, V1 <= VR < V2, rotation at VR
+    const r = await rig();
+    r.run(3);
+    const k = r.st.TKO;
+    let rotV = null;
+    r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes");
+    // a tail dragger first lifts its tail (nose down to about level), then rotates
+    let thMin = 90;
+    for (let i = 0; i < 20 * 12 && rotV === null; i++) {
+      r.run(0.05); const th = r.sim.ac.euler()[1] / D2R;
+      if (r.sim.ac.aero.V > 3) thMin = Math.min(thMin, th);
+      if (thMin < 8 && th > thMin + 1.5 && r.st.SYS.phase === "TOROLL") rotV = r.sim.ac.aero.V;
+    }
+    check(k && k.vs > 7 && k.vs < 9.5 && k.v1 <= k.vr && k.vr < k.v2 && k.rwy_ok === 1 && rotV > k.vr - 0.5 && rotV < k.vr + 3 &&
+      r.evts.some((e) => /V1/.test(e)),
+      `take-off speeds: VS ${k && k.vs} V1 ${k && k.v1} VR ${k && k.vr} V2 ${k && k.v2} m/s, needs ${k && k.d_req} of ${k && k.runway} m; nose up at ${rotV && rotV.toFixed(1)} m/s`);
+  }
+  {
+    // runway too short: arming refused
+    const r = await rig();
+    r.run(3); r.cmd("set runway_length_m 4"); r.run(1.5); r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes"); r.run(3);
+    check(!r.st.SYS.armed && r.evts.some((e) => /runway too short/.test(e)), "arming refused on a 4 m runway: " + r.evts.filter((e) => /runway/.test(e)).join("; "));
+  }
+  {
+    // weak acceleration below V1 (thrust far below what the data promises): take-off aborted on the runway
+    const r = await rig();
+    r.run(3); r.cmd("set static_thrust_n 30"); r.cmd("set runway_length_m 60"); r.run(1.5); r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes"); r.run(24);
+    check(!r.crash && !r.st.SYS.armed && r.evts.some((e) => /acceleration too low/.test(e)) && -r.sim.ac.pos[2] < 0.5,
+      "take-off aborted on weak acceleration: " + r.evts.filter((e) => /abort/.test(e)).join("; ") + `, armed ${r.st.SYS.armed}, height ${(-r.sim.ac.pos[2]).toFixed(2)}`);
+  }
+  {
+    // retractable gear: up in the climb, down and confirmed before the approach
+    const r = await rig();
+    let sawUp = false;
+    r.run(3); r.cmd("set gear_type 2"); r.cmd("set cruise_time_s 8"); r.run(1); r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes");
+    for (let i = 0; i < 160 && r.st.SYS.armed !== 0 || i < 10; i++) { r.run(1); if (r.st.TKO.gear === 2) sawUp = true; if (r.crash) break; }
+    check(sawUp && !r.crash && !r.st.SYS.armed && r.evts.some((e) => /gear down and locked/.test(e)),
+      `retractable gear cycled up and down, landed: up ${sawUp}, crash ${r.crash}`);
+  }
+  {
+    // gear position comes from the gear servo itself: bench calibration
+    const r = await rig();
+    r.run(3); r.cmd("set gear_type 2"); r.cmd("set gear_fb_up 0"); r.cmd("set gear_fb_down 0"); r.run(0.5);
+    r.cmd("gear cal"); r.run(6);
+    const up = r.sim._param("gear_fb_up"), dn = r.sim._param("gear_fb_down");
+    check(Math.abs(up - 900) < 40 && Math.abs(dn - 3100) < 40 && r.evts.some((e) => /gear feedback calibrated/.test(e)) && r.sim.gearPos > 0.99,
+      `gear feedback calibrated on the bench: up ${up}, down ${dn}, gear back down ${r.sim.gearPos.toFixed(2)}`);
+  }
+  {
+    // gear jams 40 % of the way up: lowered again, stays down, normal landing
+    const r = await rig({ fail: { gearJam: true } });
+    r.run(3); r.cmd("set gear_type 2"); r.cmd("set cruise_time_s 6"); r.run(1); r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes");
+    for (let i = 0; i < 200 && (r.st.SYS.armed !== 0 || i < 10) && !r.crash; i++) r.run(1);
+    check(r.evts.some((e) => /gear jammed/.test(e)) && !r.evts.some((e) => /GEAR NOT DOWN/.test(e)) && !r.crash && !r.st.SYS.armed,
+      `gear jam on retraction: lowered again and landed normally (${r.evts.filter((e) => /gear/.test(e)).join("; ")})`);
+  }
+  {
+    // broken feedback wire: the gear is timed instead, still lands
+    const r = await rig({ fail: { noGearFb: true } });
+    r.run(3); r.cmd("set gear_type 2"); r.cmd("set cruise_time_s 6"); r.run(1); r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes");
+    for (let i = 0; i < 200 && (r.st.SYS.armed !== 0 || i < 10) && !r.crash; i++) r.run(1);
+    check(!r.crash && !r.st.SYS.armed && r.st.TKO.gear_pos === 255 && r.evts.some((e) => /gear down and locked/.test(e)),
+      `gear without feedback: timed, landed (crash ${r.crash})`);
+  }
+  {
+    // rejected take-off: stopping distance with and without reverse thrust,
+    // and the reverse thrust must not push the plane backwards
+    const res = [];
+    for (const rev of [0, 1]) {
+      const r = await rig();
+      r.run(3); r.cmd("set static_thrust_n 30"); r.cmd("set runway_length_m 60"); r.cmd(`set esc_3d ${rev}`); r.run(1.5);
+      r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes");
+      let at = null, dir = null, v0 = 0, vMin = 0;
+      for (let i = 0; i < 20 * 30 && (r.st.SYS.armed !== 0 || i < 40) && !r.crash; i++) {
+        r.run(0.05);
+        const v = r.sim.ac.vel;
+        if (at === null && r.evts.some((e) => /acceleration too low/.test(e))) {
+          at = r.sim.ac.pos.slice(); v0 = Math.hypot(v[0], v[1]); dir = [v[0] / (v0 || 1), v[1] / (v0 || 1)];
+        }
+        if (dir) vMin = Math.min(vMin, v[0] * dir[0] + v[1] * dir[1]);
+      }
+      const end = r.sim.ac.pos;
+      res.push({ d: at ? Math.hypot(end[0] - at[0], end[1] - at[1]) : null, v0, vMin });
+      if (rev) check(r.evts.some((e) => /reverse thrust/.test(e)), "reverse thrust used on the rejected take-off");
+    }
+    const [c, b] = res;
+    check(c.d !== null && b.d !== null && b.d < 0.6 * c.d * (b.v0 * b.v0) / Math.max(c.v0 * c.v0, 0.01) + 0.3 && b.vMin > -0.3,
+      `rejected take-off: ${b.d && b.d.toFixed(1)} m from ${b.v0.toFixed(1)} m/s with reverse thrust (never backwards: ${b.vMin.toFixed(2)} m/s) vs ${c.d && c.d.toFixed(1)} m from ${c.v0.toFixed(1)} m/s coasting`);
+  }
+  {
+    // gear stuck up: two go-arounds, then a motor-off belly landing
+    const r = await rig({ fail: { gearStuck: true } });
+    r.run(3); r.cmd("set gear_type 2"); r.cmd("set cruise_time_s 6"); r.run(1); r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes");
+    for (let i = 0; i < 300 && (r.st.SYS.armed !== 0 || i < 10) && !r.crash; i++) r.run(1);
+    const unsafe = r.evts.filter((e) => /GEAR NOT DOWN/.test(e)).length;
+    check(unsafe === 2 && r.evts.some((e) => /belly/.test(e)) && /belly/.test(r.crash || ""),
+      `gear stuck: ${unsafe} go-arounds, then belly landing (${r.crash})`);
+  }
+  {
+    // landings: touchdown sink rate (sim truth) with and without the rangefinder
+    const res = [];
+    for (const o of [{}, { rangeType: "vl53l1x" }, { fitRange: false }]) {
+      const r = await rig(o);
+      r.run(3); r.cmd("set cruise_time_s 8"); r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes");
+      let prev = 0, td = null, flying = false;
+      for (let i = 0; i < 20 * 150 && td === null && !r.crash; i++) {
+        r.run(0.05);
+        const a = r.sim.ac;
+        if (!a.onGround && -a.pos[2] > 3) flying = true;
+        if (flying && a.onGround) td = prev;
+        prev = a.vel[2];
+      }
+      res.push(td);
+    }
+    // baro-only is the degraded case: its noise occasionally costs a firmer (still gentle) touchdown
+    check(res.every((v, i) => v !== null && v < (i < 2 ? 0.4 : 0.6)), `touchdown sink rate: ${res.map((v) => v && v.toFixed(2)).join(" / ")} m/s (TF-Luna / VL53L1X / no rangefinder)`);
+  }
+  const noAvoid = await treeOnClimbOut(false);
+  check(noAvoid.crash && /tree/.test(noAvoid.crash), "tree on the climb-out is hit without avoidance: " + noAvoid.crash);
+  const avoid = await treeOnClimbOut(true);
+  check(!avoid.crash && avoid.sent >= 1 && avoid.landed, "automatic avoidance gets round the tree and lands: " + JSON.stringify(avoid));
+  console.log("browser simulator:", fails ? `${fails} failures` : "OK");
+  process.exit(fails ? 1 : 0);
+})();

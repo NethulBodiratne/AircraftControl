@@ -34,7 +34,7 @@ const uint8_t kEventLevel[] FC_FLASH = {
 const char kPhaseNames[FC_PHASE_COUNT][8] FC_FLASH = {
     "BOOT", "CALIB", "DISARM", "ARMING", "TAXI", "TOROLL", "CLIMB",
     "CRUISE", "ORBIT", "APPRCH", "FLARE", "ROLLOUT", "RECOVER", "EMLAND",
-    "GLIDEFS", "MANUAL", "LANDED"};
+    "GLIDEFS", "MANUAL", "LANDED", "TUNE"};
 }  // namespace
 
 uint8_t eventLevel(EventId id) {

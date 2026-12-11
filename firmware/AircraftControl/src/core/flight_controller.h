@@ -14,9 +14,13 @@
 #include "attitude_estimator.h"
 #include "events.h"
 #include "fc_types.h"
+#include "inflight_cal.h"
 #include "mixer.h"
 #include "params.h"
 #include "pid.h"
+#include "sensor_manager.h"
+#include "fly_by_wire.h"
+#include "takeoff_perf.h"
 
 namespace fc {
 
@@ -45,12 +49,64 @@ class FlightController {
   void update(const FcSensorFrame& s, uint32_t nowUs, FcOutputs& out);
 
   const FcStatus& status() const { return st_; }
+  const CalStatus& calStatus() const { return cal_.status(); }
 
   // Ask for a new sensor calibration (only honoured while disarmed).
   void requestCalibration();
   // Immediate disarm (console "kill"); only honoured on the ground unless
   // force is true.
   void requestDisarm(bool force);
+  // Obstacle avoidance from the ground station: 1 climb, 2 turn left,
+  // 3 turn right, 0 cancel. Bounded by avoid_* parameters and time-limited.
+  // Returns false (and emits EV_AVOID_REFUSED) if not allowed now.
+  bool requestAvoid(int kind);
+  // Ground-station "glide": motor off, circle down and land, now.
+  bool requestGlide();
+  // Retractable gear, pilot command (manual flying only, or "down" any time).
+  bool requestGear(bool down);
+  // Bench calibration of the gear position feedback (disarmed, plane held
+  // off the ground): drives the gear up then down and stores both servo
+  // readings in gear_fb_up / gear_fb_down. Result in EV_GEAR_CAL.
+  bool requestGearCal();
+  bool gearCalRunning() const { return gearCalStage_ != 0; }
+  // Nothing to fly and nothing running: the app may poll at minimum rates.
+  bool idle() const;
+
+  // Take-off performance and landing-gear state for telemetry.
+  struct TakeoffInfo {
+    TakeoffSpeeds speeds;
+    float rollSpeed;      // m/s estimated during the roll
+    float rollDist;       // m rolled
+    uint8_t gear;         // 0 none, 1 fixed, 2 up, 3 moving, 4 down, 5 not confirmed
+    uint8_t gearPos;      // servo feedback: 0 up .. 100 down, 255 = no feedback
+    float touchdownVz;    // m/s at the last touchdown (- = down)
+    uint8_t fbwStab;      // 1 when manual flying is stabilized
+    float accelRatio;     // last take-off roll: measured / predicted acceleration
+  };
+  const TakeoffInfo& takeoff() const { return tk_; }
+  int avoidActive() const { return avoidKind_; }
+
+  // ---- redundant sensors (sensor_manager.h) ----
+  // Compass calibration: start, then turn the plane through every
+  // orientation; it finishes by itself (or call with start = false).
+  bool requestMagCal(bool start);
+  // Compass motor test (disarmed, propeller ON - hold the plane).
+  bool requestMagMot(bool start);
+  // Zero the two-barometer airspeed (as_src = 1); keep the pitot covered.
+  void requestAirspeedZero();
+#if FC_REDUNDANCY
+  const RedundancyStatus& redundancy() const { return smgr_.status(); }
+#endif
+  // The sensor readings the controller actually used last cycle (after the
+  // redundancy layer picked the healthy ones); raw is returned without it.
+  const FcSensorFrame& usedFrame(const FcSensorFrame& raw) const {
+#if FC_REDUNDANCY
+    (void)raw;
+    return sel_;
+#else
+    return raw;
+#endif
+  }
 
  private:
   enum YawMode { YAW_NONE, YAW_DAMPER, YAW_STEER };
@@ -71,6 +127,9 @@ class FlightController {
   void startLandingCircuit();
   void enterEmergencyLand();
   void runControllers(const FcSensorFrame& s, float dt, Efforts& e);
+  void runInflightCal(float dt, Efforts& e);
+  void checkCrash(const FcSensorFrame& s);
+  void applyAvoidance();
   void resetControllers();
   bool isFlyingPhase(uint8_t ph) const;
   bool rcModeSwitchManual(const FcSensorFrame& s) const;
@@ -100,6 +159,37 @@ class FlightController {
   bool imuHealthy_, baroHealthy_, rangeHealthy_, airspeedHealthy_, rcHealthy_;
   bool rcEverSeen_;
   float batteryV_;
+  float batteryA_;      // A from the current sensor, < 0 if none
+  // fly-by-wire, take-off performance, landing gear
+  FlyByWire fbw_;
+  FbwCommand fbwCmd_;
+  TakeoffInfo tk_;
+  uint32_t tkCalcMs_;
+  float rollAccelSum_, rollPredSum_;
+  uint32_t rollAccelN_;
+  bool v1Passed_, v2Reached_, accelChecked_, runwayEndWarned_;
+  float touchdownPitch_;
+  bool gearCmdDown_, gearPilotDown_;
+  uint32_t gearMoveMs_;
+  uint8_t gearRetries_;
+  bool lastGearDownCmd_;
+  float baroTempC_;
+  void updateGear(const FcSensorFrame& s);
+  bool gearReady() const;
+  float gearPosition(uint16_t raw) const;
+  bool gearJammed_;
+  float brakeV_;        // ground speed estimate while braking, m/s
+  bool brakeActive_;
+  uint8_t gearCalStage_;
+  uint32_t gearCalMs_;
+  float airDensity() const;
+  uint32_t motorFailSinceMs_;  // high throttle with no current since
+  bool magYawInit_;
+#if FC_REDUNDANCY
+  SensorManager smgr_;
+  FcSensorFrame sel_;   // the frame after sensor selection
+#endif
+  bool glideForced_;    // "glide" command: glide down even if glide_failsafe = 0
   uint32_t battLowSinceMs_, battCritSinceMs_;
   uint32_t faults_;
 
@@ -121,6 +211,12 @@ class FlightController {
   float agl_;           // m
   bool aglFromRange_;
   float lastRangeAgl_;
+  // Ground-relative height and climb rate from the rangefinder and the
+  // accelerometer only (no barometer), for the flare and the touchdown.
+  float gH_ = 0.0f, gVz_ = 0.0f;
+  bool gOk_ = false;
+  float climbRateForControl() const;
+  float runwayAccel() const;
   float pressureLp_;
 
   // --- mission state ---
@@ -156,6 +252,19 @@ class FlightController {
   bool controlsActive_;   // false => neutral surfaces
   bool manual_;
   float manualRoll_, manualPitch_, manualYaw_, manualThr_;
+
+  // --- in-flight calibration ---
+  InflightCal cal_;
+  bool tuneTurning_;
+  bool lowEnergy_;          // stall protection active
+  uint32_t stillSinceMs_;   // crash detection: motionless near the ground since
+  int avoidKind_;           // 0 none, 1 climb, 2 left, 3 right
+  uint32_t avoidUntilMs_;
+  float avoidHdg_;
+  float avoidAlt_;
+  uint32_t lowEnergySinceMs_, lowEnergyOkSinceMs_;
+  float tuneHdg_;
+  uint32_t tuneLegMs_;
 
   FcStatus st_;
 };

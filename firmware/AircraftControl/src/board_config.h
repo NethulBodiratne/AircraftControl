@@ -35,6 +35,53 @@
 #define IMU_ROTATION IMU_ROT_TOP_UP_X_FWD
 #endif
 
+// Retractable landing gear (gear_type = 2): servo output, and the servo's
+// own position read back from its potentiometer wiper (a 4th wire soldered
+// to the pot's centre pin, through a 33k/47k divider so 5 V reads ~2.9 V).
+// No separate down-lock switch. -1 = not fitted (the gear then counts as
+// down gear_transit_s after the command). Needs an ADC1 pin on the ESP32-S3
+// (ADC2 is shared with Wi-Fi).
+#ifndef PIN_GEAR_SERVO
+#if defined(ARDUINO_NANO_ESP32)
+#define PIN_GEAR_SERVO D1
+#define PIN_GEAR_FB    A3   // GPIO4, ADC1
+#else
+#define PIN_GEAR_SERVO -1
+#define PIN_GEAR_FB    -1
+#endif
+#endif
+// Pi Zero power switch: a logic-level switch in the Pi's 5 V feed (e.g. an
+// AO3401 P-MOSFET high-side with a 2N7002 driver, or a TPS22918 load
+// switch module). The flight computer turns the Pi off after pi_off_s of
+// ground idle. -1 = not fitted. On the Nano ESP32 use D2 (free without an
+// RC receiver; it then replaces the PPM input).
+#ifndef PIN_PI_POWER
+#define PIN_PI_POWER -1
+#endif
+#ifndef PI_POWER_ON_LEVEL
+#define PI_POWER_ON_LEVEL HIGH
+#endif
+
+#ifndef GEAR_UP_US
+#define GEAR_UP_US   1000
+#define GEAR_DOWN_US 2000
+#endif
+
+// Redundant sensors (ESP32 boards; left out on the Nano for RAM). All on
+// I2C. Axis maps say which chip axis lies along the aircraft's forward,
+// right and down axes (hal/orient.h) - so any of these boards may stand on
+// edge or upside down. Defaults: board flat, component side up, X arrow
+// to the nose.
+#ifndef BACKUP_IMU_AXES          // ICM-20948 backup IMU (+ its magnetometer)
+#define BACKUP_IMU_AXES {{1, -2, -3}}
+#endif
+#ifndef BACKUP_IMU_ADDR
+#define BACKUP_IMU_ADDR 0x69     // AD0 high: keeps 0x68 free
+#endif
+#ifndef BOOM_MAG_AXES            // QMC5883L in the tail boom
+#define BOOM_MAG_AXES {{1, -2, -3}}
+#endif
+
 // IMU bus: 1 = SPI (recommended, needs IMU_CS_PIN), 0 = I2C (address 0x68).
 #ifndef IMU_USE_SPI
 #define IMU_USE_SPI 1
@@ -73,9 +120,14 @@
 #define PIN_SERVO_RUD    D9
 #define IMU_CS_PIN       D10  // SPI: D11 MOSI, D12 MISO, D13 SCK
 #define PIN_BATTERY      A0
+#define PIN_CURRENT      A6   // current sensor output (optional), <= 3.3 V
 #define PIN_MISSION_0    A1   // DIP switches to GND, bit 0..2
 #define PIN_MISSION_1    A2
+#if defined(ARDUINO_NANO_ESP32)
+#define PIN_MISSION_2    D0   // A3 reads the landing-gear servo position
+#else
 #define PIN_MISSION_2    A3
+#endif
 // I2C: A4 = SDA, A5 = SCL (barometer, rangefinder, airspeed)
 #if defined(ARDUINO_NANO_ESP32)
 #define PIN_ERROR_LED    LED_RED   // on-board RGB LED (active LOW)
@@ -91,6 +143,7 @@
 #undef IMU_USE_SPI
 #define IMU_USE_SPI 0
 #define PIN_BATTERY      D0
+#define PIN_CURRENT      -1
 #define PIN_ARM_SWITCH   D1
 #define PIN_PPM          D2
 #define PIN_SERVO_AIL_L  D3
@@ -121,6 +174,7 @@
 #define PIN_ERROR_LED    4
 #define IMU_CS_PIN       5    // SPI: 23 MOSI, 19 MISO, 18 SCK
 #define PIN_BATTERY      35   // ADC1 (ADC2 does not work with Wi-Fi on)
+#define PIN_CURRENT      39   // ADC1, optional current sensor
 #define PIN_MISSION_0    16
 #define PIN_MISSION_1    17
 #define PIN_MISSION_2    33
@@ -146,6 +200,45 @@
 #define HAS_FLASH_LOG 0
 #define HAS_PARAM_STORAGE 0
 #define I2C_CLOCK_HZ 400000
+#endif
+
+// ---------------------------------------------------------------------------
+// Ground-station telemetry link (docs/telemetry-protocol.md, ground/).
+//   TELEM_UART 0: USB serial (bench, or a laptop on a long USB cable). The
+//                 link starts when the ground station sends its first
+//                 heartbeat, so the plain serial monitor stays readable.
+//   TELEM_UART 1: a telemetry radio (e.g. 433/915 MHz SiK, 57600 baud) on a
+//                 second UART, pins TELEM_RX_PIN / TELEM_TX_PIN below.
+//                 Telemetry is then always on; the USB console still works.
+//   TELEM_UART 2: the ESP32's own Wi-Fi (no radio to buy). By default the
+//                 plane is an access point "AircraftControl" (password
+//                 flyplane1, change it with "wifi ap NEWPASSWORD"); or
+//                 "wifi join SSID PASSWORD" to join a phone/laptop hotspot.
+//                 UDP: telemetry to port 14560, commands on 14561.
+#ifndef TELEM_UART
+#define TELEM_UART 0
+#endif
+#ifndef TELEM_BAUD
+#define TELEM_BAUD 57600
+#endif
+#if defined(ARDUINO_NANO_ESP32)
+#define TELEM_RX_PIN D0   // board pins RX0 / TX0
+#define TELEM_TX_PIN D1
+#elif defined(ARDUINO_XIAO_ESP32S3)
+#define TELEM_RX_PIN -1   // no free pins: use USB (TELEM_UART 0)
+#define TELEM_TX_PIN -1
+#elif defined(ARDUINO_ARCH_ESP32)
+#define TELEM_RX_PIN 39   // input-only pin is fine for RX
+#define TELEM_TX_PIN 15
+#else
+#define TELEM_RX_PIN -1   // AVR Mega: Serial1 is fixed on pins 19 (RX) / 18 (TX)
+#define TELEM_TX_PIN -1
+#endif
+#if TELEM_UART == 1 && defined(ARDUINO_XIAO_ESP32S3)
+#error "XIAO ESP32-S3 has no free UART pins - use TELEM_UART 0 or 2 (Wi-Fi)"
+#endif
+#if TELEM_UART == 2 && !defined(ARDUINO_ARCH_ESP32)
+#error "TELEM_UART 2 (Wi-Fi) needs an ESP32 board"
 #endif
 
 #endif  // BOARD_CONFIG_H

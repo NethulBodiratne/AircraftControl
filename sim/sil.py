@@ -15,6 +15,7 @@ Examples
   python3 sim/sil.py --mission circuit --no-rangefinder --airspeed
   python3 sim/sil.py --mission circuit --set roll_kp=1.5 --set pitch_kd=0.2
   python3 sim/sil.py --mission circuit --flightgear --realtime   # 3D view
+  python3 sim/sil.py --gcs     # fly it from the ground station (ground/gcs.py --link udp)
 
 Outputs go to sim/out/<name>.csv (+ .png with --plot, + .events.txt).
 """
@@ -124,7 +125,12 @@ class Sensors:
                 phi = math.radians(fdm["attitude/phi-deg"])
                 theta = math.radians(fdm["attitude/theta-deg"])
                 cos_tilt = math.cos(phi) * math.cos(theta)
-                h_sensor = fdm["position/h-agl-ft"] * FT - 0.015
+                # Sensor in the ventral hatch, 0.14 m ahead of the main
+                # wheels and 0.10 m above them (range_dx_m, range_mount_m):
+                # it rises and falls with pitch and roll like the real one.
+                dn = (-math.sin(theta), math.sin(phi) * math.cos(theta), cos_tilt)
+                drop = -dn[0] * 0.14 + abs(dn[1]) * 0.095 + dn[2] * 0.10
+                h_sensor = fdm["position/h-agl-ft"] * FT - 0.115 + drop
                 slant = h_sensor / max(cos_tilt, 0.05)
                 ok = 0.2 <= slant <= 8.0 and cos_tilt > math.cos(math.radians(40))
                 self.range_m = slant + n(0, 0.02)
@@ -183,6 +189,9 @@ def setup_fdm(args):
         fdm["atmosphere/turbulence/milspec/windspeed_at_20ft_AGL-fps"] = \
             max(args.wind, 2.0) / FT
         fdm["atmosphere/turbulence/milspec/severity"] = int(args.turbulence)
+    fdm["fcs/sil/aileron-effect"] = args.ail_effect
+    fdm["fcs/sil/elevator-effect"] = args.elev_effect
+    fdm["fcs/sil/roll-asymmetry"] = args.roll_asym
     if args.flightgear:
         fdm.set_output_directive(os.path.join(root, "data_output",
                                               "flightgear.xml"))
@@ -193,14 +202,31 @@ def run(args):
     rng = random.Random(args.seed)
     fdm = setup_fdm(args)
     core = FlightCore()
+    # The JSBSim stand-in airframe (trainer3d): nose wheel, its own data for
+    # the take-off speeds (the parameter defaults describe the real plane).
+    for k, v in (("tail_dragger", 0), ("mass_kg", 0.85), ("wing_area_m2", 0.18),
+                 ("cl_max", 1.12), ("static_thrust_n", 9.0), ("prop_speed_mps", 28.0),
+                 ("runway_length_m", 30.0)):
+        core.set_param(k, v)
     for item in args.set or []:
         k, _, v = item.partition("=")
         core.set_param(k.strip(), float(v))
+
+    bridge = None
+    if args.gcs:
+        from gcs_bridge import GcsBridge
+        gport, sport = (int(x) for x in args.gcs_ports.split(","))
+        bridge = GcsBridge(core, args.gcs, gport, sport)
+        bridge.mission = MISSIONS[args.mission]
+        print(f"simulator streaming to the ground station at {args.gcs}:{gport} "
+              "(python3 ground/gcs.py --link udp). Ctrl+C to stop.")
+    crash_reported = False
 
     sensors = Sensors(rng, args)
     battery = Battery(args.battery_mah)
     failures = parse_failures(args.fail)
     frame = SensorFrame()
+    frame.gear_fb = 0xFFFF  # no gear position feedback
     for i in range(6):
         frame.rc_us[i] = 1500
     frame.rc_us[2] = 1000  # throttle stick low
@@ -233,15 +259,21 @@ def run(args):
             frame.battery_v = battery.update(throttle, dt_fdm * steps_per_ctrl)
             frame.battery_ok = 1
             frame.arm_request = 1 if t >= args.arm_at else 0
+            if bridge:
+                bridge.poll(t)
+                bridge.apply(frame, t, args.rc)
             # Optional scripted RC pilot (only the mode switch).
             if args.rc:
                 frame.rc_ok = 0 if failures.get("rc", 1e9) <= t else 1
                 manual = any(a <= t < b for a, b in args.manual_windows)
                 frame.rc_us[4] = 2000 if manual else 1000
                 frame.rc_us[2] = 1600 if manual else 1000
+            was_armed = bool(out.armed)
             out, st = core.step(frame, int(t * 1e6) + 1000)
             for ev in core.events():
                 events.append(ev)
+                if bridge:
+                    bridge.event(ev[0], ev[1], ev[2])
                 if "mission complete" in ev[2]:
                     saw_mission_done = True
                 if args.verbose:
@@ -256,6 +288,11 @@ def run(args):
             fdm["fcs/sil/rudder-deg"] = out.rudder_deg
             fdm["fcs/throttle-cmd-norm"] = out.throttle
             throttle = out.throttle
+            if bridge:
+                bridge.after_step(t, frame, out, was_armed)
+                if crashed and not crash_reported:
+                    bridge.event(t, 2, "SIM " + crashed)
+                    crash_reported = True
             if saw_mission_done and not out.armed:
                 disarmed_after_mission = True
 
@@ -321,10 +358,15 @@ def run(args):
 
     if hasattr(run, "_tail"):
         del run._tail
+    if bridge:
+        bridge.close()
+    if args.verbose:
+        from fcsil import TelemetryCodec
+        print(TelemetryCodec(core).frame("CAL", frame, out).decode().strip())
     core.close()
     end_n = rows[-1]["north_m"] if rows else 0.0
     end_e = rows[-1]["east_m"] if rows else 0.0
-    air = [r for r in rows if r["phase"] in ("CLIMB", "CRUISE", "ORBIT",
+    air = [r for r in rows if r["phase"] in ("CLIMB", "CRUISE", "ORBIT", "TUNE",
                                              "APPRCH", "EMLAND", "RECOVER")]
     def worst(key_a, key_b, wrap=False):
         m = 0.0
@@ -463,12 +505,30 @@ def build_parser():
                     help="stream to FlightGear (UDP 5550), use with --realtime")
     ap.add_argument("--plot", action="store_true")
     ap.add_argument("--name", default=None, help="output file base name")
+    ap.add_argument("--ail-effect", type=float, default=1.0,
+                    help="scale aileron effectiveness (a plane that differs from the model)")
+    ap.add_argument("--elev-effect", type=float, default=1.0,
+                    help="scale elevator effectiveness")
+    ap.add_argument("--roll-asym", type=float, default=0.0,
+                    help="built-in rolling-moment coefficient (warped wing), e.g. 0.004")
+    ap.add_argument("--gcs", nargs="?", const="127.0.0.1", default=None,
+                    metavar="HOST",
+                    help="stream to the ground station (UDP) and take arm/"
+                         "mission/manual commands from it; implies --realtime "
+                         "and --keep-running")
+    ap.add_argument("--gcs-ports", default="14560,14561", metavar="GCS,SIM",
+                    help="UDP ports: ground station listens on GCS, simulator on SIM")
     ap.add_argument("-v", "--verbose", action="store_true")
     return ap
 
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    if args.gcs:
+        args.realtime = True
+        args.stop_when_done = False
+        if args.duration == 150.0:
+            args.duration = 3600.0
     args.manual_windows = []
     for w in args.manual:
         a, _, b = w.partition("-")
@@ -480,7 +540,11 @@ def main(argv=None):
         a, _, b = w.partition("-")
         args.glitch_windows.append((float(a), float(b)))
 
-    result, rows, events = run(args)
+    try:
+        result, rows, events = run(args)
+    except KeyboardInterrupt:
+        print("stopped")
+        return 0
 
     outdir = os.path.join(HERE, "out")
     os.makedirs(outdir, exist_ok=True)

@@ -39,7 +39,58 @@
   X(EV_FLIGHT_TIME, 1, "max flight time reached, landing")               \
   X(EV_CEILING, 1, "altitude ceiling reached, m")                        \
   X(EV_MOVING_WHILE_PARKED, 1, "aircraft moving while it should be still") \
-  X(EV_MISSION_DONE, 0, "mission complete")
+  X(EV_MISSION_DONE, 0, "mission complete")                              \
+  X(EV_LOW_ENERGY, 2, "LOW ENERGY - stall risk, wings level + power")    \
+  X(EV_LOW_ENERGY_CLEARED, 0, "low energy cleared")                     \
+  X(EV_CRASH_DISARM, 2, "CRASH detected - motionless on the ground, disarmed") \
+  X(EV_AVOID, 1, "AVOIDING obstacle (1 climb, 2 left, 3 right)")         \
+  X(EV_AVOID_REFUSED, 1, "avoid refused: only in autonomous climb/cruise/orbit") \
+  X(EV_AVOID_DONE, 0, "avoidance finished, back on course")              \
+  X(EV_CAL_TRIM_DONE, 0, "in-flight cal: trims learned, roll")          \
+  X(EV_CAL_THR_DONE, 0, "in-flight cal: cruise throttle")               \
+  X(EV_CAL_ROLL_DONE, 0, "in-flight cal: roll gains scaled x")          \
+  X(EV_CAL_PITCH_DONE, 0, "in-flight cal: pitch gains scaled x")        \
+  X(EV_CAL_COMPLETE, 0, "in-flight calibration complete - save to keep") \
+  X(EV_CAL_SPEED_DONE, 0, "in-flight cal: best cruise speed m/s")         \
+  X(EV_CAL_SPEED_NA, 1, "in-flight cal: cruise speed needs an airspeed sensor, skipped") \
+  X(EV_GLIDE_DOWN, 2, "GLIDING DOWN - motor off, circling down to land")  \
+  X(EV_GLIDE_REFUSED, 1, "glide refused: not flying") \
+  X(EV_IMU_BACKUP, 2, "main IMU failed - flying on the backup IMU") \
+  X(EV_IMU_MAIN, 0, "back on the main IMU") \
+  X(EV_IMU2_FAIL, 1, "backup IMU lost") \
+  X(EV_IMU_DISAGREE, 1, "IMUs disagree - check both") \
+  X(EV_BARO_BACKUP, 2, "static barometer lost - altitude from the pitot barometer") \
+  X(EV_BARO2_FAIL, 1, "pitot barometer lost - no airspeed") \
+  X(EV_MAG1_FAIL, 1, "boom magnetometer rejected") \
+  X(EV_MAG2_FAIL, 1, "backup magnetometer rejected") \
+  X(EV_MAG_NONE, 1, "no usable magnetometer - heading on the gyro only") \
+  X(EV_MAG_OK, 0, "magnetometer heading in use") \
+  X(EV_MAG_DISAGREE, 1, "magnetometers disagree on heading") \
+  X(EV_MOTOR_FAIL, 2, "MOTOR FAILURE - no current at high throttle, gliding down") \
+  X(EV_MAGCAL_START, 0, "compass calibration: turn the plane through every orientation") \
+  X(EV_MAGCAL_DONE, 0, "compass calibration done - field strength gauss") \
+  X(EV_MAGCAL_FAIL, 1, "compass calibration failed: not enough rotation") \
+  X(EV_MAGMOT_START, 1, "compass motor test: propeller spins up - hold the plane") \
+  X(EV_MAGMOT_DONE, 0, "compass motor test done - worst interference gauss/A") \
+  X(EV_MAGMOT_ABORT, 1, "compass motor test stopped") \
+  X(EV_ASZERO_DONE, 0, "airspeed zeroed - offset Pa") \
+  X(EV_RUNWAY_SHORT, 2, "arming refused: runway too short - needs m") \
+  X(EV_TO_SPEEDS, 0, "take-off roll: rotate at VR m/s") \
+  X(EV_V1, 0, "V1 - committed to take off, m/s") \
+  X(EV_V2, 0, "V2 - safe climb speed reached, m/s") \
+  X(EV_TO_WEAK_ACCEL, 2, "take-off aborted: acceleration too low (ratio)") \
+  X(EV_TO_NO_CURRENT, 2, "take-off aborted: motor gives no current") \
+  X(EV_TO_VEER, 2, "take-off aborted: veering off the runway, deg") \
+  X(EV_RUNWAY_END, 1, "runway length passed before lift-off, m") \
+  X(EV_GEAR_UP, 0, "gear up") \
+  X(EV_GEAR_DOWN, 0, "gear down and locked") \
+  X(EV_GEAR_UNSAFE, 2, "GEAR NOT DOWN - going around, attempt") \
+  X(EV_GEAR_BELLY, 2, "gear still not down - landing on the belly, motor off") \
+  X(EV_GEAR_AUTO_DOWN, 1, "gear lowered automatically: low and descending") \
+  X(EV_GEAR_JAM, 2, "gear jammed going up (% of travel): lowered, stays down") \
+  X(EV_GEAR_CAL, 0, "gear feedback calibrated, travel in ADC counts (0 = failed)") \
+  X(EV_BRAKE, 0, "braking: reverse thrust from m/s") \
+  X(EV_FBW_MODE, 0, "manual flying: 0 direct, 1 stabilized")
 
 namespace fc {
 

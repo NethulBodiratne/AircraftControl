@@ -1,0 +1,378 @@
+# Ground station
+
+`ground/` is the ground-control program: live telemetry, warnings, commands,
+manual control, camera, logging and replay. A small Python program talks to
+the aircraft. It serves the screen to any browser on the same computer,
+or to a tablet on the same network. The page has no internet dependencies,
+so it works at the flying field.
+
+```
+ aircraft ──USB / radio / UDP──►  ground/gcs.py  ──WebSocket──►  browser
+ (firmware or sim/sil.py --gcs)   logs, camera, commands         screens
+```
+
+## Start
+
+```bash
+pip install -r ground/requirements.txt       # aiohttp, pyserial
+python3 ground/gcs.py                        # opens http://localhost:8080
+```
+
+Then click **Connection…** and choose:
+
+* **USB / telemetry radio**: pick the serial port. Use 115200 for a USB
+  cable and 57600 for a SiK-type radio (set `TELEM_UART 1` in
+  `firmware/AircraftControl/src/board_config.h` for the radio).
+* **Simulator**: click *Listen on UDP 14560* and run
+  `python3 sim/sil.py --gcs` in a second terminal. The real flight code then
+  flies the JSBSim model, and you can arm it, watch it fly the circuit, and
+  take manual control, all from the screen.
+* **Replay**: every session is logged to `ground/logs/*.tlm`. Pick one and it
+  plays back at 1×, 2× or 5×.
+* **Simulator in the browser**: the real flight software, compiled to
+  WebAssembly, flying a stand-in plane inside the page. No Python needed:
+  opening `ground/web/index.html` directly offers it too. See below.
+
+Command-line shortcuts:
+
+```bash
+python3 ground/gcs.py --link serial:/dev/ttyUSB0@57600   # Linux radio
+python3 ground/gcs.py --link serial:COM5                 # Windows USB
+python3 ground/gcs.py --link udp                         # simulator
+python3 ground/gcs.py --host 0.0.0.0                     # allow a tablet on the LAN
+python3 ground/gcs.py --export-csv ground/logs/flight_20261208_101500.tlm
+```
+
+## Screens
+
+**Simple mode** shows only what you need while flying:
+
+* flight display (artificial horizon, autopilot target in magenta, speed and
+  altitude tapes, heading)
+* speed, direction, altitude and climb rate
+* battery: voltage, %, per-cell voltage, with warnings
+* motor: throttle, estimated RPM and thrust
+* flight status in plain words, with any faults
+* control-surface diagram
+* command bar: mission, calibrate, **hold to arm**, disarm, photo, record
+* camera view
+
+**Developer mode** has one tab per sensor or subsystem. Each tab explains
+what the sensor measures and its sign convention, and shows the values with
+units and 30 s live charts:
+
+* Overview, Attitude
+* IMU, Altitude & barometer, Rangefinder, Airspeed, Battery, GPS & map,
+  Camera & vision
+* Motor & ESC, Control surfaces, RC & manual input
+* Health & faults (all 12 fault flags), Events, Console (all serial
+  commands), Parameters (read / set / save to flash), Link (message rates,
+  damaged frames, log file), Settings
+
+The ☀ button switches to a high-contrast theme for bright sunlight.
+
+## Warnings
+
+Modelled on airliner alerting. Red **warnings** light MASTER WARNING, play a
+repeating triple chime and a voice callout. Amber **cautions** light MASTER
+CAUTION with a single chime. Click an annunciator to silence what is active
+now; 🔔 mutes everything. The most important alert is also written large on
+the flight display, and the airspeed tape has red (stall), amber (low) and
+red (overspeed) bands. Thresholds are in Settings; the stall speed comes from
+the weight & balance calculator.
+
+| Alert | Level | Condition (airborne unless noted) | Callout / sound |
+|---|---|---|---|
+| STALL | warning | airspeed < 1.05 × stall speed (corrected for bank), or LOW_ENERGY from the flight controller (no pitot) | "Stall, stall" + stick shaker |
+| AIRSPEED LOW | caution | airspeed < 1.25 × stall speed | "Airspeed low" |
+| OVERSPEED | warning | airspeed > Vne | "Overspeed" + clacker |
+| PULL UP | warning | sinking > 1.5 m/s with < 4 s (2 s on approach) to the ground | whoop-whoop "Pull up" |
+| TERRAIN | warning | rangefinder shows the ground rising > 2 m/s below 8 m | "Terrain, terrain" |
+| TOO LOW | caution | < 3 m above ground outside take-off/landing | "Too low, terrain" |
+| SINK RATE | caution | sink > limit (3 m/s) below 50 m | "Sink rate" |
+| DON'T SINK | caution | losing height in the climb after take-off | "Don't sink" |
+| BANK ANGLE | warning | bank > limit (45°) | "Bank angle" |
+| G LIMIT | warning | load factor > limit (3 g) from the IMU | "Over G" |
+| ALTITUDE LIMIT | warning | above the maximum altitude (120 m) | "Altitude" |
+| ALTITUDE deviation | caution | > 8 m from the target in cruise/orbit | "Altitude" |
+| BATTERY CRITICAL / LOW | warning / caution | per-cell thresholds or the flight controller's flags | "Battery critical, land now" / "Battery low" |
+| MOTOR FAILURE / CHECK MOTOR | warning | high throttle but no RPM (ESC telemetry) or sinking nose-up | "Motor failure" |
+| OBSTACLE | warning / caution | an obstacle on the flight path: warning when no escape is left or under 5 s to impact, caution otherwise | "Obstacle. Climb." / "Obstacle. Turn left." |
+| TELEMETRY LOST / weak | warning (armed) / caution | no data > 2 s / > 0.7 s | "Telemetry lost" |
+| Flight-controller faults | warning / caution | IMU, upset, control lost, take-off abort, bad config / baro, rangefinder, airspeed, flight time, not level | spoken for warnings |
+| EMERGENCY LANDING, IMU-failure glide | warning | phase | spoken |
+| CONTROL LIMIT | caution | a surface at full travel for 2 s | chime |
+| HIGH VIBRATION | caution | vertical accelerometer > 4 m/s² rms | chime |
+| GPS LOST | caution | GPS data stopped | "GPS lost" |
+| CPU busy | caution | flight computer > 80 % of each cycle | chime |
+| Advisories | info | no pitot (limited stall warning), calibration running, you are flying, recording | — |
+
+Every alert is spoken with the browser's speech voice. Browsers only allow
+sound after a click on the page; until then an advisory says so. **🔊 Test
+alerts** plays a chime and a callout to check the speakers.
+
+Also: "Take off" at the take-off roll, the cavalry-charge "Autopilot
+disconnect" when manual control takes over, and "ten, five, three, two, one"
+metre callouts on landing.
+
+The flight controller never waits for the ground station. It has its own
+battery thresholds and low-energy protection, and lands by itself when the
+battery is critical.
+
+## Glide down and power saving
+
+**Glide down** (command bar, or the console command `glide`) stops the motor
+and makes the plane circle down gently and land where it is: pitch holds
+`glide_speed_mps` when airspeed is known, otherwise `glide_pitch_deg`; it
+flares with the rangefinder or barometer and disarms after touchdown. The
+flight controller does the same by itself when it has no better option:
+battery critical, barometer lost, flight time exceeded, a failed upset
+recovery, or the ground station's link lost while you are flying manually.
+Without an RC receiver this is the last line of defence. `glide_failsafe 0`
+restores the older powered descending orbit for those automatic cases.
+
+**⚡ Power saving** (command bar, or `powersave on|off`, parameter
+`power_save`) keeps the IMU and the 200 Hz control loop at full rate and
+drops everything else to its minimum: barometer, rangefinder and airspeed
+reads 10 Hz, battery 5 Hz, telemetry about 0.6 kB/s, ESP32 clock 160 MHz,
+status LED off in flight. A green ⚡ SAVING pill shows it is on. Graphs in
+the ground station update more slowly. The motor dominates the power budget,
+so expect a fraction of a watt; the camera computer (about 2 W) is the
+bigger saving when vision is not needed.
+
+**Best cruise speed** is a calibration item (Developer → Calibration):
+with an airspeed sensor, the plane measures the power at five airspeeds and
+sets the cruise speed for the longest range or the longest flight time. See
+[inflight-calibration.md](inflight-calibration.md).
+
+## Manual control
+
+Click **🎮 Manual**, then **Take control** (the plane must be armed). Input
+sources:
+
+* **Keyboard**: W/S nose down/up, A/D roll, Q/E yaw, R/F throttle.
+  Esc or Space gives control back.
+* **Gamepad** (mode 2): left stick throttle/yaw, right stick pitch/roll.
+* **On-screen sticks**: mouse or touch.
+
+*Max deflection* scales the stick range, which is useful with a keyboard.
+Throttle starts at the current value, so taking over never cuts or jumps the
+motor. Releasing control, closing the panel, switching windows or a frozen
+browser all hand control back to the autopilot within 0.5 s. See
+[telemetry-protocol.md](telemetry-protocol.md#manual-control-safety-rules)
+for all the rules.
+
+Manual control is **direct** (no stabilisation), like an RC transmitter.
+Telemetry radios add 50–200 ms of delay, so keep a real RC transmitter as
+the safety pilot. It always has priority.
+
+## Simulator in the browser
+
+`ground/web/static/sim/` contains the flight core compiled to WebAssembly
+(`sim/wasm/build.sh`) and a six-degree-of-freedom model of the stand-in plane.
+The aerodynamics are exported from the same JSBSim file the PC simulator uses
+(`sim/wasm/export_aircraft.py`); the page also models propeller and motor,
+battery, landing gear, servo lag, wind, turbulence and sensor noise. The
+screen talks to it only through the telemetry protocol, exactly as it would
+to the real plane.
+
+The **🧪 Simulator** button opens the controls:
+
+* time ×1 / ×2 / ×4, reset the plane to the runway, power-cycle the flight
+  computer;
+* wind, direction, turbulence;
+* which sensors are fitted (pitot, rangefinder, GPS, ESC telemetry, camera
+  with obstacle detector);
+* failures to inject: IMU, barometer, rangefinder, airspeed, GPS, motor, link;
+* a plane that differs from the model: mass, balance point, aileron/elevator
+  effectiveness, warped wing, battery size, link delay;
+* one-click scenarios: low battery, motor failure, gusty day, tail-heavy, weak
+  controls + warped wing.
+
+When the XFLR5 model replaces the stand-in, re-run
+`python3 sim/wasm/export_aircraft.py <name>` and both simulators fly it.
+
+**Developer → IMU dead reckoning** (simulator only) integrates the simulated
+IMU into speed and position the way an inertial navigator would, and compares
+the result with the simulator's true position. It shows how fast the error
+grows.
+
+## Wi-Fi instead of a radio
+
+Set `TELEM_UART 2` in `board_config.h` (ESP32 boards). By default the plane
+is an access point **AircraftControl** (password `flyplane1`; change it with
+`wifi ap NEWPASSWORD`). Connect the laptop to it, then in the ground station
+choose *Listen on UDP 14560*. Or put both the plane and the laptop on a phone
+or laptop hotspot with `wifi join SSID PASSWORD`. Type `wifi` on the USB
+console to see the IP address, signal strength and whether the ground
+station has been heard.
+
+**Is Wi-Fi fast enough?** The full telemetry set is about 85 messages and
+4.6 kB per second (37 kbit/s); the busiest are IMU and ATT at 50 Hz. Even a
+weak Wi-Fi link moves over 1 Mbit/s, so telemetry uses only a few percent of
+it. Video is what fills the link: 640×360 MJPEG at 30 fps is roughly
+4–8 Mbit/s. When the signal gets weak, video frames arrive late or are
+dropped first; to keep the telemetry fresh, the camera should use its own
+link or a lower frame rate. Telemetry is sent as UDP, so a lost packet is
+simply replaced by the next one 20–100 ms later (no stale data piles up).
+Commands are different: each carries an id (`#17 arm yes`) and the ground
+station re-sends it every 0.8 s until the aircraft's `ACK` arrives (4 tries,
+then a warning). The aircraft executes an id only once, so a re-send after a
+lost ACK is harmless. Try it with *Packet loss* in the simulator panel.
+
+**Bluetooth?** It does not help: its range is shorter than Wi-Fi's, and on
+the ESP32 it shares the same 2.4 GHz radio and antenna, so running both slows
+Wi-Fi down. For more range, use a better antenna, or ESP-NOW long-range mode
+with a second ESP32 plugged into the laptop, or the 433/915 MHz SiK radio
+(`TELEM_UART 1`) for telemetry with Wi-Fi only for video.
+
+Range is the limit: with the ESP32's small PCB antenna, expect roughly
+50–150 m in the open. More with an external antenna (the XIAO ESP32-S3 has a
+connector) or a field router with good antennas on the ground side. Beyond
+the link range the plane carries on with its mission, and manual control
+hands back to the autopilot.
+
+## Camera
+
+Any camera that serves an MJPEG stream over Wi-Fi works. The simplest
+option is an **ESP32-CAM** or a **Seeed XIAO ESP32-S3 Sense** running the
+standard Arduino *CameraWebServer* example, powered from the flight battery
+through a 5 V BEC. It runs separately from the flight controller, so a
+camera crash cannot affect flying.
+
+1. Flash *CameraWebServer* with your Wi-Fi details (or set it up as an access
+   point and connect the laptop to it).
+2. In **Developer → Settings**, enter the stream URL
+   (`http://<camera-ip>:81/stream`) and optionally the photo URL
+   (`http://<camera-ip>/capture`).
+3. **Developer → Camera → Start camera.**
+
+The ground station holds the only connection to the camera (the stock ESP32
+server allows just one viewer) and shares it with every screen and the
+recorder:
+
+* **Photo** saves the camera's full-resolution still to `ground/media/`, or
+  the current video frame if there is no photo URL.
+* **Record** saves the stream. When ffmpeg is installed, the video is
+  converted to MP4 when you stop. Otherwise it stays as `.mjpeg`, which VLC
+  plays.
+
+Wi-Fi range from an ESP32 is roughly 50–150 m in the open. For longer range,
+an analogue FPV camera and video transmitter with a USB receiver on the
+laptop is the usual approach. Recording onboard to the camera's SD card is
+another option.
+
+### Camera requirements for vision
+
+For detection from a moving plane the camera matters more than the model:
+
+| Requirement | Why | ESP32-CAM (OV2640) |
+|---|---|---|
+| Global shutter | a rolling shutter bends trees and the horizon in turns and vibration | rolling shutter |
+| 60+ fps | less blur, newer frames, more frames to confirm a detection | ~10–25 fps at VGA |
+| High dynamic range | bright sky and dark trees in one frame | limited |
+| 80–120° horizontal field of view | sees obstacles in turns and across the climb | lens dependent |
+
+Global-shutter sensors that fit: Sony **IMX296** (1.6 MP, 1440×1080 at
+60 fps, the Raspberry Pi Global Shutter Camera), onsemi **AR0234** (2.3 MP,
+1920×1200, up to 120 fps on the sensor; modules typically 60 fps at 1080p),
+and OmniVision **OV9782** (1 MP colour, 1280×800 at 120 fps). All of them
+are MIPI CSI cameras, which the ESP32-S3 cannot read, so they need a small
+companion computer (a Raspberry Pi Zero 2 W or similar). That computer can
+also do the JPEG/H.264 encoding and send the video on its own Wi-Fi, leaving
+the flight controller's link alone. Global-shutter sensors usually have less
+dynamic range than the best rolling-shutter ones; check the datasheet's dB
+figure and prefer a module whose ISP has auto-exposure tuned for outdoors.
+
+### Vision delay and input resolution
+
+Detection time grows roughly with the number of input pixels, so a smaller
+model input is the cheapest way to cut delay:
+
+| Model input | Pixels | Relative detector time | A 4 m tree at 100 m (90° lens) |
+|---|---|---|---|
+| 640×384 | 246 k | 1.0 | 16 px wide |
+| 640×360 | 230 k | 0.94 | 16 px |
+| 512×288 | 147 k | 0.6 | 13 px |
+| 320×180 | 58 k | 0.23 | 8 px — too small to detect reliably |
+
+512×288 to 640×384 is the right range: detectors need roughly 10–16 pixels
+across an object, and at 12–15 m/s a 100 m detection range gives 7–8 s of
+warning. Sending the smaller image also cuts the Wi-Fi time. A realistic
+budget is: exposure and read-out ~17 ms (60 fps), encode ~10 ms, Wi-Fi
+20–60 ms, detection 5–15 ms on a laptop GPU or 30–80 ms on its CPU, command
+back 10–30 ms: **~0.1–0.2 s** in total, about 2–3 m of flight. The avoidance
+planner assumes 0.35 s (Settings → *planner latency*) to keep a margin.
+
+### Obstacle avoidance
+
+Detections (`OBS`: class, bearing, elevation, top, width, distance) are
+turned into an avoidance plan on the ground station (`static/planner.js`),
+shown under **Camera → Obstacles & avoidance**:
+
+* the obstacle's position relative to the plane, and the **time to impact**
+  at the current speed;
+* whether it is on the flight path at all (lateral and vertical margins);
+* three escapes — **climb**, **turn left**, **turn right** — each simulated
+  forward with the plane's own limits: link and vision delay, roll rate,
+  maximum bank, climb rate (settings *plan_\**). An escape is only offered
+  if it clears this obstacle *and every other one detected*; the time margin
+  says how many seconds are left before that escape stops working;
+* a top view and a side view of the obstacle, the plane and the escapes.
+
+With **Auto** ticked, the ground station sends the best escape by itself when
+its margin falls below 2 s; otherwise the pilot clicks *Climb* / *Left* /
+*Right*. The flight controller accepts `avoid climb|left|right|off` only when
+it is armed, airborne, not under manual control, and in climb, cruise, orbit
+or tune. It then climbs `avoid_climb_m` (10 m) at up to `avoid_climb_mps`, or
+turns `avoid_turn_deg` (45°) at `avoid_bank_deg` (35°), holds it for
+`avoid_time_s` (8 s) and goes back to its mission. A warning "OBSTACLE —
+climb/turn" is spoken when an escape is needed soon or none is left.
+
+The browser simulator places trees and buildings around the field (shown in
+the simulated camera and on the truth map) and has a scenario *tree on the
+climb-out*: without avoidance the plane hits it, with Auto it climbs or turns
+round it (this is checked in `tests/test_browser_sim.js`).
+
+Because the decision is made on the ground, it stops working when the link
+drops; the flight controller's own failsafes stay in charge. Distance sensors
+(a ToF array or a small lidar) are a good second source, because a single
+camera only estimates distance from the object's size.
+
+## Dead reckoning (no GPS)
+
+**Developer → Dead reckoning** runs four position estimators on the simulated
+sensors and compares them with the true position (typical errors in a 4 m/s
+wind, orbiting for 5 minutes):
+
+| Method | 60 s | 300 s |
+|---|---|---|
+| IMU only (6-DOF) | 0.6–2 km | 30–150 km |
+| IMU + magnetometer (9-DOF filter) | 0.6–0.9 km | 5–7 km |
+| Airspeed + magnetometer heading | ~250 m | ~1.2 km |
+| + Wi-Fi signal strength (particle filter) | ~150–200 m | ~150–250 m |
+
+The magnetometer keeps the *attitude* right (no gravity leaking into the
+horizontal acceleration), which helps a lot, but accelerometer bias still
+integrates twice. The big step is to stop integrating acceleration: an
+airspeed sensor plus a magnetometer heading gives velocity directly, and
+its error is mostly the unknown wind. Wi-Fi signal strength (RSSI) is a poor
+ruler — about ±5 dB, i.e. ±40 % in distance — but it does not drift, so it
+stops the error from growing and lets the filter estimate the wind. The
+ground station's own link RSSI comes with every packet; nearby networks need
+known positions and scans, and each scan takes the ESP32's radio off the
+link for ~100 ms per channel, so scan rarely. The magnetometer needs a
+hard-iron calibration in the plane and is disturbed by motor current (both
+are simulated). GPS remains the right answer for real navigation.
+
+## Files
+
+```
+ground/gcs.py            program: links, logging, camera, WebSocket server
+ground/protocol.py       telemetry encoder/decoder (matches the firmware)
+ground/web/index.html    the screen
+ground/web/static/       app.js (all screen logic, demo plane), style.css
+ground/logs/             telemetry logs (*.tlm), CSV exports
+ground/media/            photos and videos
+ground/settings.json     your settings (battery, motor/prop, camera URLs)
+```
