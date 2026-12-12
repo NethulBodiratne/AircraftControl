@@ -1,8 +1,10 @@
 # From your XFLR5 model to a flight model
 
-The simulator currently flies a generic trainer (`sim/jsbsim/aircraft/trainer3d`).
-To make the simulator behave like *your* plane, and to tune the autopilot
-against it, we need its aerodynamics. XFLR5 itself is a desktop program, but
+The simulator flies the v1 aircraft (`sim/jsbsim/aircraft/v1plane`): the
+build plan's geometry, mass and gear, with *estimated* aerodynamics (lift
+slope, drag, stability and control derivatives typical of an aspect-ratio-14
+tapered wing). To make it behave like *your* plane, and to tune the autopilot
+against it, we need its real aerodynamics. XFLR5 itself is a desktop program, but
 the same kind of analysis runs in Python with **AeroSandbox**:
 
 * vortex-lattice and aero build-up methods, the same family of methods as
@@ -68,5 +70,5 @@ coefficients, JSBSim model and regression result.
   lower maximum lift. Expect to correct the model after the first flights;
   the telemetry logs (`ground/logs`) are what we compare against.
 * The safety of a first flight comes from the staged plan in
-  [flight-test-plan.md](flight-test-plan.md) and an RC transmitter as
-  backup, not from the model alone.
+  [flight-test-plan.md](flight-test-plan.md) (hand-flown from the ground
+  station, close in, before anything autonomous), not from the model alone.

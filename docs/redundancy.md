@@ -8,11 +8,12 @@ down with the motor off.
 | Sensor | Main | Backup | Different type? |
 |---|---|---|---|
 | IMU (gyro + accelerometer) | ICM‑42688‑P on SPI, FC shelf | ICM‑20948 on I2C, same shelf, axes parallel | yes: different chip, bus and maker family |
-| Compass | QMC5883L inside the tail boom | the ICM‑20948's built‑in AK09916 | yes |
-| Static pressure (altitude) | BMP581 | BMP280 on the pitot tube, minus the dynamic pressure | yes |
-| Airspeed | BMP280 (pitot) − BMP581 (static) | none: flies on pitch and throttle | — |
-| Height near the ground | TF‑Luna | barometer + touchdown detection | yes |
-| Thrust | motor + ESC | none: current check → glide down | — |
+| Compass | QMC5883L or QMC5883P inside the tail boom, on its own I2C bus | the ICM‑20948's built‑in AK09916 | yes |
+| Static pressure (altitude) | BMP280 at 0x77 on a static port | BMP280 on the pitot tube, minus the dynamic pressure | same chip, separate sensor |
+| Airspeed | BMP280 (pitot) − BMP280 (static) | none: flies on pitch and throttle | — |
+| Height near the ground | VL53L1X, cross-checked against the barometer | barometer + touchdown detection | yes |
+| Thrust | motor + ESC | none: current check → abort on the ground, glide down in the air | — |
+| Flight computer | Nano ESP32 | none: task watchdog → restart → motor-off glide-down | — |
 
 All of the code lives in `core/sensor_manager.{h,cpp}`, between the raw sensor
 frame and the flight controller. It is the same code on the board, in the
@@ -36,7 +37,7 @@ The main IMU stays in use, the `DISAGREE` fault and an event are raised, and
 the plane will not arm until they agree again. (Three IMUs could vote; for a
 plane that flies for 10 minutes the extra cost and wiring are not worth it.)
 
-**Barometer.** If the static BMP581 fails, the pitot BMP280 stands in for it:
+**Barometer.** If the static BMP280 fails, the pitot BMP280 stands in for it:
 total pressure minus the last known dynamic pressure. Altitude keeps working,
 the plane does not go into the emergency landing it would otherwise do, and
 `BARO_BACKUP` is set. Airspeed is lost at that moment (it needs both), so the
@@ -63,9 +64,52 @@ could out-vote the clean boom compass in exactly the failure that matters.
 Two different compasses in two different places, plus the gyro as referee,
 is the better arrangement.
 
+**Rangefinder.** Two checks. The driver reports a reading only when the
+VL53L1X's data-ready flag is set, and marks the sensor failed when no new
+reading has come for about three measurement periods (a sensor that reset
+goes back to standby and still answers on I2C, so without this it would
+report its last height for ever). The flight core then compares it with the
+barometric height whenever that is live (armed, off the parking spot): more
+than 3 m apart and the rangefinder is ignored (event, `RANGE` fault) until
+they agree within 2 m for 1 s. That also catches a reading through a dirty
+hole or off a bush. Without a rangefinder the flare runs on the barometer
+(see [takeoff-landing.md](takeoff-landing.md)).
+
 **Motor.** If the throttle is above 50 % for 2 s and the pack current stays
 below `motor_fail_a` (1 A), the motor or ESC has failed: `MOTOR` fault,
-event, and the glide-down landing (needs the current sensor).
+event, and the glide-down landing (needs the current sensor). On the
+take-off roll the same check aborts and brakes at any speed.
+
+**Battery.** The warning (`batt_warn_v`) and critical (`batt_crit_v`)
+levels are compared with the voltage the pack would have at rest: measured
+voltage + current × `batt_r_ohm` (0.05 Ω: pack, connectors, fuse and shunt).
+Without that, the 0.5–1 V sag of a 14 A climb late in a flight read as an
+empty pack. Telemetry's `batt_v` is that compensated value.
+
+**Stale data.** Every I2C driver reports a sample only when it is new: the
+VL53L1X and QMC5883L/P by their data-ready flags, the INA226 by its
+conversion-ready flag (CVRF), the BMP280 (which has no such flag) by its raw
+conversion changing. A sensor that stops producing new data is marked
+failed (VL53L1X after ~3 periods, the others after 300 ms), so the timeouts
+above see it. A BMP280 that froze is set up again twice a second.
+
+**I2C buses.** On the v1 board the boom compass has the second I2C bus to
+itself, so a fault in its long lead cannot take the other sensors down.
+Each bus counts failed transfers; after 8 in a row it is freed (SCL clocked
+until a stuck device lets go of SDA, a STOP, the controller restarted), at
+most every 250 ms, and also at power-up. Sensors that stopped answering are
+restarted every 5 s on the ground; not in flight, where some take a few
+hundred milliseconds to start.
+
+**Flight computer.** A task watchdog resets the board if a control cycle
+hangs for 1 s (otherwise the LEDC timers would keep sending the last pulses:
+frozen surfaces, the motor at its last throttle). Once a second in flight
+the board saves its gyro bias, ground pressure and runway heading in RTC
+memory, which survives a watchdog, crash or brown-out reset. If it restarts
+with that record present, it skips the ground calibration, arms in the air
+and glides down with the motor off (event "FLIGHT COMPUTER RESTARTED IN THE
+AIR"). A power-up from cold never does this. The ESC pin stays silent until
+the parameters are loaded, so a restart never sends it a wrong "off".
 
 **Before take-off.** Arming is refused when the plane is on a backup, a
 fitted backup has failed, sensors disagree, or a compass procedure is
@@ -101,8 +145,10 @@ least squares into `mag1_c*` / `mag2_c*`. Movement (> 35 °/s) stops the test.
 
 **Airspeed zero** (`aszero`, *Zero airspeed*). With `as_src = 1` the two
 barometers never read exactly the same; the difference at zero airspeed is
-stored in `as_zero_pa`. It also runs at every ground calibration. Cover the
-pitot tip, no wind.
+stored in `as_zero_pa`. It also runs at every ground calibration (cover the
+pitot tip, no wind) and during each arming warning, where the new zero is
+kept only if the readings were steady (spread under 2 Pa) and within 15 Pa
+of the old one; otherwise event "airspeed re-zero at arming skipped".
 
 ## Parameters
 
@@ -111,6 +157,7 @@ pitot tip, no wind.
 | `as_src` | 0 (set to 1 automatically at boot when a BMP280 is found and no MS4525) | airspeed source |
 | `as_zero_pa` | 0 | pitot − static barometer at zero airspeed |
 | `motor_fail_a` | 1.0 | current below which high throttle means a failed motor (0 = off) |
+| `batt_r_ohm` | 0.05 | pack + wiring resistance for the sag-compensated battery voltage |
 | `mag_use` | 1 | use the compass once calibrated |
 | `mag_field` | 0 | calibrated field strength (0 = not calibrated: compass not used) |
 | `mag_decl_deg` | 0 | magnetic declination |
@@ -129,14 +176,19 @@ spoken warnings.
 
 ## Simulator
 
-The browser simulator models the backup IMU (its own bias and noise), both
-compasses (different hard/soft iron, and current interference ~0.3 mG/A in
+The JSBSim simulator (`sim/sil.py`) models the backup IMU, the boom compass
+and the pitot barometer (its own offset and a slow drift), and can fail each
+one (`--fail imu@T`, `imu2`, `mag`, `pitot`, `rangefreeze`, `rangestuck`,
+`motor`, `gearstuck`). The browser simulator models the backup IMU (its own
+bias and noise), both compasses (different hard/soft iron, and current interference ~0.3 mG/A in
 the boom vs ~2 mG/A at the CG), and the pitot barometer (its own offset and
 drift). The Simulator panel can switch each one off and inject: main IMU
 frozen, backup IMU, pitot barometer, either compass, a magnet near the boom
 compass, plus the existing IMU / barometer / motor failures. During compass
 calibration the simulator turns the plane around for you.
 
-The drivers (`hal/imu_icm20948`, `hal/baro_bmp280`, `hal/mag_qmc5883l`) follow
-the datasheets but have **not run on hardware yet**: check them with the
-`sensors` console command before the first flight.
+The drivers (`hal/imu_icm20948`, `hal/baro_bmp280`, `hal/mag_qmc5883l` with
+its QMC5883P support, `hal/power_ina226`, `hal/rangefinder_vl53l1x`,
+`hal/bus`) follow the datasheets and compile on every board in CI but have
+**not run on hardware yet**: check them with the `sensors` console command
+before the first flight.

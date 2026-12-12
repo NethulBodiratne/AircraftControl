@@ -21,7 +21,19 @@ model** and running **the exact code that will fly**. So this project uses:
   real flight software) is compiled into a library on your PC, and
   `sim/sil.py` connects it to JSBSim. The simulator imitates the real
   sensors: noise, bias, vibration that grows with throttle, barometer drift
-  and errors at speed, rangefinder limits, battery sag and servo speed.
+  and errors at speed, the pitot barometer's own offset and drift, the
+  VL53L1X's 1.3 m range in sunlight, the boom compass, the backup IMU,
+  the INA226 current, battery sag and servo speed.
+
+The simulated airframe is the v1 aircraft (`sim/jsbsim/aircraft/v1plane`):
+the XFLR5 default plane's 2 m wing (0.29 m², 180/110 mm chords), a tail
+wheel with the main wheels 43 mm ahead of the 318 mm CG (10° sitting
+attitude, 191 mm track, carbon-rod legs at 1640 N/m), folding mains driven
+by one servo, the A2212 1400 Kv motor with an 8×6 prop (about 8.4 N static),
+reverse thrust, spoilers (both ailerons up) and 1.0–1.25 kg (1.1 kg by
+default). Its aerodynamics are estimates for an aspect-ratio-13.8 wing with a
+15 % static margin until the real XFLR5 data replaces them. The old 1 m
+nose-wheel trainer is still there: `--aircraft trainer3d`.
 
 Later stages, once the PC simulation is reliable:
 
@@ -54,10 +66,16 @@ speed and surfaces).
 | `--mission taxi/circuit/orbit` | which mission the "DIP switches" select |
 | `--wind 4 --wind-dir 30` | steady wind (m/s, direction it blows FROM) |
 | `--turbulence 0..3` | MIL‑spec turbulence (2 = moderate) |
-| `--airspeed` / `--no-rangefinder` | fit or remove optional sensors |
+| `--mass 1.25` | take-off mass, kg (1.0–1.25; default 1.1) |
+| `--cg-shift 0.008` | CG moved aft by 8 mm (needs a mass above 1.0 kg) |
+| `--runway 25` | usable runway, m (default 25: the 1.1 kg plane needs about 14.5 m) |
+| `--gear-type 2` | folding main gear with servo feedback (default: fixed) |
+| `--rangefinder tfluna` | 0.2–8 m lidar instead of the VL53L1X |
+| `--no-pitot` / `--airspeed` | no airspeed / a differential sensor instead of the pitot barometer |
+| `--no-rangefinder` / `--no-mag` / `--no-backup-imu` | leave a sensor out |
 | `--vibration 0.6` | more motor vibration on the IMU |
 | `--battery-mah 150` | small battery to trigger low‑battery handling |
-| `--fail imu@40` (`baro`, `range`, `airspeed`, `rc`) | sensor dies at t = 40 s |
+| `--fail imu@40` | failure at t = 40 s: `imu`, `imu2`, `baro`, `pitot`, `mag`, `range`, `rangefreeze` (stops ranging; the driver notices), `rangestuck` (a plausible fixed 0.1 m the driver cannot see), `airspeed`, `rc`, `motor`, `gearstuck` |
 | `--mission tune --set cal_mask=15` | in-flight calibration (see inflight-calibration.md) |
 | `--ail-effect 0.5 --elev-effect 0.6 --roll-asym 0.004` | a plane that differs from the model |
 | `--gcs` | real time, streams telemetry to the ground station and takes arm / mission / manual commands from it (`python3 ground/gcs.py --link udp`) |
@@ -69,19 +87,30 @@ speed and surfaces).
 ### Regression suite (run before every flight)
 
 ```bash
-python3 sim/regression.py              # 16 fixed scenarios + 20 random ones
+python3 sim/regression.py              # 32 fixed scenarios + 20 random ones
 python3 sim/regression.py --monte-carlo 200
 ```
 
 Each scenario must finish the mission with the aircraft disarmed on the
-ground, with no wingtip, nose or tail strike, a touchdown slower than 2 m/s
-and a reasonable attitude estimate.
+ground, with no wingtip, nose, tail or propeller strike (a touch at walking
+pace does not count), a touchdown slower than 0.9 m/s and a reasonable
+attitude estimate. Some add their own checks: after "motor off" (gear-up
+landing, motor failure, glide-down) the throttle must stay at zero; a gear
+stuck up must end in a belly landing; a motor that dies on the take-off roll
+must keep the plane on the ground. The random scenarios vary the wind,
+turbulence, mass (1.0–1.25 kg), CG (±6 mm) and which sensors are fitted.
+The printed distance is how far from the start the plane stopped: the
+regression does not require it to land on the strip (see Known
+limitations).
 
 ## Make the model match YOUR aircraft
 
-`sim/jsbsim/aircraft/trainer3d/trainer3d.xml` is a generic 1 m, 850 g
-trainer. The closer it matches your plane, the more the simulation tells you.
-Update, in order of importance:
+`sim/jsbsim/aircraft/v1plane/v1plane.xml` is built from the build plan's
+geometry and estimated aerodynamics. The closer it matches the plane, the
+more the simulation tells you. Update, in order of importance (then
+`python3 sim/wasm/export_aircraft.py` so the browser simulator flies the
+same model, and the `AIRCRAFT["v1plane"]` entry in `sim/sil.py` for the
+parameters a pilot would enter):
 
 1. **Mass and CG**: weigh the plane ready to fly; measure the balance point.
 2. **Wing area, span, chord**, and the tail areas and arms.
@@ -101,15 +130,21 @@ and only then write the same values to the aircraft (`set NAME VALUE` +
 
 ## Known limitations (no GPS)
 
-* Position is unknown, so in wind the plane lands some distance from the
-  take‑off point. The regression output shows the distance for each
-  scenario; expect tens to a couple of hundred metres in 3–4 m/s winds.
-  Pick a large field, and take off **into the wind**.
-* Heading comes from the gyro only (no magnetometer), so it drifts slowly;
-  fine for 1–3 minute missions.
-* A failed IMU can't be flown around: the motor stops and the plane glides
-  with neutral controls. The simulation shows a survivable ~1.3 m/s
-  touchdown, but it lands wherever the glide ends.
+* Position is unknown, so the plane lands some distance from the take-off
+  point: 35–60 m in calm air in the regression, up to about 250 m in 2–4 m/s
+  winds. Pick a large field, and take off **into the wind**.
+* Heading comes from the gyro, pulled toward the boom compass. Without the
+  compass (`--no-mag`) a parked plane that turns in the wind during the gyro
+  calibration drifts about a degree a second.
+* With both IMUs dead nothing can be flown: the motor stops and the plane
+  glides with the surfaces at trim. The 2 m plane does not stay wings-level
+  like that; from 9 m the regression accepts a wingtip-first arrival
+  (`both_imus_fail`). One IMU failing is flown through on the other.
+* Crosswind on the ground: with a 191 mm track and a 2 m span a tip touches
+  at about 11° of bank. The regression flies 3 m/s at 60° without a strike;
+  stronger crosswinds are untested.
+* In-air restarts (watchdog) are covered by the unit tests, not the
+  simulator.
 
 ## Browser simulator
 

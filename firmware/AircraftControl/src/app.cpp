@@ -717,7 +717,7 @@ void printHelp() {
   Serial.println(F("  status | sensors | stream (toggle 10 Hz telemetry)"));
   Serial.println(F("  calib            re-calibrate (keep still & level)"));
   Serial.println(F("  servotest        move surfaces to check directions"));
-  Serial.println(F("  mission N        0 none,1 calib,2 taxi,3 circuit,4 orbit"));
+  Serial.println(F("  mission N        0 none,1 calib,2 taxi,3 circuit,4 orbit,5 tune"));
   Serial.println(F("  arm yes | disarm bench arming (MOTOR WILL RUN!)"));
   Serial.println(F("  tlm on|off|auto | tlm usb|radio   ground-station link"));
   Serial.println(F("  aszero           re-zero the airspeed sensor (no wind on it)"));

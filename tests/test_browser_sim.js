@@ -381,7 +381,7 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
     for (let i = 0; i < 3000 && (r.st.SYS.armed !== 0 || i < 100) && !r.crash; i++) {
       r.run(0.1);
       if (r.evts.some((e) => /belly/.test(e)) && !r.sim.ac.onGround && !r.sim.ac.bellyContact)
-        thrAfterBelly = Math.max(thrAfterBelly, r.st.OUT.throttle || 0);
+        thrAfterBelly = Math.max(thrAfterBelly, r.sim.ac.cmd.thr);  // the ESC command itself (telemetry lags)
     }
     const unsafe = r.evts.filter((e) => /GEAR NOT DOWN/.test(e)).length;
     check(unsafe === 2 && r.evts.some((e) => /belly/.test(e)) && /belly/.test(r.crash || "") && thrAfterBelly === 0,

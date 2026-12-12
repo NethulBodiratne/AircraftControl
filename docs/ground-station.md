@@ -30,7 +30,7 @@ Then click **Connection…** and choose:
 * **Replay**: every session is logged to `ground/logs/*.tlm`. Pick one and it
   plays back at 1×, 2× or 5×.
 * **Simulator in the browser**: the real flight software, compiled to
-  WebAssembly, flying a stand-in plane inside the page. No Python needed:
+  WebAssembly, flying the v1 aircraft model inside the page. No Python needed:
   opening `ground/web/index.html` directly offers it too. See below.
 
 Command-line shortcuts:
@@ -162,14 +162,19 @@ browser all hand control back to the autopilot within 0.5 s. See
 [telemetry-protocol.md](telemetry-protocol.md#manual-control-safety-rules)
 for all the rules.
 
-Manual control is **direct** (no stabilisation), like an RC transmitter.
-Telemetry radios add 50–200 ms of delay, so keep a real RC transmitter as
-the safety pilot. It always has priority.
+Manual flying is **stabilized** by default (`fbw_mode 1`: the roll stick asks
+for a bank angle, the pitch stick for a climb or sink rate, centred sticks hold
+wings level and altitude; see [takeoff-landing.md](takeoff-landing.md)); `fbw
+direct` moves the surfaces straight from the sticks. Wi-Fi adds tens of
+milliseconds of delay and drops out at the edge of its range (50–150 m), so
+fly by hand close in. If an RC receiver is ever fitted, it always has
+priority over the screen.
 
 ## Simulator in the browser
 
 `ground/web/static/sim/` contains the flight core compiled to WebAssembly
-(`sim/wasm/build.sh`) and a six-degree-of-freedom model of the stand-in plane.
+(`sim/wasm/build.sh`) and a six-degree-of-freedom model of the v1 aircraft
+(2 m tail-dragger, 1.1 kg, folding mains, reverse thrust).
 The aerodynamics are exported from the same JSBSim file the PC simulator uses
 (`sim/wasm/export_aircraft.py`); the page also models propeller and motor,
 battery, landing gear, servo lag, wind, turbulence and sensor noise. The
@@ -189,8 +194,9 @@ The **🧪 Simulator** button opens the controls:
 * one-click scenarios: low battery, motor failure, gusty day, tail-heavy, weak
   controls + warped wing.
 
-When the XFLR5 model replaces the stand-in, re-run
-`python3 sim/wasm/export_aircraft.py <name>` and both simulators fly it.
+When the XFLR5 data replaces the estimated aerodynamics in
+`sim/jsbsim/aircraft/v1plane`, re-run `python3 sim/wasm/export_aircraft.py`
+and both simulators fly it.
 
 **Developer → IMU dead reckoning** (simulator only) integrates the simulated
 IMU into speed and position the way an inertial navigator would, and compares
@@ -234,22 +240,24 @@ hands back to the autopilot.
 
 ## Camera
 
-Any camera that serves an MJPEG stream over Wi-Fi works. The simplest
-option is an **ESP32-CAM** or a **Seeed XIAO ESP32-S3 Sense** running the
-standard Arduino *CameraWebServer* example, powered from the flight battery
-through a 5 V BEC. It runs separately from the flight controller, so a
-camera crash cannot affect flying.
+The v1 camera is a **Raspberry Pi Camera Module 3 Wide** on a **Pi Zero 2 W**,
+powered through the flight controller's Pi switch (D2) but with no data wire
+to it: a camera or Pi crash cannot affect flying. The ground station reads
+any **MJPEG stream over HTTP**; on the Pi, the `mjpeg_server` example that
+ships with the `picamera2` library serves one (`http://<pi-ip>:8000/stream.mjpg`).
+No Pi-side script is in this repository yet. Set a fixed exposure of
+4–5 ms with the ND16 filter so the propeller blurs into an even haze (the
+build plan explains why).
 
-1. Flash *CameraWebServer* with your Wi-Fi details (or set it up as an access
-   point and connect the laptop to it).
-2. In **Developer → Settings**, enter the stream URL
-   (`http://<camera-ip>:81/stream`) and optionally the photo URL
-   (`http://<camera-ip>/capture`).
+1. Put the Pi on its **own** network or a phone hotspot, not on the plane's
+   access point: with the plane as the access point, every video frame would
+   be relayed through the ESP32 and crowd out telemetry and manual control.
+2. In **Developer → Settings**, enter the stream URL and optionally a photo
+   URL.
 3. **Developer → Camera → Start camera.**
 
-The ground station holds the only connection to the camera (the stock ESP32
-server allows just one viewer) and shares it with every screen and the
-recorder:
+The ground station holds the only connection to the camera and shares it with
+every screen and the recorder:
 
 * **Photo** saves the camera's full-resolution still to `ground/media/`, or
   the current video frame if there is no photo URL.
@@ -257,10 +265,8 @@ recorder:
   converted to MP4 when you stop. Otherwise it stays as `.mjpeg`, which VLC
   plays.
 
-Wi-Fi range from an ESP32 is roughly 50–150 m in the open. For longer range,
-an analogue FPV camera and video transmitter with a USB receiver on the
-laptop is the usual approach. Recording onboard to the camera's SD card is
-another option.
+An ESP32-CAM or XIAO ESP32-S3 Sense running the Arduino *CameraWebServer*
+example also works (stream at `http://<camera-ip>:81/stream`).
 
 ### Camera requirements for vision
 

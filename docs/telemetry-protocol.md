@@ -67,7 +67,7 @@ Angles are in degrees with the aerospace sign conventions from
 | `ALT` | t_ms, alt, alt_sp, agl (m), vz (m/s, up +), airspeed (m/s, −1 = no sensor), range_m, range_valid |
 | `SEN` | t_ms, baro_pa, baro_temp_c, baro_ok, range_ok, diff_pa, airspeed_ok, battery_ok, imu_ok — the readings the controller actually used (after the redundancy layer: e.g. diff_pa from the two barometers when as_src = 1) |
 | `OUT` | t_ms, armed, throttle (0..1), ail_l, ail_r, elev, rud (deg), us_ail_l, us_ail_r, us_elev, us_rud, us_esc |
-| `SYS` | t_ms, phase, mission (latched), mission_select, armed, airborne, calibrated, faults (hex), batt_v, batt_warn_v, batt_crit_v, loop_ms, rc_ok, gcs_manual, cpu_pct (share of each control period spent working; `nan` in simulators), batt_a (A from the current sensor, −1 = none), psave (0 normal, 1 power saving, 2 ground idle) (1 = power saving) |
+| `SYS` | t_ms, phase, mission (latched), mission_select, armed, airborne, calibrated, faults (hex), batt_v (sag-compensated: measured + current × `batt_r_ohm`), batt_warn_v, batt_crit_v, loop_ms, rc_ok, gcs_manual, cpu_pct (share of each control period spent working; `nan` in simulators), batt_a (A from the current sensor, −1 = none), psave (0 normal, 1 power saving, 2 ground idle) (1 = power saving) |
 | `CAL` | t_ms, mask, done (bits: 1 trim, 2 throttle, 4 roll, 8 pitch), p_trim, p_thr, p_roll, p_pitch (progress %), test (0, 1 roll doublet, 2 pitch doublet), trim_roll, trim_pitch, thr_cruise, roll_eff, pitch_eff (rad/s per unit effort), roll_ratio, pitch_ratio (gain scale applied), p_speed (progress %), speed_best (m/s, 0 = not yet / no airspeed) — see [inflight-calibration.md](inflight-calibration.md) |
 | `SPD` | t_ms, n (points measured), power_measured (1 = current sensor, 0 = throttle estimate), objective (0 range, 1 endurance), cruise_speed (m/s, the current parameter), v1, p1 … v5, p5 (airspeed m/s, power W or relative) |
 | `RED` | t_ms, imu_act (0 none, 1 main, 2 backup), imu1_ok, imu2_ok (2 = not fitted), imu_dis (IMUs disagree), gyro_diff (°/s), baro_src (0 none, 1 static, 2 pitot barometer), baro1_ok, baro2_ok (2 = not fitted), as_src (0 differential sensor, 1 two barometers), mag_act (0 gyro only, 1 boom, 2 backup), mag1_ok, mag2_ok, mag1_n, mag2_n (field strength / calibrated field), mag_hdg (°), hdg_diff (boom − backup, °), mag_dis, magcal (0 idle, 1 running, 2 done, 3 failed), magcal_pct, magmot (0 idle, 1 running, 2 done, 3 stopped), magmot_pct — see [redundancy.md](redundancy.md) |
@@ -123,5 +123,10 @@ existing pilot-override logic therefore applies unchanged:
    ground-station program stops forwarding them 0.3 s after the browser goes
    quiet.
 
-Manual mode is direct, like an RC transmitter's "manual" mode: sticks move
-the surfaces with no stabilisation. Practise in the simulator first.
+Manual flying goes through the fly-by-wire layer: stabilized by default
+(`fbw_mode 1`), direct with `fbw_mode 0`. Practise in the simulator first.
+
+Commands that would cut the link or stall the loop are refused while armed
+(answered on the console with "refused while armed"): `wifi ap|join`, `tlm
+off`, `save`, `erase`, `logs`, as well as `set`, `dump`, `defaults`,
+`mission` and `aszero`.

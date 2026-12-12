@@ -2,13 +2,14 @@
 // aircraft data (parameters), the way a full-size crew computes them:
 //
 //   VS  stall speed            sqrt(2 m g / (rho S CLmax))
-//   VR  rotate                 1.1 VS (never below the rotate_speed_mps floor
-//                              when vspeeds_auto = 0)
+//   VR  rotate                 1.15 VS (rotate_speed_mps when
+//                              vspeeds_auto = 0)
 //   V2  take-off safety speed  1.2 VS: held at least until clear of obstacles
-//   V1  decision speed         the highest speed from which the plane can
-//                              still stop on the runway left: below V1 a
-//                              problem means abort, above V1 it means go.
-//                              Never above VR.
+//   V1  stopping speed         the highest speed from which the plane can
+//                              still stop on the runway left. One motor: a
+//                              dead motor or weak thrust aborts at any speed
+//                              (above V1 it may run off the end, slower);
+//                              veering aborts only below V1. Never above VR.
 //
 // The ground roll is integrated in small speed steps: thrust falling off
 // linearly with speed (static_thrust_n .. 0 at prop_speed_mps), drag
