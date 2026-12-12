@@ -2,6 +2,8 @@
 
 #include <Wire.h>
 
+#include "bus.h"
+
 namespace hal {
 
 namespace {
@@ -41,7 +43,9 @@ bool RangefinderVl53l1x::wr8(uint16_t reg, uint8_t v) {
   Wire.write(static_cast<uint8_t>(reg >> 8));
   Wire.write(static_cast<uint8_t>(reg & 0xFF));
   Wire.write(v);
-  return Wire.endTransmission() == 0;
+  const bool ok = Wire.endTransmission() == 0;
+  busNote(Wire, ok);
+  return ok;
 }
 
 bool RangefinderVl53l1x::wr16(uint16_t reg, uint16_t v) {
@@ -50,7 +54,9 @@ bool RangefinderVl53l1x::wr16(uint16_t reg, uint16_t v) {
   Wire.write(static_cast<uint8_t>(reg & 0xFF));
   Wire.write(static_cast<uint8_t>(v >> 8));
   Wire.write(static_cast<uint8_t>(v & 0xFF));
-  return Wire.endTransmission() == 0;
+  const bool ok = Wire.endTransmission() == 0;
+  busNote(Wire, ok);
+  return ok;
 }
 
 bool RangefinderVl53l1x::wr32(uint16_t reg, uint32_t v) {
@@ -58,16 +64,21 @@ bool RangefinderVl53l1x::wr32(uint16_t reg, uint32_t v) {
   Wire.write(static_cast<uint8_t>(reg >> 8));
   Wire.write(static_cast<uint8_t>(reg & 0xFF));
   for (int s = 24; s >= 0; s -= 8) Wire.write(static_cast<uint8_t>((v >> s) & 0xFF));
-  return Wire.endTransmission() == 0;
+  const bool ok = Wire.endTransmission() == 0;
+  busNote(Wire, ok);
+  return ok;
 }
 
 bool RangefinderVl53l1x::rd(uint16_t reg, uint8_t* buf, uint8_t len) {
   Wire.beginTransmission(addr_);
   Wire.write(static_cast<uint8_t>(reg >> 8));
   Wire.write(static_cast<uint8_t>(reg & 0xFF));
-  if (Wire.endTransmission(false) != 0) return false;
-  if (Wire.requestFrom(addr_, len) != len) return false;
+  if (Wire.endTransmission(false) != 0 || Wire.requestFrom(addr_, len) != len) {
+    busNote(Wire, false);
+    return false;
+  }
   for (uint8_t i = 0; i < len; ++i) buf[i] = Wire.read();
+  busNote(Wire, true);
   return true;
 }
 
@@ -107,6 +118,7 @@ bool RangefinderVl53l1x::begin(uint8_t addr) {
   good &= setFrameRate(25);
   good &= wr8(REG_INTERRUPT_CLEAR, 0x01) && wr8(REG_MODE_START, 0x40);
   ok_ = good;
+  lastNewMs_ = millis();
   return ok_;
 }
 
@@ -130,25 +142,39 @@ bool RangefinderVl53l1x::setFrameRate(uint16_t hz) {
   if (!rd(REG_OSC_CALIBRATE, b, 2)) return false;
   const uint32_t pll = static_cast<uint32_t>((b[0] << 8) | b[1]) & 0x3FF;
   const uint32_t ms = 1000u / hz;
+  periodMs_ = static_cast<uint16_t>(ms);
+  lastNewMs_ = millis();  // give the new rate time to deliver
   return wr32(REG_INTERMEASUREMENT, pll * ms * 1075u / 1000u);
 }
 
+// Returns true only for a NEW measurement (the sensor's data-ready flag).
+// No new measurement for about 3 periods means the sensor stopped ranging
+// (a reset puts it back in standby, still answering on I2C): ok() then
+// goes false, so the flight core never flies on a frozen height.
 bool RangefinderVl53l1x::read(float* distanceM, bool* inLimits) {
+  const uint32_t now = millis();
+  const uint32_t staleMs = 3u * periodMs_ + 20u;
   uint8_t mux = 0, s = 0;
   if (!rd(REG_GPIO_HV_MUX_CTRL, &mux, 1) || !rd(REG_GPIO_TIO_HV_STATUS, &s, 1)) {
     if (++errors_ > 20) ok_ = false;
     return false;
   }
   errors_ = 0;
-  ok_ = true;
   const uint8_t pol = !((mux & 0x10) >> 4);
-  if ((s & 1) == pol) {  // new measurement
-    uint8_t st = 0, mm[2];
-    if (!rd(REG_RANGE_STATUS, &st, 1) || !rd(REG_RANGE_MM, mm, 2)) return false;
-    wr8(REG_INTERRUPT_CLEAR, 0x01);
-    lastMm_ = static_cast<uint16_t>((mm[0] << 8) | mm[1]);
-    lastIn_ = (st & 0x1F) == 9;  // 9 = range valid
+  if ((s & 1) != pol) {  // nothing new yet
+    if (now - lastNewMs_ > staleMs) ok_ = false;
+    return false;
   }
+  uint8_t st = 0, mm[2];
+  if (!rd(REG_RANGE_STATUS, &st, 1) || !rd(REG_RANGE_MM, mm, 2)) return false;
+  // If this write fails the flag stays set and the same sample would be
+  // read again; the next read retries the clear.
+  wr8(REG_INTERRUPT_CLEAR, 0x01);
+  const uint16_t mmv = static_cast<uint16_t>((mm[0] << 8) | mm[1]);
+  lastMm_ = mmv;
+  lastIn_ = (st & 0x1F) == 9;  // 9 = range valid
+  lastNewMs_ = now;
+  ok_ = true;
   *distanceM = lastMm_ * 0.001f;
   *inLimits = lastIn_ && lastMm_ > 0 && lastMm_ <= 4000;
   return true;

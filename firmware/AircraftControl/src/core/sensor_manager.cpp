@@ -76,7 +76,8 @@ void SensorManager::reset() {
   magActive_ = 0;
   magDisagreeS_ = 0.0f;
   zeroUntilMs_ = 0;
-  zeroSum_ = 0.0;
+  zeroSum_ = zeroSum2_ = 0.0;
+  zeroStrict_ = false;
   zeroN_ = 0;
   memset(calM_, 0, sizeof(calM_));
   memset(calV_, 0, sizeof(calV_));
@@ -291,14 +292,25 @@ void SensorManager::process(const FcSensorFrame& in, FcSensorFrame& out,
   }
   // Airspeed zero for the two-barometer pitot.
   if (zeroUntilMs_ != 0) {
-    if (b1 && b2) {
-      zeroSum_ += static_cast<double>(baro2Pa_ - baro1Pa_);
+    if (b1 && b2 && (in.baro_new || in.baro2_new)) {
+      const double d = static_cast<double>(baro2Pa_ - baro1Pa_);
+      zeroSum_ += d;
+      zeroSum2_ += d * d;
       ++zeroN_;
     }
     if ((int32_t)(nowMs - zeroUntilMs_) >= 0) {
       if (zeroN_ > 10) {
-        p.as_zero_pa = static_cast<float>(zeroSum_ / zeroN_);
-        push(EV_ASZERO_DONE, p.as_zero_pa);
+        const float mean = static_cast<float>(zeroSum_ / zeroN_);
+        const float var = static_cast<float>(zeroSum2_ / zeroN_) - mean * mean;
+        const float sd = sqrtf(maxf(var, 0.0f));
+        // Strict (at arming, outdoors): a gust or a breeze on the pitot
+        // shows as a spread or a jump from the last zero; keep the old one.
+        if (zeroStrict_ && (sd > 2.0f || absf(mean - p.as_zero_pa) > 15.0f)) {
+          push(EV_ASZERO_SKIPPED, mean - p.as_zero_pa);
+        } else {
+          p.as_zero_pa = mean;
+          push(EV_ASZERO_DONE, p.as_zero_pa);
+        }
       }
       zeroUntilMs_ = 0;
     }
@@ -598,8 +610,9 @@ void SensorManager::runMagMot(const FcSensorFrame& in, Params& p, float dt) {
   }
 }
 
-void SensorManager::startAirspeedZero(uint32_t nowMs, uint32_t ms) {
-  zeroSum_ = 0.0;
+void SensorManager::startAirspeedZero(uint32_t nowMs, uint32_t ms, bool strict) {
+  zeroSum_ = zeroSum2_ = 0.0;
+  zeroStrict_ = strict;
   zeroN_ = 0;
   zeroUntilMs_ = (nowMs ? nowMs : 1) + ms;
 }

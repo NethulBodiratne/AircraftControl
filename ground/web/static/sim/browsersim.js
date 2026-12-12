@@ -88,7 +88,10 @@ function tailWheelModel(A) {
   return { ...A, contacts };
 }
 let tailModelCache = null;
-const TAIL_MODEL = () => tailModelCache || (tailModelCache = tailWheelModel(window.AIRCRAFT));
+// The v1 aircraft (v1plane) already has its tail wheel; only the old
+// nose-wheel stand-in gets re-geared.
+const TAIL_MODEL = () => tailModelCache || (tailModelCache =
+  window.AIRCRAFT.contacts.some((c) => c.name === "TAIL_WHEEL") ? window.AIRCRAFT : tailWheelModel(window.AIRCRAFT));
 
 class BrowserSim {
     constructor(fc, onLine, onSimEvent) {
@@ -97,7 +100,7 @@ class BrowserSim {
       this.onSimEvent = onSimEvent;  // crash etc.
       this.opts = {
         timeScale: 1, wind: 0, windDir: 270, turbulence: 0, batteryMah: 1000, cells: 3,
-        fitAirspeed: true, fitCurrent: true, fitRange: true, rangeType: "tfluna", fitImu2: true, fitMags: true, fitPitotBaro: true, fitGps: false, fitEsc: false, detector: true, obstacles: "field",
+        fitAirspeed: true, fitCurrent: true, fitRange: true, rangeType: "vl53l1x", fitImu2: true, fitMags: true, fitPitotBaro: true, fitGps: false, fitEsc: false, detector: true, obstacles: "field",
         vibration: 0.15, linkDelayMs: 40, lossPct: 0, tailWheel: true,
         massScale: 1, cgShift: 0, ailEffect: 1, elevEffect: 1, rollAsym: 0,
         fail: { imu: false, baro: false, range: false, airspeed: false, gps: false, motor: false, link: false,
@@ -107,21 +110,24 @@ class BrowserSim {
       this._aircraftParams();
       this.resetAircraft();
     }
-    // The stand-in airframe's data, so the flight computer computes the
-    // right take-off speeds for it (the real plane's values are the defaults).
+    // The simulated airframe's data, as a pilot would enter it (the same
+    // values sim/sil.py uses: AIRCRAFT in sil.py, exported with the model),
+    // so the flight computer computes the right take-off speeds for it.
     _aircraftParams() {
       const A = window.AIRCRAFT, X = this.fc.X;
       const clMax = Math.max(...A.aero.CL_alpha_table.map((r) => r[1]));
       const set = (name, v) => { this.pidx = {}; this._param(name); if (this.pidx[name] >= 0) X.fc_param_set_at(this.pidx[name], v); };
+      const P = (A.sim && A.sim.params) || {};
+      for (const k of Object.keys(P)) set(k, P[k]);
       set("mass_kg", A.mass * (this.opts.massScale || 1));
       set("wing_area_m2", A.S);
       set("cl_max", clMax);
-      set("static_thrust_n", 9.0);
-      set("prop_speed_mps", 28.0);
+      if (P.static_thrust_n === undefined) set("static_thrust_n", 9.0);
+      if (P.prop_speed_mps === undefined) set("prop_speed_mps", 28.0);
       set("tail_dragger", this.opts.tailWheel ? 1 : 0);
-      // the real plane's retractable mains (the stand-in keeps fixed gear)
-      set("gear_type", this.opts.tailWheel ? 2 : 1);  // like the real plane (or the stand-in's own nose wheel)
-      set("runway_length_m", 30);  // the stand-in needs more room than the real plane
+      // retractable mains, like the real plane (the stand-in keeps fixed gear)
+      set("gear_type", this.opts.tailWheel ? 2 : 1);
+      if (P.runway_length_m === undefined) set("runway_length_m", 30);
       // Gear servo feedback as calibrated on the bench (ADC counts up / down).
       set("gear_fb_up", 900);
       set("gear_fb_down", 3100);
@@ -241,7 +247,7 @@ class BrowserSim {
       const keep = held ? { pos: this.ac.pos.slice(), q: this.ac.q.slice() } : null;
       this.ac.step(dt);
       if (!this.ac.onGround && -this.ac.pos[2] > 1) this.wasFlying = true;
-      if (this.wasFlying && this.ac.onGround && (this.gearPos ?? 1) < 0.99 && !this.ac.crashed)
+      if (this.wasFlying && (this.ac.onGround || this.ac.bellyContact) && (this.gearPos ?? 1) < 0.99 && !this.ac.crashed)
         this.ac.crashed = "belly landing: the gear was not down";
       if (keep) { this.ac.pos = keep.pos; this.ac.q = keep.q; this.ac.vel = [0, 0, 0]; this.ac.w = [0, 0, 0]; }
       this.t += dt;
@@ -290,16 +296,19 @@ class BrowserSim {
       // back (ADC counts, a little noise). gearStuck: stuck up for good;
       // gearJam: jams 40 % of the way up when retracting.
       if (this.gearType > 1.5) {
-        const want = X.fc_out(5) > 0.5 && !f.gearStuck ? 1 : 0;
+        // gearStuck: the first retraction in flight goes up and stays up.
+        if (f.gearStuck && this.wasFlying && X.fc_out(5) <= 0.5) this.gearStuckUp = true;
+        if (!f.gearStuck) this.gearStuckUp = false;
+        const want = X.fc_out(5) > 0.5 && !this.gearStuckUp ? 1 : 0;
         this.gearPos = this.gearPos == null ? 1 : this.gearPos;
         const floor = f.gearJam ? 0.6 : 0;
         this.gearPos = Math.max(want < this.gearPos ? floor : 0, Math.min(1, this.gearPos + Math.sign(want - this.gearPos) * dt / 1.5));
-        if (f.gearStuck && this.gearPos < 1) this.gearPos = 0;
         X.fc_set_gear_fb(f.noGearFb ? 0xFFFF : Math.round(900 + 2200 * this.gearPos + n() * 6));
       } else {
         this.gearPos = 1;
         X.fc_set_gear_fb(0xFFFF);
       }
+      ac.gearPos = this.gearPos;  // folded legs: no wheels, no gear drag
       // Barometer 50 Hz (10 Hz power saving)
       const alt = -ac.pos[2], hMsl = 70 + alt;
       let baroNew = 0;
@@ -315,9 +324,12 @@ class BrowserSim {
         const tof = o.rangeType === "vl53l1x";
         const [roll, pitch] = ac.euler();
         const cosT = Math.cos(roll) * Math.cos(pitch);
-        // Sensor in the ventral hatch, 0.14 m ahead of the main wheels and 0.10 m above them.
-        const drop = Math.sin(pitch) * 0.14 + Math.abs(Math.sin(roll) * Math.cos(pitch)) * 0.095 + cosT * 0.10;
-        const hs = -ac.pos[2] - 0.115 + drop;
+        // Sensor in the ventral hatch (the model's range_sensor, structural
+        // x aft / z up): its height above flat ground, the beam along body down.
+        const rs = (ac.m.sim && ac.m.sim.range_sensor) || [ac.m.cg[0] - 0.10, 0, ac.m.cg[2] - 0.02];
+        const bx = -(rs[0] - ac.m.cg[0]), by = rs[1], bz = -(rs[2] - ac.m.cg[2]);
+        const down = -Math.sin(pitch) * bx + Math.sin(roll) * Math.cos(pitch) * by + cosT * bz;
+        const hs = -ac.pos[2] - down;
         const slant = hs / Math.max(cosT, 0.05);
         const ok = slant >= (tof ? 0.04 : 0.2) && slant <= (tof ? 1.3 : 8) && cosT > Math.cos(40 * D2R);
         let isNew = 0;

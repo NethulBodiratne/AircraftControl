@@ -21,6 +21,8 @@ class RangefinderVl53l1x {
  public:
   bool begin(uint8_t addr = 0x29);
   // distanceM: metres. inLimits: true if the range status is "valid".
+  // True only when a new measurement was read; ok() turns false when none
+  // has arrived for about 3 measurement periods.
   bool read(float* distanceM, bool* inLimits);
   bool ok() const { return ok_; }
   // Measurements per second (inter-measurement period; 1..40 Hz; above 25 Hz
@@ -38,6 +40,8 @@ class RangefinderVl53l1x {
   uint8_t errors_ = 0;
   uint16_t lastMm_ = 0;
   bool lastIn_ = false;
+  uint16_t periodMs_ = 40;
+  uint32_t lastNewMs_ = 0;
 };
 
 }  // namespace hal

@@ -60,12 +60,36 @@
       }, opts);
       this.reset();
     }
+    // Parked on its wheels: the attitude the gear gives (a tail dragger sits
+    // nose up on its tail wheel) and the CG height above the ground.
+    restPose() {
+      const m = this.m, cg = m.cg;
+      const wheels = m.contacts.filter((c) => c.type === "BOGEY");
+      const mains = wheels.filter((c) => Math.abs(c.pos[1]) > 1e-3);
+      const third = wheels.find((c) => Math.abs(c.pos[1]) <= 1e-3);
+      let pitch = 0;
+      if (mains.length && third) {
+        const xm = mains[0].pos[0], zm = mains[0].pos[2];
+        pitch = Math.atan((third.pos[2] - zm) / (third.pos[0] - xm));
+      }
+      // lowest wheel below the CG, at that attitude
+      let h = 0;
+      for (const c of wheels) {
+        const bx = -(c.pos[0] - cg[0]), bz = -(c.pos[2] - cg[2]);
+        h = Math.max(h, -Math.sin(pitch) * bx + Math.cos(pitch) * bz);
+      }
+      return { pitch, h };
+    }
     reset() {
       const o = this.opts;
       const hdg = o.heading * D2R;
-      this.pos = [0, 0, -0.115];            // CG 11.5 cm above the ground, on the wheels
+      const rest = this.restPose();
+      this.restH = rest.h;                  // CG height parked on the wheels
+      this.pos = [0, 0, -rest.h];
       this.vel = [0, 0, 0];
-      this.q = qFromEuler(0, 0, hdg);
+      this.q = qFromEuler(0, rest.pitch, hdg);
+      this.gearPos = 1;                     // retractable mains: 1 down, 0 up
+      this.bellyContact = false;
       this.w = [0, 0, 0];
       this.omegaProp = 0;
       this.act = { ail_l: 0, ail_r: 0, elev: 0, rud: 0, thr: 0 };
@@ -123,6 +147,7 @@
       let F = [0, 0, 0], M = [0, 0, 0];
       const [p, q, r] = this.w;
       const de = this.act.elev, dr = this.act.rud, da = 0.5 * (this.act.ail_r - this.act.ail_l);
+      const ds = 0.5 * (this.act.ail_r + this.act.ail_l);   // both up < 0: spoilers
       let alpha = 0, beta = 0, qbar = 0, CL = 0;
       if (V > 0.3) {
         alpha = Math.atan2(vAir[2], vAir[0]);
@@ -137,9 +162,9 @@
         const aLo = a.CL_alpha_table[0][0], aHi = a.CL_alpha_table[a.CL_alpha_table.length - 1][0];
         const inside = alpha >= aLo && alpha <= aHi;
         const s2 = Math.sin(2 * alpha), sa2 = Math.sin(alpha) ** 2;
-        CL = (inside ? interp(a.CL_alpha_table, alpha) : 0.9 * s2) + a.CL_de * de + a.CL_q * c2v * q;
+        CL = (inside ? interp(a.CL_alpha_table, alpha) : 0.9 * s2) + a.CL_de * de + a.CL_q * c2v * q + (a.CL_dsym || 0) * ds;
         const CD = (inside ? interp(a.CD_alpha_table, alpha) + a.CD_k * CL * CL : 1.2 * sa2 + 0.05) + a.CD_beta * Math.abs(beta) +
-          a.CD_surf * (Math.abs(de) + Math.abs(dr) + Math.abs(da));
+          a.CD_surf * (Math.abs(de) + Math.abs(dr) + Math.abs(da) + Math.abs(ds)) + (a.CD_gear || 0) * this.gearPos;
         const CY = a.CY_beta * beta + a.CY_dr * dr;
         const Cl = a.Cl_beta * beta + a.Cl_p * b2v * p + a.Cl_r * b2v * r + a.Cl_da * da * o.ailEffect + a.Cl_dr * dr + o.rollAsym;
         const aM = Math.max(-0.5, Math.min(0.5, alpha));  // linear pitch stiffness only near normal flight
@@ -149,8 +174,10 @@
         const Fa = [qbar * S * (-CD * ca + CL * sa), qbar * S * CY, qbar * S * (-CD * sa - CL * ca)];
         F = add(F, Fa);
         M = add(M, [qbar * S * m.b * Cl, qbar * S * m.c * Cm, qbar * S * m.b * Cn]);
-        // CG moved aft by cgShift (m): aerodynamic centre now ahead of the CG.
-        if (o.cgShift) M = add(M, cross([o.cgShift, 0, 0], Fa));
+        // Forces act at the aerodynamic reference point (AERORP), not the
+        // CG; a CG moved aft by cgShift (m) moves it further ahead.
+        const ar = m.aerorp || m.cg;
+        M = add(M, cross([-(ar[0] - m.cg[0]) + (o.cgShift || 0), ar[1] - m.cg[1], -(ar[2] - m.cg[2])], Fa));
       }
       this.alphaPrev = alpha;
 
@@ -181,7 +208,9 @@
       // ---- landing gear and structure contacts ----
       const cg = m.cg;
       let anyWheel = false;
+      this.bellyContact = false;
       for (const c of m.contacts) {
+        if (c.retractable && this.gearPos < 0.5) continue;  // folded away
         const rb = [-(c.pos[0] - cg[0]), c.pos[1] - cg[1], -(c.pos[2] - cg[2])];
         const pn = add(this.pos, qRot(this.q, rb));
         const depth = pn[2];
@@ -202,6 +231,7 @@
           const ff = -mu * Fn * Math.tanh(vf / (this.parked ? 0.02 : 0.2)), fs = -0.6 * Fn * Math.tanh(vs / 0.05);
           Fh = [ff * fh[0] + fs * sh[0], ff * fh[1] + fs * sh[1]];
         } else {
+          if (c.name === "BELLY") this.bellyContact = true;
           const vh = Math.hypot(vc[0], vc[1]);
           if (vh > 1e-3) Fh = [-c.mu * Fn * Math.tanh(vh / 0.1) * vc[0] / vh, -c.mu * Fn * Math.tanh(vh / 0.1) * vc[1] / vh];
           // A gentle scrape (tail strike at rotation, wingtip touch while
@@ -250,7 +280,7 @@
     }
 
     euler() { return qEuler(this.q); }
-    agl() { return -this.pos[2] - 0.115; }
+    agl() { return -this.pos[2] - this.restH; }
   }
 
   window.FDM = { Aircraft, qRot, qRotT, qEuler, qFromEuler, gauss, interp, LIPO, G };

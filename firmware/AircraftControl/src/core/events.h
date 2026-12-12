@@ -76,7 +76,7 @@
   X(EV_ASZERO_DONE, 0, "airspeed zeroed - offset Pa") \
   X(EV_RUNWAY_SHORT, 2, "arming refused: runway too short - needs m") \
   X(EV_TO_SPEEDS, 0, "take-off roll: rotate at VR m/s") \
-  X(EV_V1, 0, "V1 - committed to take off, m/s") \
+  X(EV_V1, 0, "V1 - past this the runway left may not stop the plane, m/s") \
   X(EV_V2, 0, "V2 - safe climb speed reached, m/s") \
   X(EV_TO_WEAK_ACCEL, 2, "take-off aborted: acceleration too low (ratio)") \
   X(EV_TO_NO_CURRENT, 2, "take-off aborted: motor gives no current") \
@@ -90,7 +90,12 @@
   X(EV_GEAR_JAM, 2, "gear jammed going up (% of travel): lowered, stays down") \
   X(EV_GEAR_CAL, 0, "gear feedback calibrated, travel in ADC counts (0 = failed)") \
   X(EV_BRAKE, 0, "braking: reverse thrust from m/s") \
-  X(EV_FBW_MODE, 0, "manual flying: 0 direct, 1 stabilized")
+  X(EV_FBW_MODE, 0, "manual flying: 0 direct, 1 stabilized") \
+  X(EV_RANGE_DISAGREE, 1, "rangefinder disagrees with the barometer - ignored, m") \
+  X(EV_RANGE_AGREE, 0, "rangefinder agrees with the barometer again") \
+  X(EV_ASZERO_SKIPPED, 1, "airspeed re-zero at arming skipped (wind or drift), Pa") \
+  X(EV_AIR_RESTART, 2, "FLIGHT COMPUTER RESTARTED IN THE AIR - gliding down") \
+  X(EV_BRAKE_STOPPED, 0, "braking stopped: the plane is still")
 
 namespace fc {
 

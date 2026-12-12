@@ -13,7 +13,7 @@ class BaroStatic {
  public:
   bool begin() {
     if (b581_.begin(0x47) || b581_.begin(0x46)) type_ = 1;
-    else if (b280_.begin(0x77)) type_ = 2;
+    else if (b280_.begin(0x77, true)) type_ = 2;  // never the pitot one at 0x76
     else type_ = 0;
     return type_ != 0;
   }

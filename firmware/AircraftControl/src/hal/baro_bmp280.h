@@ -12,7 +12,10 @@ namespace hal {
 
 class BaroBmp280 {
  public:
-  bool begin(uint8_t addr = 0x76);
+  // strict: only this address (else the other BMP280 address is tried).
+  bool begin(uint8_t addr = 0x76, bool strict = false);
+  // True only for a new conversion; ok() turns false when the raw readings
+  // have not changed for 300 ms (frozen sensor).
   bool read(float* pressurePa, float* tempC);
   bool ok() const { return ok_; }
 
@@ -20,6 +23,9 @@ class BaroBmp280 {
   uint8_t addr_ = 0x76;
   bool ok_ = false;
   uint8_t errors_ = 0;
+  int32_t lastAdcP_ = -1, lastAdcT_ = -1;
+  uint32_t lastNewMs_ = 0;
+  bool configure();
   uint16_t T1_, P1_;
   int16_t T2_, T3_, P2_, P3_, P4_, P5_, P6_, P7_, P8_, P9_;
 };

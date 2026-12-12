@@ -49,11 +49,21 @@ jobs:
           arduino-cli config set board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core update-index
           arduino-cli core install "$(echo '${{ matrix.fqbn }}' | cut -d: -f1-2)"
-      - name: Compile
+      # On the Nano ESP32 the default build IS the flying configuration
+      # (NANO_ESP32_V1: Wi-Fi, Pi switch on D2, gear, boom compass on Wire1).
+      - name: Compile (default; on the Nano ESP32 the v1 aircraft profile)
         run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} firmware/AircraftControl
+      - name: Compile the bare bench board (no v1 profile)
+        if: matrix.fqbn == 'esp32:esp32:nano_nora'
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DNANO_ESP32_V1=0" firmware/AircraftControl
+      # The radio UART uses the Nano's D0/D1, which are the mission switch and
+      # the gear servo: the pin check refuses that unless both are moved off.
       - name: Compile with the telemetry radio link (TELEM_UART 1)
-        if: matrix.fqbn != 'esp32:esp32:XIAO_ESP32S3'
+        if: matrix.fqbn != 'esp32:esp32:XIAO_ESP32S3' && matrix.fqbn != 'esp32:esp32:nano_nora'
         run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DTELEM_UART=1" firmware/AircraftControl
+      - name: Compile the Nano ESP32 with the telemetry radio (gear and mission bit 2 off)
+        if: matrix.fqbn == 'esp32:esp32:nano_nora'
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DNANO_ESP32_V1=0 -DTELEM_UART=1 -DPIN_GEAR_SERVO=-1 -DPIN_GEAR_FB=-1 -DPIN_MISSION_2=-1" firmware/AircraftControl
       - name: Compile with Wi-Fi telemetry (TELEM_UART 2, ESP32 only)
         if: startsWith(matrix.fqbn, 'esp32:')
         run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DTELEM_UART=2" firmware/AircraftControl

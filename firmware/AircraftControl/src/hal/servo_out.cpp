@@ -30,6 +30,19 @@ void ServoOut::begin(const int8_t pins[kMaxServos],
   }
 }
 
+void ServoOut::attach(uint8_t ch, int8_t pin, uint16_t us) {
+  if (ch >= kMaxServos || pin < 0 || pins_[ch] >= 0) return;
+  pins_[ch] = pin;
+  us_[ch] = us;
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcAttach(pin, kFreq, kBits);
+#else
+  ledcSetup(ch, kFreq, kBits);
+  ledcAttachPin(pin, ch);
+#endif
+  write(ch, us);
+}
+
 void ServoOut::write(uint8_t ch, uint16_t us) {
   if (ch >= kMaxServos || pins_[ch] < 0) return;
   us_[ch] = us;
@@ -117,6 +130,17 @@ void ServoOut::begin(const int8_t pins[kMaxServos],
   interrupts();
 }
 
+void ServoOut::attach(uint8_t ch, int8_t pin, uint16_t us) {
+  if (ch >= kMaxServos || pin < 0 || pins_[ch] >= 0) return;
+  pinMode(pin, OUTPUT);
+  digitalWrite(pin, LOW);
+  write(ch, us);
+  noInterrupts();
+  pins_[ch] = pin;
+  gPins[ch] = pin;
+  interrupts();
+}
+
 void ServoOut::write(uint8_t ch, uint16_t us) {
   if (ch >= kMaxServos) return;
   if (us < 800) us = 800;
@@ -147,6 +171,14 @@ void ServoOut::begin(const int8_t pins[kMaxServos],
     gServo[i].attach(pins_[i], 800, 2200);
     gServo[i].writeMicroseconds(initialUs[i]);
   }
+}
+
+void ServoOut::attach(uint8_t ch, int8_t pin, uint16_t us) {
+  if (ch >= kMaxServos || pin < 0 || pins_[ch] >= 0) return;
+  pins_[ch] = pin;
+  us_[ch] = us;
+  gServo[ch].attach(pin, 800, 2200);
+  gServo[ch].writeMicroseconds(us);
 }
 
 void ServoOut::write(uint8_t ch, uint16_t us) {

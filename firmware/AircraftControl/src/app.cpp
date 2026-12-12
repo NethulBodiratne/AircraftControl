@@ -8,11 +8,13 @@
 #include <Wire.h>
 
 #include "board_config.h"
+#include "pin_check.h"
 #include "core/events.h"
 #include "core/fc_math.h"
 #include "core/flight_controller.h"
 #include "core/mixer.h"
 #include "hal/airspeed_ms4525.h"
+#include "hal/bus.h"
 #include "hal/baro_bmp280.h"
 #include "hal/imu_icm20948.h"
 #include "hal/mag_qmc5883l.h"
@@ -28,6 +30,10 @@
 
 #if defined(ARDUINO_ARCH_AVR)
 #include <avr/wdt.h>
+#endif
+#if defined(ARDUINO_ARCH_ESP32)
+#include <esp_system.h>
+#include <esp_task_wdt.h>
 #endif
 #if TELEM_UART == 2
 #include <WiFi.h>
@@ -63,6 +69,41 @@ hal::BaroBmp280 gBaro2;      // pitot barometer
 bool gImu2Present = false, gMag1Present = false, gBaro2Present = false;
 #endif
 bool gConsoleArm = false;
+
+// ---- Watchdog and restart in the air ----
+// The loop must check in every cycle; if it stops for kWdtMs the chip
+// resets. LEDC keeps sending the last pulses while the CPU is stuck, so
+// without the watchdog a hang would freeze the surfaces and hold the
+// motor at its last throttle.
+const uint32_t kWdtMs = 1000;
+#if defined(ARDUINO_ARCH_ESP32)
+// Kept in RTC memory, which survives a watchdog, crash or brown-out reset
+// (not a power-up). Written once a second while flying, cleared on the
+// ground, so a reset in the air can carry on with a glide-down.
+struct AirStore {
+  uint32_t magic;
+  fc::FlightController::AirState s;
+  uint32_t check;
+};
+RTC_NOINIT_ATTR AirStore gAirStore;
+const uint32_t kAirMagic = 0xA17F1E57u;
+uint32_t airCheck(const AirStore& a) {
+  const uint8_t* b = reinterpret_cast<const uint8_t*>(&a.s);
+  uint32_t h = 2166136261u;
+  for (size_t i = 0; i < sizeof(a.s); ++i) h = (h ^ b[i]) * 16777619u;
+  return h ^ a.magic;
+}
+uint32_t gAirStoreMs = 0;
+bool gAirStoreValid = false;
+#endif
+void feedWatchdog() {
+#if defined(ARDUINO_ARCH_ESP32)
+  esp_task_wdt_reset();
+#elif defined(ARDUINO_ARCH_AVR)
+  wdt_reset();
+#endif
+}
+uint32_t gReinitMs = 0;   // last attempt to restart failed sensors (on the ground)
 uint8_t gStoredMission = FC_MISSION_NONE;
 bool gStream = false;       // print telemetry to the console at 10 Hz
 bool gServoTest = false;
@@ -234,7 +275,7 @@ void updatePowerSwitches(bool idle) {
     const bool high = st.airborne && st.altitude_m > 15.0f &&
                       (ph == FC_PHASE_CLIMB || ph == FC_PHASE_CRUISE || ph == FC_PHASE_ORBIT ||
                        ph == FC_PHASE_TUNE);
-    const uint16_t hz = idle || high ? 5 : 100;
+    const uint16_t hz = idle || high ? 5 : 40;  // 40 Hz = the VL53L1X's 20 ms budget
     if (hz != gRangeHz && gRange.setFrameRate(hz)) gRangeHz = hz;
   }
 }
@@ -381,11 +422,20 @@ void readSensors() {
   gFrame.airspeed_ok = (gAirspeedPresent && gAirspeed.ok() && zeroed) ? 1 : 0;
 
   if ((gCycle % divBat) == 3 % (divBat ? divBat : 1)) {
-    float v, sh;
-    if (gInaPresent && gIna.read(&v, &sh)) {  // INA226: voltage and current
-      gFrame.battery_v = v * gFc.params().batt_scale;
-      gFrame.battery_a = sh / (gFc.params().ina_shunt_mohm * 0.001f);
-      gFrame.current_ok = 1;
+    if (gInaPresent) {
+      // INA226 fitted: it is the only source. A read with no new
+      // conversion keeps the last values; a dead INA226 marks voltage and
+      // current as missing - never fall back to the (unconnected) analog
+      // pins, which would read floating voltages as battery data.
+      float v, sh;
+      if (gIna.read(&v, &sh)) {
+        gFrame.battery_v = v * gFc.params().batt_scale;
+        gFrame.battery_a = sh / (gFc.params().ina_shunt_mohm * 0.001f);
+        gFrame.current_ok = 1;
+      } else if (!gIna.ok()) {
+        gFrame.battery_v = 0.0f;
+        gFrame.current_ok = 0;
+      }
     } else {
       gFrame.battery_v = readBatteryVolts() * gFc.params().batt_scale;
       float a;
@@ -739,6 +789,7 @@ void handleCommand(char* line) {
     }
   } else if (!strcmp(cmd, "tlm") && a1) {
     if (!strcmp(a1, "on")) gTlmMode = TLM_ON;
+    else if (!strcmp(a1, "off") && armed) Serial.println(F("refused while armed (it would cut the link)"));
     else if (!strcmp(a1, "off")) gTlmMode = TLM_OFF;
     else if (!strcmp(a1, "auto")) gTlmMode = TLM_AUTO;
     else if (!strcmp(a1, "usb")) gTlmSched.setProfile(gBaseProfile = tlm::PROFILE_USB);
@@ -794,6 +845,8 @@ void handleCommand(char* line) {
                          : F("compass motor test stopped"));
 #endif
 #if TELEM_UART == 2
+  } else if (!strcmp(cmd, "wifi") && a1 && armed) {
+    Serial.println(F("refused while armed (it would restart Wi-Fi and cut the link)"));
   } else if (!strcmp(cmd, "wifi")) {
     if (a1 && !strcmp(a1, "ap")) {
       gWifiSsid[0] = '\0';
@@ -844,7 +897,8 @@ void handleCommand(char* line) {
       }
     }
   } else if (!strcmp(cmd, "save")) {
-    Serial.println(hal::saveParams(gFc.params()) ? F("saved") : F("save failed"));
+    if (armed) Serial.println(F("refused while armed (a flash write stalls the loop)"));
+    else Serial.println(hal::saveParams(gFc.params()) ? F("saved") : F("save failed"));
   } else if (!strcmp(cmd, "defaults")) {
     if (!armed) {
       fc::loadDefaultParams(gFc.params());
@@ -855,12 +909,14 @@ void handleCommand(char* line) {
 #endif
 #if HAS_FLASH_LOG
   } else if (!strcmp(cmd, "logs")) {
-    gLog.list(Serial);
+    if (armed) Serial.println(F("refused while armed"));
+    else gLog.list(Serial);
   } else if (!strcmp(cmd, "dump") && a1) {
     if (armed) Serial.println(F("refused while armed"));
     else gLog.dump(Serial, atoi(a1));
   } else if (!strcmp(cmd, "erase")) {
-    gLog.eraseAll(Serial);
+    if (armed) Serial.println(F("refused while armed (erasing flash takes seconds)"));
+    else gLog.eraseAll(Serial);
 #endif
   } else {
     Serial.println(F("unknown command - type help"));
@@ -946,11 +1002,29 @@ void setup() {
 #if defined(ARDUINO_ARCH_AVR)
   wdt_disable();
 #endif
-  // Outputs first: put the ESC at "motor off" before anything else runs.
+  // Surfaces first, at neutral. The ESC pin stays SILENT (no pulses) until
+  // the parameters are loaded: "motor off" is 1000 us for a normal ESC but
+  // the centre pulse for a bidirectional one, where 1000 us is full
+  // reverse. With no signal at all every ESC stays stopped.
   const int8_t servoPins[hal::kMaxServos] = {
-      PIN_SERVO_AIL_L, PIN_SERVO_AIL_R, PIN_SERVO_ELEV, PIN_SERVO_RUD, PIN_ESC};
+      PIN_SERVO_AIL_L, PIN_SERVO_AIL_R, PIN_SERVO_ELEV, PIN_SERVO_RUD, -1};
   const uint16_t initialUs[hal::kMaxServos] = {1500, 1500, 1500, 1500, 1000};
   gServos.begin(servoPins, initialUs);
+  if (PIN_ESC >= 0) {
+    pinMode(PIN_ESC, OUTPUT);
+    digitalWrite(PIN_ESC, LOW);
+  }
+#if defined(ARDUINO_ARCH_ESP32)
+  // Did the board restart in the air?
+  const esp_reset_reason_t why = esp_reset_reason();
+  const bool warmReset = why == ESP_RST_PANIC || why == ESP_RST_INT_WDT ||
+                         why == ESP_RST_TASK_WDT || why == ESP_RST_WDT ||
+                         why == ESP_RST_BROWNOUT || why == ESP_RST_SW;
+  const bool airRestart = warmReset && gAirStore.magic == kAirMagic &&
+                          gAirStore.check == airCheck(gAirStore);
+  const fc::FlightController::AirState airSaved = gAirStore.s;
+  gAirStore.magic = 0;
+#endif
 #if defined(ARDUINO_ARCH_ESP32)
   gGearServo.begin(PIN_GEAR_SERVO, GEAR_DOWN_US);  // power up with the gear down
 #endif
@@ -967,16 +1041,18 @@ void setup() {
   analogReadResolution(12);
 #endif
 
-  delay(300);  // let sensors power up
+#if defined(ARDUINO_ARCH_ESP32)
+  if (!airRestart) delay(300);  // let sensors power up (in the air: no time)
+#else
+  delay(300);
+#endif
   Serial.println();
   Serial.println(F("AircraftControl flight software - type 'help'"));
 
-  Wire.begin();
-  Wire.setClock(I2C_CLOCK_HZ);
+  // I2C: free the bus first in case a sensor was left mid-byte by a reset.
+  hal::i2cRecover(Wire, PIN_I2C_SDA, PIN_I2C_SCL, I2C_CLOCK_HZ);
 #if defined(ARDUINO_ARCH_ESP32)
-  Wire.setTimeOut(5);
-#elif defined(WIRE_HAS_TIMEOUT)
-  Wire.setWireTimeout(3000, true);
+  if (PIN_I2C2_SDA >= 0) hal::i2cRecover(Wire1, PIN_I2C2_SDA, PIN_I2C2_SCL, I2C_CLOCK_HZ);
 #endif
 
 #if IMU_USE_SPI
@@ -993,11 +1069,15 @@ void setup() {
     const hal::AxisMap imu2Axes = BACKUP_IMU_AXES;
     const hal::AxisMap mag1Axes = BOOM_MAG_AXES;
     gImu2Present = gImu2.begin(imu2Axes, BACKUP_IMU_ADDR);
+#if defined(ARDUINO_ARCH_ESP32)
+    gMag1Present = gMag1.begin(mag1Axes, PIN_I2C2_SDA >= 0 ? Wire1 : Wire);
+#else
     gMag1Present = gMag1.begin(mag1Axes);
-    gBaro2Present = gBaro2.begin(0x76);
+#endif
+    gBaro2Present = gBaro2.begin(0x76, true);
     Serial.print(F("backup IMU ")); Serial.print(gImu2Present ? F("ok") : F("-"));
     Serial.print(F("  boom compass ")); Serial.print(gMag1Present ? F("ok") : F("-"));
-    if (!gMag1Present && gMag1.foundP()) Serial.print(F(" (QMC5883P found - not supported)"));
+    if (gMag1Present) { Serial.print(' '); Serial.print(gMag1.name()); }
     Serial.print(F("  IMU compass ")); Serial.print(gImu2.magOk() ? F("ok") : F("-"));
     Serial.print(F("  pitot baro ")); Serial.println(gBaro2Present ? F("ok") : F("-"));
   }
@@ -1020,11 +1100,15 @@ void setup() {
     gFc.applyParams();
     Serial.println(F("parameters loaded from flash"));
   }
-  // A bidirectional (3D) ESC stops at the centre pulse: never leave it at
-  // the bottom of the range, which would mean full reverse.
-  if (gFc.params().esc_3d > 0.5f)
-    gServos.write(fc::SERVO_ESC, static_cast<uint16_t>(
-        0.5f * (gFc.params().esc_min_us + gFc.params().esc_max_us) + 0.5f));
+  // Now the ESC knows what "off" is: start its pulses there.
+  gServos.attach(fc::SERVO_ESC, PIN_ESC, fc::escPulse(gFc.params(), 0.0f));
+  if (gFc.params().esc_3d > 0.5f) Serial.println(F("ESC: bidirectional (centre pulse = stop)"));
+#if defined(ARDUINO_ARCH_ESP32)
+  if (airRestart) {
+    gFc.airRestart(airSaved);
+    Serial.println(F("RESTARTED IN THE AIR - gliding down"));
+  }
+#endif
 #if FC_REDUNDANCY
   // No differential airspeed sensor but a pitot barometer: airspeed from the
   // two barometers (the v1 build).
@@ -1040,7 +1124,19 @@ void setup() {
   for (uint8_t i = 0; i < FC_RC_CHANNELS; ++i) gFrame.rc_us[i] = 1500;
   gNextCycleUs = micros();
 #if defined(ARDUINO_ARCH_AVR)
-  wdt_enable(WDTO_250MS);
+  wdt_enable(WDTO_1S);
+#elif defined(ARDUINO_ARCH_ESP32)
+  // Task watchdog on the loop task: reset if a cycle hangs for kWdtMs.
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  esp_task_wdt_config_t cfg;
+  cfg.timeout_ms = kWdtMs;
+  cfg.idle_core_mask = 0;
+  cfg.trigger_panic = true;
+  if (esp_task_wdt_reconfigure(&cfg) != ESP_OK) esp_task_wdt_init(&cfg);
+#else
+  esp_task_wdt_init((kWdtMs + 999) / 1000, true);
+#endif
+  esp_task_wdt_add(nullptr);
 #endif
 }
 
@@ -1052,9 +1148,50 @@ void loop() {
   if (static_cast<int32_t>(now - gNextCycleUs) > static_cast<int32_t>(4 * gPeriodUs)) {
     gNextCycleUs = now + gPeriodUs;  // fell far behind: re-sync
   }
-#if defined(ARDUINO_ARCH_AVR)
-  wdt_reset();
+  feedWatchdog();
+  // I2C buses: free a bus whose transfers keep failing (a device holding
+  // SDA low), at most every 250 ms.
+  {
+    const uint32_t ms = millis();
+    if (hal::i2cService(Wire, PIN_I2C_SDA, PIN_I2C_SCL, I2C_CLOCK_HZ, ms))
+      Serial.println(F("I2C bus recovered"));
+#if defined(ARDUINO_ARCH_ESP32)
+    if (PIN_I2C2_SDA >= 0 && hal::i2cService(Wire1, PIN_I2C2_SDA, PIN_I2C2_SCL, I2C_CLOCK_HZ, ms))
+      Serial.println(F("compass I2C bus recovered"));
 #endif
+    // On the ground, disarmed: restart sensors that stopped answering (a
+    // brown-out can leave them in their power-up state). Not in flight:
+    // some take a few hundred milliseconds to start.
+    if (!gOut.armed && ms - gReinitMs > 5000) {
+      gReinitMs = ms;
+      if (gRangePresent && !gRange.ok() && gRange.begin()) { gRangeHz = 0; Serial.println(F("rangefinder restarted")); }
+      if (gBaroPresent && !gBaro.ok() && gBaro.begin()) Serial.println(F("static barometer restarted"));
+      if (gInaPresent && !gIna.ok() && gIna.begin()) Serial.println(F("INA226 restarted"));
+#if FC_REDUNDANCY
+      if (gBaro2Present && !gBaro2.ok() && gBaro2.begin(0x76, true)) Serial.println(F("pitot barometer restarted"));
+#if defined(ARDUINO_ARCH_ESP32)
+      const hal::AxisMap magAxes = BOOM_MAG_AXES;
+      if (gMag1Present && !gMag1.ok() && gMag1.begin(magAxes, PIN_I2C2_SDA >= 0 ? Wire1 : Wire))
+        Serial.println(F("boom compass restarted"));
+#endif
+#endif
+    }
+#if defined(ARDUINO_ARCH_ESP32)
+    // Save what a restart in the air needs, once a second while flying.
+    if (gFc.inFlight()) {
+      if (!gAirStoreValid || ms - gAirStoreMs > 1000) {
+        gAirStore.s = gFc.airState();
+        gAirStore.magic = kAirMagic;
+        gAirStore.check = airCheck(gAirStore);
+        gAirStoreMs = ms;
+        gAirStoreValid = true;
+      }
+    } else if (gAirStoreValid) {
+      gAirStore.magic = 0;
+      gAirStoreValid = false;
+    }
+#endif
+  }
 
   // Power saving follows the parameter (console, ground station or flash).
   const bool save = gFc.params().power_save > 0.5f;

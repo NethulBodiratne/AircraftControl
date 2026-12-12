@@ -23,7 +23,12 @@ import sil  # noqa: E402
 
 # name, sil.py arguments, extra criteria
 #   need_complete: mission must finish with the aircraft disarmed on the ground
-#   max_sink:      worst acceptable touchdown sink rate (m/s)
+#   max_sink:      worst acceptable touchdown sink rate (m/s); default
+#                  MAX_SINK, what the carbon-rod legs take at 1.1 kg
+#   motor_off:     after "motor off" / glide-down the throttle must stay 0
+#   belly:         the landing must be on the belly (gear stuck up)
+#   stay_down:     must never leave the ground (rejected take-off)
+MAX_SINK = 0.9
 SCENARIOS = [
     ("taxi", "--mission taxi", {}),
     ("circuit_calm", "--mission circuit", {}),
@@ -53,26 +58,49 @@ SCENARIOS = [
     # The same different plane flying a normal circuit with no calibration.
     ("different_plane_untuned", "--mission circuit --ail-effect 0.5 "
      "--elev-effect 0.6 --roll-asym 0.004", {}),
-    ("imu_fails_in_flight", "--mission orbit --fail imu@40 --duration 90",
-     {"need_complete": False, "max_sink": 3.0}),
+    # The main IMU dies: the backup (ICM-20948) takes over without a jump
+    # and the mission carries on.
+    ("imu_fails_in_flight", "--mission orbit --fail imu@40", {}),
+    # Both IMUs dead: nothing can be controlled. We only require that the
+    # motor is cut; the 2 m plane's trimmed glide from 9 m may well end
+    # wingtip-first.
+    ("both_imus_fail", "--mission orbit --fail imu@40 --fail imu2@40 --duration 90",
+     {"need_complete": False, "max_sink": 9.0, "allow_crash": True}),
+    # ---- the v1 aircraft's own cases (December 2026 review) ----
+    ("heavy_1250g", "--mission circuit --mass 1.25", {}),
+    ("light_1000g", "--mission circuit --mass 1.0", {}),
+    ("cg_aft_8mm", "--mission circuit --mass 1.15 --cg-shift 0.008", {}),
+    ("tailwind_takeoff_2mps", "--mission circuit --wind 2 --wind-dir 180", {}),
+    ("retractable_gear", "--mission circuit --gear-type 2", {}),
+    ("gear_stuck_up_belly", "--mission circuit --gear-type 2 --fail gearstuck@20 "
+     "--duration 220", {"belly": True, "motor_off": True}),
+    ("reverse_thrust_braking", "--mission circuit --set esc_3d=1", {}),
+    ("motor_dies_on_roll_above_v1", "--mission circuit --fail motor@8.0",
+     {"stay_down": True}),
+    ("motor_dies_in_flight", "--mission orbit --fail motor@25",
+     {"motor_off": True}),
+    ("rangefinder_freezes", "--mission circuit --fail rangefreeze@15", {}),
+    ("rangefinder_stuck_low", "--mission circuit --fail rangestuck@15", {}),
+    ("glide_down_command_no_pitot", "--mission orbit --no-pitot --set orbit_time_s=300 "
+     "--fail motor@40", {"motor_off": True}),
 ]
 
 
 def _run_one(job):
     name, argline, crit, seed = job
-    args = sil.build_parser().parse_args(argline.split() + [
-        "--seed", str(seed), "--name", name])
+    args = sil.finish_args(sil.build_parser().parse_args(argline.split() + [
+        "--seed", str(seed), "--name", name]))
     args.manual_windows = [tuple(map(float, w.split("-"))) for w in args.manual]
     args.glitch_windows = [tuple(map(float, w.split("-"))) for w in args.glitch]
     if args.manual_windows:
         args.rc = True
     result, _, events = sil.run(args)
     need_complete = crit.get("need_complete", True)
-    max_sink = crit.get("max_sink", args.max_sink)
+    max_sink = crit.get("max_sink", MAX_SINK)
     problems = []
     if need_complete and not result["completed"]:
         problems.append("mission did not complete")
-    if result["crashed"] and not (
+    if result["crashed"] and not crit.get("allow_crash") and not (
             "hard landing" in result["crashed"] and not need_complete):
         problems.append(result["crashed"])
     sink = result["touchdown_sink_mps"]
@@ -80,6 +108,16 @@ def _run_one(job):
         problems.append(f"touchdown sink {-sink:.2f} m/s > {max_sink}")
     if result["max_roll_est_err_deg"] > 15.0:
         problems.append(f"roll estimate error {result['max_roll_est_err_deg']:.1f} deg")
+    if crit.get("motor_off"):
+        thr = result["motor_off_max_throttle"]
+        if thr is None:
+            problems.append("no motor-off event")
+        elif thr > 0.0:
+            problems.append(f"motor ran after motor off (throttle {thr:.2f})")
+    if crit.get("belly") and not result["belly_landing"]:
+        problems.append("expected a belly landing")
+    if crit.get("stay_down") and result["max_alt_m"] > 1.0:
+        problems.append(f"left the ground ({result['max_alt_m']:.1f} m) after the motor failed")
     return name, problems, result
 
 
@@ -91,10 +129,12 @@ def random_scenarios(n, seed):
         wind = round(rng.uniform(0, 4), 1)
         wdir = round(rng.uniform(-60, 60))  # mostly into the runway
         turb = rng.choice([0, 0, 1, 2])
-        extra = rng.choice(["", "", "--airspeed", "--no-rangefinder"])
+        mass = round(rng.uniform(1.0, 1.25), 3)   # the v1 plane as it may weigh
+        cg = round(rng.uniform(-0.006, 0.006), 4) if mass > 1.05 else 0.0
+        extra = rng.choice(["", "", "--no-pitot", "--no-rangefinder", "--rangefinder tfluna"])
         out.append((f"mc{i:03d}_{mission}",
                     f"--mission {mission} --wind {wind} --wind-dir {wdir} "
-                    f"--turbulence {turb} {extra}".strip(), {}))
+                    f"--turbulence {turb} --mass {mass} --cg-shift {cg} {extra}".strip(), {}))
     return out
 
 
@@ -116,7 +156,7 @@ def main():
     fails = 0
     for name, problems, r in results:
         sink = r["touchdown_sink_mps"]
-        info = (f"alt {r['max_alt_m']:5.1f} m  sink {(-sink if sink else 0):4.2f} m/s"
+        info = (f"{r['mass_kg']:.2f} kg  alt {r['max_alt_m']:5.1f} m  sink {(-sink if sink else 0):4.2f} m/s"
                 f"  dist {r['landing_distance_from_start_m']:6.1f} m"
                 f"  roll-est-err {r['max_roll_est_err_deg']:4.1f} deg")
         if problems:

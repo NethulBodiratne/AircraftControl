@@ -25,6 +25,7 @@ class AltitudeEstimator {
   // Zero the barometric reference (call on the ground, before take-off).
   void setGroundReference(float pressurePa) { refPressure_ = pressurePa; }
   bool hasReference() const { return refPressure_ > 0.0f; }
+  float groundReference() const { return refPressure_; }
 
   // accelUp: earth-frame vertical acceleration, up positive, gravity removed.
   void predict(float accelUp, float dt);

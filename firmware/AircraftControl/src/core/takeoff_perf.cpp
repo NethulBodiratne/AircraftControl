@@ -70,7 +70,7 @@ TakeoffSpeeds computeTakeoffSpeeds(const Params& p, float rho, float accelScale)
   if (!(rho > 0.5f && rho < 1.6f)) rho = 1.225f;
   t.rho = rho;
   t.vs = sqrtf(2.0f * p.mass_kg * kG / (rho * p.wing_area_m2 * p.cl_max));
-  t.vr = 1.1f * t.vs;
+  t.vr = 1.15f * t.vs;  // margin for airspeed error and gusts
   t.v2 = 1.2f * t.vs;
   if (p.vspeeds_auto < 0.5f) {  // manual: rotate speed parameter
     t.vr = p.rotate_speed_mps;

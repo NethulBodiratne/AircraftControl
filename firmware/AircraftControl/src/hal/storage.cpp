@@ -11,6 +11,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/stream_buffer.h>
 #include <freertos/task.h>
+#include <esp_task_wdt.h>
 #endif
 
 namespace hal {
@@ -129,6 +130,7 @@ int highestLogNumber() {
   if (!root) return 0;
   File f = root.openNextFile();
   while (f) {
+    esp_task_wdt_reset();  // long flash work: keep the watchdog fed
     const char* n = f.name();
     if (n[0] == '/') ++n;
     if (strncmp(n, "log", 3) == 0) {
@@ -187,6 +189,7 @@ void FlightLog::startFlight() {
   int n = highestLogNumber() + 1;
   // Keep the newest kMaxLogs files and at least 25 % free space.
   for (int old = n - kMaxLogs; old > 0; --old) {
+    esp_task_wdt_reset();
     char name[24];
     snprintf(name, sizeof(name), "/log%03d.csv", old);
     if (LittleFS.exists(name)) LittleFS.remove(name);
@@ -194,6 +197,7 @@ void FlightLog::startFlight() {
   if (LittleFS.totalBytes() > 0 &&
       LittleFS.usedBytes() > LittleFS.totalBytes() * 3 / 4) {
     for (int old = 1; old < n; ++old) {
+      esp_task_wdt_reset();
       char name[24];
       snprintf(name, sizeof(name), "/log%03d.csv", old);
       if (LittleFS.exists(name)) {
@@ -232,6 +236,7 @@ void FlightLog::list(Print& out) {
   File root = LittleFS.open("/");
   File f = root.openNextFile();
   while (f) {
+    esp_task_wdt_reset();  // long flash work: keep the watchdog fed
     out.print(f.name());
     out.print(F("  "));
     out.print(static_cast<unsigned long>(f.size()));
@@ -255,6 +260,7 @@ void FlightLog::dump(Print& out, int index) {
   }
   uint8_t buf[256];
   while (f.available()) {
+    esp_task_wdt_reset();
     const size_t n = f.read(buf, sizeof(buf));
     out.write(buf, n);
   }
@@ -278,7 +284,10 @@ void FlightLog::eraseAll(Print& out) {
     f = root.openNextFile();
   }
   root.close();
-  for (int i = 0; i < count; ++i) LittleFS.remove(names[i]);
+  for (int i = 0; i < count; ++i) {
+    esp_task_wdt_reset();
+    LittleFS.remove(names[i]);
+  }
   out.println(F("logs erased"));
 }
 #else

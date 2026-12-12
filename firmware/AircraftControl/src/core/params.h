@@ -110,6 +110,7 @@
   /* ---- Safety ---- */                                                     \
   X(batt_warn_v, 10.5f, 3.0f, 30.0f, "battery warning (3S ~3.5 V/cell)")      \
   X(batt_crit_v, 9.9f, 3.0f, 30.0f, "battery critical -> land now")           \
+  X(batt_r_ohm, 0.05f, 0.0f, 0.5f, "pack + wiring resistance: warnings use V + I x R (sag compensation)") \
   X(max_flight_s, 180.0f, 10.0f, 1800.0f, "land after this flight time")      \
   X(max_alt_m, 30.0f, 3.0f, 120.0f, "altitude ceiling")                       \
   X(efail_bank_deg, 15.0f, 5.0f, 30.0f, "bank of failsafe descending orbit")  \
@@ -151,6 +152,7 @@
   X(brake_spoiler_deg, 15.0f, 0.0f, 30.0f, "both ailerons up while braking: dumps lift, adds drag") \
   X(tail_dragger, 1.0f, 0.0f, 1.0f, "1 = tail wheel (mains ahead of the CG), 0 = nose wheel") \
   X(flare_tau_s, 0.9f, 0.2f, 3.0f, "flare: sink rate = height / tau (exponential flare)") \
+  X(baro_flare_sink_mps, 0.45f, 0.2f, 1.0f, "flare on the barometer only (no rangefinder): never sink slower than this") \
   X(mag_use, 1.0f, 0.0f, 1.0f, "use the magnetometers for heading once calibrated") \
   X(mag_field, 0.0f, 0.0f, 2.0f, "Earth field strength after calibration, gauss (0 = not calibrated)") \
   X(mag_decl_deg, 0.0f, -180.0f, 180.0f, "magnetic declination added to the heading") \

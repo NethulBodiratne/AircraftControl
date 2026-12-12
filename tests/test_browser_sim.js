@@ -376,10 +376,16 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
     // gear stuck up: two go-arounds, then a motor-off belly landing
     const r = await rig({ fail: { gearStuck: true } });
     r.run(3); r.cmd("set gear_type 2"); r.cmd("set cruise_time_s 6"); r.run(1); r.cmd("mission 3"); r.run(0.5); r.cmd("arm yes");
-    for (let i = 0; i < 300 && (r.st.SYS.armed !== 0 || i < 10) && !r.crash; i++) r.run(1);
+    // after "landing on the belly, motor off" the motor must stay off
+    let thrAfterBelly = 0;
+    for (let i = 0; i < 3000 && (r.st.SYS.armed !== 0 || i < 100) && !r.crash; i++) {
+      r.run(0.1);
+      if (r.evts.some((e) => /belly/.test(e)) && !r.sim.ac.onGround && !r.sim.ac.bellyContact)
+        thrAfterBelly = Math.max(thrAfterBelly, r.st.OUT.throttle || 0);
+    }
     const unsafe = r.evts.filter((e) => /GEAR NOT DOWN/.test(e)).length;
-    check(unsafe === 2 && r.evts.some((e) => /belly/.test(e)) && /belly/.test(r.crash || ""),
-      `gear stuck: ${unsafe} go-arounds, then belly landing (${r.crash})`);
+    check(unsafe === 2 && r.evts.some((e) => /belly/.test(e)) && /belly/.test(r.crash || "") && thrAfterBelly === 0,
+      `gear stuck: ${unsafe} go-arounds, then belly landing (${r.crash}), throttle after "motor off" ${thrAfterBelly}`);
   }
   {
     // landings: touchdown sink rate (sim truth) with and without the rangefinder

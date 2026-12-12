@@ -91,7 +91,9 @@ class SensorManager {
   bool magMotRunning() const { return st_.magmot == 1; }
   float magmotThrottle() const { return magmotThr_; }
   // Airspeed zero for the two-barometer pitot (averages for ms).
-  void startAirspeedZero(uint32_t nowMs, uint32_t ms);
+  // strict: keep the new zero only if the readings were steady (no gust on
+  // the pitot) and within 15 Pa of the old one; else EV_ASZERO_SKIPPED.
+  void startAirspeedZero(uint32_t nowMs, uint32_t ms, bool strict = false);
 
  private:
   struct ImuState {
@@ -130,7 +132,8 @@ class SensorManager {
   float magDisagreeS_;
 
   uint32_t zeroUntilMs_;
-  double zeroSum_;
+  double zeroSum_, zeroSum2_;
+  bool zeroStrict_;
   uint32_t zeroN_;
 
   // compass calibration: axis-aligned ellipsoid fit by least squares,

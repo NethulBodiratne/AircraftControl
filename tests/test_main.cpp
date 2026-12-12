@@ -211,6 +211,83 @@ struct Bench {
   }
 };
 
+// Safety behaviour added after the December 2026 design review.
+static void testSafetyReview() {
+  printf("Safety: air restart, battery sag, abort at any speed, range cross-check\n");
+
+  // Restart in the air: armed and airborne at once, gliding, motor off.
+  {
+    Bench a;
+    FlightController::AirState st;
+    st.gyroBias[0] = st.gyroBias[1] = st.gyroBias[2] = 0.0f;
+    st.groundPressurePa = 101325.0f + 60.0f;  // ground was ~5 m lower
+    st.headingRef = 0.0f;
+    a.fc.airRestart(st);
+    bool motorEverOn = false;
+    for (int i = 0; i < 200; ++i) {
+      a.t += 5000;
+      a.fc.update(a.s, a.t, a.out);
+      if (a.out.throttle != 0.0f) motorEverOn = true;
+    }
+    CHECK(a.events[EV_AIR_RESTART] == 1);
+    CHECK(a.out.armed == 1);
+    CHECK(a.fc.status().airborne == 1);
+    CHECK(a.fc.status().phase == FC_PHASE_EMERGENCY_LAND || a.fc.status().phase == FC_PHASE_FLARE);
+    CHECK(!motorEverOn);
+    CHECK(a.out.servo_us[SERVO_ESC] == 1000);
+  }
+
+  // Battery sag: 9.6 V at 14 A is a healthy pack under load (9.6 + 14 x
+  // 0.05 = 10.3 V at rest), not a critical one - unless compensation is off.
+  for (int comp = 1; comp >= 0; --comp) {
+    Bench b;
+    if (!comp) b.fc.params().batt_r_ohm = 0.0f;
+    b.run(3.0f);
+    b.s.current_ok = 1;
+    b.s.battery_a = 14.0f;
+    b.s.battery_v = 9.6f;
+    b.run(10.0f);
+    CHECK(b.events[EV_BATT_CRIT] == (comp ? 0 : 1));
+  }
+
+  // Take-off: the motor dies ABOVE V1 -> abort and brake anyway.
+  {
+    Bench c;
+    c.run(3.0f);
+    c.s.mission_select = FC_MISSION_CIRCUIT;
+    c.s.current_ok = 1;
+    c.s.battery_a = 10.0f;
+    c.s.arm_request = 1;
+    for (int i = 0; i < 800 && c.fc.status().phase != FC_PHASE_TAKEOFF_ROLL; ++i) c.run(0.005f);
+    CHECK(c.fc.status().phase == FC_PHASE_TAKEOFF_ROLL);
+    c.s.accel[0] = 6.0f;  // accelerating along the runway
+    for (int i = 0; i < 800 && c.events[EV_V1] == 0; ++i) c.run(0.005f);
+    CHECK(c.events[EV_V1] == 1);
+    c.run(0.7f);          // full power reached, still pulling
+    CHECK(c.fc.status().phase == FC_PHASE_TAKEOFF_ROLL);
+    c.s.battery_a = 0.0f; // motor dead (the current reading is filtered)
+    c.run(0.5f);
+    CHECK(c.events[EV_TO_NO_CURRENT] == 1);
+    CHECK(c.fc.status().phase == FC_PHASE_ROLLOUT);
+    CHECK(c.out.throttle <= 0.0f);
+  }
+
+  // Rangefinder 5 m below the barometer (frozen / looking at a bush):
+  // ignored, the flight core falls back on the barometer.
+  {
+    Bench d;
+    d.run(3.0f);
+    d.s.mission_select = FC_MISSION_CIRCUIT;
+    d.s.arm_request = 1;
+    for (int i = 0; i < 800 && d.fc.status().phase != FC_PHASE_TAKEOFF_ROLL; ++i) d.run(0.005f);
+    d.s.range_ok = d.s.range_new = d.s.range_in_limits = 1;
+    d.s.range_m = 0.10f;
+    d.s.baro_pressure_pa = 101325.0f - 60.0f;  // ~5 m up
+    d.run(0.4f);
+    CHECK(d.events[EV_RANGE_DISAGREE] == 1);
+  }
+}
+
 static void testBenchStateMachine() {
   printf("State machine: calibration, arming rules, motor safety\n");
   Bench b;
@@ -435,7 +512,7 @@ static void testTelemetryEncoders() {
   memset(&o, 0, sizeof(o));
   o.throttle = 1.0f; o.aileron_left_deg = -25.0f;
   for (int i = 0; i < 5; ++i) o.servo_us[i] = 2000;
-  tlm::LinkInfo li = {10.5f, 9.9f, 1, 100.0f};
+  tlm::LinkInfo li = {10.5f, 9.9f, 1, 100.0f, 0};
   char buf[tlm::kMaxLine];
   CHECK(tlm::encodeAtt(buf, sizeof(buf), st, f) > 0);
   CHECK(tlm::encodeImu(buf, sizeof(buf), st, f) > 0);
@@ -635,7 +712,7 @@ static void testTakeoffAndFbw() {
   fc::TakeoffSpeeds t = fc::computeTakeoffSpeeds(p, 1.225f);
   // VS = sqrt(2 m g / (rho S CLmax)) for the defaults
   CHECK_NEAR(t.vs, sqrtf(2.0f * p.mass_kg * 9.80665f / (1.225f * p.wing_area_m2 * p.cl_max)), 0.01f);
-  CHECK_NEAR(t.vr, 1.1f * t.vs, 0.01f);
+  CHECK_NEAR(t.vr, 1.15f * t.vs, 0.01f);
   CHECK_NEAR(t.v2, 1.2f * t.vs, 0.01f);
   CHECK(t.v1 > 0.0f && t.v1 <= t.vr);
   CHECK(t.runwayOk && t.distRequired < p.runway_length_m);
@@ -739,6 +816,7 @@ int main() {
   testAltitudeEstimator();
   testParams();
   testBenchStateMachine();
+  testSafetyReview();
   testEventText();
   testInflightCal();
   testTelemetryFrames();

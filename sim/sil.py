@@ -38,6 +38,56 @@ from fcsil import (MISSIONS, PHASE, PHASES, FlightCore, SensorFrame,  # noqa
 FT = 0.3048
 G = 9.80665
 PSF_TO_PA = 47.880259
+LBS_PER_N = 1.0 / 4.448222
+
+# What the simulator needs to know about each JSBSim airframe, and the
+# flight parameters a pilot would enter for it (the parameter defaults
+# describe the real plane; the simulated one must match what it flies).
+#   cg_rest_m:    CG height above the ground parked on its wheels
+#   range_sensor: rangefinder position (structural frame: x aft from the
+#                 nose, z up, metres), looking along body -z
+#   empty_kg:     mass without the BALLAST point mass (None = no ballast)
+AIRCRAFT = {
+    "v1plane": {
+        "cg_rest_m": 0.129,
+        "cg_x": 0.318,
+        "range_sensor": (0.131, 0.0, -0.036),
+        "prop_tip": (0.015, 0.0, -0.116),   # lowest point of the turning prop
+        "empty_kg": 1.0,
+        "default_mass": 1.1,
+        "static_thrust_full_n": 8.4,
+        "params": {
+            "tail_dragger": 1, "wing_area_m2": 0.29, "cl_max": 1.1,
+            # 8x6 on the 1400 Kv motor: ~6.2 N static at the 0.85 climb throttle
+            "static_thrust_n": 6.2, "prop_speed_mps": 28.0,
+            "range_dx_m": 0.144, "range_mount_m": 0.105, "main_half_track_m": 0.0955,
+            "runway_length_m": 25.0, "runway_mu": 0.05,
+        },
+    },
+    "trainer3d": {
+        "cg_rest_m": 0.115,
+        "cg_x": 0.25,
+        "range_sensor": (0.15, 0.0, -0.02),
+        "prop_tip": None,
+        "empty_kg": None,
+        "default_mass": 0.85,
+        "static_thrust_full_n": 9.0,
+        "params": {
+            "tail_dragger": 0, "wing_area_m2": 0.18, "cl_max": 1.12,
+            "static_thrust_n": 9.0, "prop_speed_mps": 28.0,
+            "range_dx_m": 0.14, "range_mount_m": 0.10, "main_half_track_m": 0.13,
+            "runway_length_m": 30.0,
+        },
+    },
+}
+
+
+def contact_list(name):
+    """(name, type) of every ground contact, in JSBSim's unit order."""
+    import xml.etree.ElementTree as ET
+    path = os.path.join(HERE, "jsbsim", "aircraft", name, name + ".xml")
+    gr = ET.parse(path).getroot().find("ground_reactions")
+    return [(c.get("name"), c.get("type")) for c in gr]
 
 
 class Battery:
@@ -50,7 +100,9 @@ class Battery:
         self.r = internal_ohm
 
     def update(self, throttle, dt):
-        current = 0.4 + 18.0 * max(throttle, 0.0) ** 1.6   # A
+        # forward or reverse, the motor draws current either way
+        current = 0.4 + 18.0 * abs(throttle) ** 1.6   # A
+        self.current = current
         self.used_as += current * dt
         soc = max(0.0, 1.0 - self.used_as / self.capacity_as)
         # cell OCV curve (rough): 4.2 V full, 3.7 V mid, 3.3 V empty
@@ -67,10 +119,15 @@ class Sensors:
     def __init__(self, rng, args):
         self.rng = rng
         self.args = args
+        self.ac = AIRCRAFT[args.aircraft]
         n = rng.gauss
         # Fixed per-run biases (as a real chip would have after power-up).
         self.gyro_bias = [n(0, 0.01) for _ in range(3)]       # rad/s
         self.accel_bias = [n(0, 0.08) for _ in range(3)]      # m/s^2
+        # backup IMU (ICM-20948 on I2C): its own biases, a little noisier
+        self.gyro2_bias = [n(0, 0.015) for _ in range(3)]
+        self.accel2_bias = [n(0, 0.12) for _ in range(3)]
+        self.last_imu2 = -1.0
         self.baro_drift = 0.0
         self.last_baro = -1.0
         self.last_range = -1.0
@@ -80,6 +137,15 @@ class Sensors:
         self.range_m = 0.0
         self.range_ok = 0
         self.dp = 0.0
+        # Pitot barometer (a second BMP280 on the pitot tube): its own
+        # offset from the static one (zeroed on the ground) plus a slow
+        # temperature drift between the two sensors.
+        self.last_baro2 = -1.0
+        self.baro2 = 101325.0
+        self.pitot_offset = n(0, 15.0)
+        self.pitot_drift_rate = n(0, 0.01)   # Pa/s (about 0.6 Pa a minute)
+        self.range_frozen = None
+        self.last_mag = -1.0
 
     def fill(self, fdm, t, frame, throttle, failures):
         a, n = self.args, self.rng.gauss
@@ -99,6 +165,19 @@ class Sensors:
         imu_dead = failures.get("imu", 1e9) <= t
         frame.imu_ok = 0 if imu_dead else 1
         frame.imu_new = 0 if imu_dead else 1
+        # Backup IMU, 100 Hz (both IMUs: --fail imu@T --fail imu2@T)
+        frame.imu2_new = 0
+        if not a.no_backup_imu:
+            imu2_dead = failures.get("imu2", 1e9) <= t
+            if t - self.last_imu2 >= 0.01:
+                self.last_imu2 = t
+                for i in range(3):
+                    frame.gyro2[i] = gyro[i] + self.gyro2_bias[i] + n(0, 0.005 + 0.03 * vib)
+                    frame.accel2[i] = acc[i] + self.accel2_bias[i] + n(0, 0.06 + 2.0 * vib)
+                frame.imu2_new = 0 if imu2_dead else 1
+            frame.imu2_ok = 0 if imu2_dead else 1
+        else:
+            frame.imu2_ok = 0
 
         # --- Barometer, 50 Hz ---
         baro_dead = failures.get("baro", 1e9) <= t
@@ -125,20 +204,45 @@ class Sensors:
                 phi = math.radians(fdm["attitude/phi-deg"])
                 theta = math.radians(fdm["attitude/theta-deg"])
                 cos_tilt = math.cos(phi) * math.cos(theta)
-                # Sensor in the ventral hatch, 0.14 m ahead of the main
-                # wheels and 0.10 m above them (range_dx_m, range_mount_m):
+                # Sensor in the ventral hatch (AIRCRAFT[...]["range_sensor"]):
                 # it rises and falls with pitch and roll like the real one.
-                dn = (-math.sin(theta), math.sin(phi) * math.cos(theta), cos_tilt)
-                drop = -dn[0] * 0.14 + abs(dn[1]) * 0.095 + dn[2] * 0.10
-                h_sensor = fdm["position/h-agl-ft"] * FT - 0.115 + drop
+                # Body vector CG -> sensor (x fwd, y right, z down), then its
+                # height above flat ground; the beam runs along body +z.
+                sx, sy, sz = self.ac["range_sensor"]
+                bx, by, bz = -(sx - self.ac["cg_x"]), sy, -sz
+                down = (-math.sin(theta) * bx
+                        + math.sin(phi) * math.cos(theta) * by
+                        + cos_tilt * bz)
+                h_sensor = fdm["position/h-agl-ft"] * FT - down
                 slant = h_sensor / max(cos_tilt, 0.05)
-                ok = 0.2 <= slant <= 8.0 and cos_tilt > math.cos(math.radians(40))
-                self.range_m = slant + n(0, 0.02)
-                self.range_ok = 1 if ok else 0
-                frame.range_new = 0 if range_dead else 1
+                # VL53L1X in sunlight (short mode): 4 cm to about 1.3 m, the
+                # default; --rangefinder tfluna: 0.2 to 8 m.
+                lo, hi = (0.2, 8.0) if a.rangefinder == "tfluna" else (0.04, 1.3)
+                ok = lo <= slant <= hi and cos_tilt > math.cos(math.radians(40))
+                frozen = failures.get("rangefreeze", 1e9) <= t
+                if not frozen:
+                    self.range_m = slant + n(0, 0.02 if a.rangefinder == "tfluna" else 0.01)
+                    self.range_ok = 1 if ok else 0
+                # A frozen sensor (stopped ranging but still answering on I2C):
+                # the driver's data-ready check reports no new data, and
+                # after ~3 periods the device as not OK.
+                if frozen:
+                    if self.range_frozen is None:
+                        self.range_frozen = t
+                    frame.range_new = 0
+                else:
+                    frame.range_new = 0 if range_dead else 1
             frame.range_m = self.range_m
             frame.range_in_limits = self.range_ok
-            frame.range_ok = 0 if range_dead else 1
+            stale = self.range_frozen is not None and t - self.range_frozen > 0.1
+            frame.range_ok = 0 if (range_dead or stale) else 1
+            # A failure the driver cannot see (dirty window, a bush under the
+            # plane, a corrupted reading): a plausible, "fresh" fixed height.
+            if failures.get("rangestuck", 1e9) <= t:
+                frame.range_m = 0.10
+                frame.range_in_limits = 1
+                frame.range_ok = 1
+                frame.range_new = 1
         else:
             frame.range_ok = 0
 
@@ -153,6 +257,47 @@ class Sensors:
             frame.airspeed_ok = 0 if failures.get("airspeed", 1e9) <= t else 1
         else:
             frame.airspeed_ok = 0
+
+        # --- Boom compass (QMC5883L/P), 50 Hz: Earth's field (0.2 G north,
+        # 0.45 G down) in body axes, calibrated (offsets 0, scale 1) ---
+        frame.mag1_new = 0
+        if not a.no_mag:
+            if t - self.last_mag >= 0.02:
+                self.last_mag = t
+                ph = math.radians(fdm["attitude/phi-deg"])
+                th = math.radians(fdm["attitude/theta-deg"])
+                ps = math.radians(fdm["attitude/psi-deg"])
+                mn = (0.20, 0.0, 0.45)
+                # NED -> body (3-2-1)
+                x1 = math.cos(ps) * mn[0] + math.sin(ps) * mn[1]
+                y1 = -math.sin(ps) * mn[0] + math.cos(ps) * mn[1]
+                z1 = mn[2]
+                x2 = math.cos(th) * x1 - math.sin(th) * z1
+                z2 = math.sin(th) * x1 + math.cos(th) * z1
+                y3 = math.cos(ph) * y1 + math.sin(ph) * z2
+                z3 = -math.sin(ph) * y1 + math.cos(ph) * z2
+                frame.mag1[0] = x2 + n(0, 0.003)
+                frame.mag1[1] = y3 + n(0, 0.003)
+                frame.mag1[2] = z3 + n(0, 0.003)
+                frame.mag1_new = 1
+            frame.mag1_ok = 0 if failures.get("mag", 1e9) <= t else 1
+        else:
+            frame.mag1_ok = 0
+
+        # --- Pitot barometer (two-barometer airspeed, as_src = 1), 50 Hz ---
+        frame.baro2_new = 0
+        if a.pitot_baro:
+            if t - self.last_baro2 >= 0.02:
+                self.last_baro2 = t
+                qbar = fdm["aero/qbar-psf"] * PSF_TO_PA
+                self.baro2 = (fdm["atmosphere/P-psf"] * PSF_TO_PA + qbar
+                              + self.pitot_offset + self.pitot_drift_rate * t
+                              + n(0, 1.2) + self.baro_drift)
+                frame.baro2_new = 1
+            frame.baro2_pa = self.baro2
+            frame.baro2_ok = 0 if failures.get("pitot", 1e9) <= t else 1
+        else:
+            frame.baro2_ok = 0
 
 
 def parse_failures(items):
@@ -170,14 +315,25 @@ def setup_fdm(args):
     if not fdm.load_model(args.aircraft):
         raise RuntimeError(f"could not load aircraft {args.aircraft}")
     fdm.set_dt(1.0 / args.fdm_rate)
+    ac = AIRCRAFT[args.aircraft]
+    if ac["empty_kg"] is not None:
+        ballast = max(0.0, args.mass - ac["empty_kg"])
+        fdm["inertia/pointmass-weight-lbs"] = ballast / 0.45359237
+        if args.cg_shift and ballast > 0.02:
+            # move the ballast so the whole plane's CG moves by cg_shift (m)
+            dx = args.cg_shift * args.mass / ballast
+            fdm["inertia/pointmass-location-X-inches"] = (ac["cg_x"] + dx) / 0.0254
     fdm["ic/lat-geod-deg"] = 45.0
     fdm["ic/long-gc-deg"] = -75.0
     fdm["ic/terrain-elevation-ft"] = 0.0
-    fdm["ic/h-agl-ft"] = 0.13 / FT
+    fdm["ic/h-agl-ft"] = (AIRCRAFT[args.aircraft]["cg_rest_m"] + 0.015) / FT
+    if AIRCRAFT[args.aircraft]["params"].get("tail_dragger"):
+        fdm["ic/theta-deg"] = 10.0  # sitting on the tail wheel
     fdm["ic/psi-true-deg"] = args.runway_heading
     fdm["ic/u-fps"] = 0.0
     fdm.run_ic()
     fdm["propulsion/set-running"] = -1
+    fdm["gear/gear-cmd-norm"] = 1.0
     # (wind must be set after run_ic, which resets the atmosphere)
     # Wind: direction it blows FROM (meteorological).
     if args.wind > 0:
@@ -202,12 +358,23 @@ def run(args):
     rng = random.Random(args.seed)
     fdm = setup_fdm(args)
     core = FlightCore()
-    # The JSBSim stand-in airframe (trainer3d): nose wheel, its own data for
-    # the take-off speeds (the parameter defaults describe the real plane).
-    for k, v in (("tail_dragger", 0), ("mass_kg", 0.85), ("wing_area_m2", 0.18),
-                 ("cl_max", 1.12), ("static_thrust_n", 9.0), ("prop_speed_mps", 28.0),
-                 ("runway_length_m", 30.0)):
+    # The data a pilot would enter for this airframe (AIRCRAFT above), and
+    # the weighed mass. --runway overrides the strip length.
+    ac = AIRCRAFT[args.aircraft]
+    for k, v in ac["params"].items():
         core.set_param(k, v)
+    core.set_param("mass_kg", args.mass)
+    if args.runway:
+        core.set_param("runway_length_m", args.runway)
+    if args.pitot_baro:
+        core.set_param("as_src", 1)
+    if not args.no_mag:  # the boom compass, calibrated (magcal) on the ground
+        core.set_param("mag_field", 0.4924)
+    if args.gear_type is not None:
+        core.set_param("gear_type", args.gear_type)
+        if args.gear_type >= 2:  # bench-calibrated feedback (gear cal)
+            core.set_param("gear_fb_up", 900)
+            core.set_param("gear_fb_down", 3100)
     for item in args.set or []:
         k, _, v = item.partition("=")
         core.set_param(k.strip(), float(v))
@@ -226,7 +393,12 @@ def run(args):
     battery = Battery(args.battery_mah)
     failures = parse_failures(args.fail)
     frame = SensorFrame()
-    frame.gear_fb = 0xFFFF  # no gear position feedback
+    frame.gear_fb = 0xFFFF  # no gear position feedback (fixed gear)
+    contacts = contact_list(args.aircraft)
+    rev_n = 0.0             # reverse-thrust push, N (bidirectional ESC)
+    motor_off_t = None      # time the flight software said "motor off"
+    motor_off_max_thr = 0.0 # highest throttle commanded after that, airborne
+    belly = False
     for i in range(6):
         frame.rc_us[i] = 1500
     frame.rc_us[2] = 1000  # throttle stick low
@@ -256,7 +428,15 @@ def run(args):
         # ---- flight software at the control rate ----
         if k % steps_per_ctrl == 0:
             sensors.fill(fdm, t, frame, throttle, failures)
-            frame.battery_v = battery.update(throttle, dt_fdm * steps_per_ctrl)
+            motor_dead = failures.get("motor", 1e9) <= t
+            frame.battery_v = battery.update(0.0 if motor_dead else throttle,
+                                             dt_fdm * steps_per_ctrl)
+            frame.current_ok = 1   # INA226
+            frame.battery_a = battery.current
+            # Retractable gear: the servo's own potentiometer (gear cal'd at
+            # 900 up / 3100 down). gearstuck@T: frozen where it is.
+            if args.gear_type is not None and args.gear_type >= 2:
+                frame.gear_fb = int(900 + 2200 * fdm["gear/gear-pos-norm"])
             frame.battery_ok = 1
             frame.arm_request = 1 if t >= args.arm_at else 0
             if bridge:
@@ -276,6 +456,9 @@ def run(args):
                     bridge.event(ev[0], ev[1], ev[2])
                 if "mission complete" in ev[2]:
                     saw_mission_done = True
+                if motor_off_t is None and ("motor off" in ev[2] or "gliding down" in ev[2]
+                                            or "MOTOR FAILURE" in ev[2]):
+                    motor_off_t = ev[0]
                 if args.verbose:
                     print(f"[{ev[0]:7.2f}] {'IWE'[ev[1]]} {ev[2]}")
             ail_l, ail_r = out.aileron_left_deg, out.aileron_right_deg
@@ -286,8 +469,24 @@ def run(args):
             fdm["fcs/sil/aileron-right-deg"] = ail_r
             fdm["fcs/sil/elevator-deg"] = out.elevator_deg
             fdm["fcs/sil/rudder-deg"] = out.rudder_deg
-            fdm["fcs/throttle-cmd-norm"] = out.throttle
+            dt_c = dt_fdm * steps_per_ctrl
+            motor_dead = failures.get("motor", 1e9) <= t
+            fdm["fcs/throttle-cmd-norm"] = 0.0 if motor_dead else max(0.0, out.throttle)
+            # Reverse thrust: the propeller stops and turns backwards
+            # (~0.3 s), then pushes about half as hard as forwards.
+            want = 0.0
+            if out.throttle < 0 and not motor_dead:
+                want = 0.5 * AIRCRAFT[args.aircraft]["static_thrust_full_n"] * out.throttle ** 2
+            rev_n += (want - rev_n) * min(1.0, dt_c / 0.3)
+            fdm["external_reactions/reverse/magnitude"] = rev_n * LBS_PER_N
             throttle = out.throttle
+            if args.gear_type is not None and args.gear_type >= 2:
+                if failures.get("gearstuck", 1e9) > t:
+                    fdm["gear/gear-cmd-norm"] = 1.0 if out.gear_down else 0.0
+                else:  # jammed where it is
+                    fdm["gear/gear-cmd-norm"] = fdm["gear/gear-pos-norm"]
+            if motor_off_t is not None and st.airborne:
+                motor_off_max_thr = max(motor_off_max_thr, out.throttle)
             if bridge:
                 bridge.after_step(t, frame, out, was_armed)
                 if crashed and not crash_reported:
@@ -303,7 +502,7 @@ def run(args):
                     "t": round(t, 3),
                     "phase": PHASES[st.phase] if st.phase < len(PHASES) else "?",
                     "armed": out.armed,
-                    "alt_true": fdm["position/h-agl-ft"] * FT - 0.115,
+                    "alt_true": fdm["position/h-agl-ft"] * FT - ac["cg_rest_m"],
                     "alt_est": st.altitude_m, "alt_sp": st.altitude_sp_m,
                     "agl_est": st.agl_m,
                     "vz_true": -fdm["velocities/v-down-fps"] * FT,
@@ -330,7 +529,8 @@ def run(args):
 
         alt = fdm["position/h-agl-ft"] * FT
         max_alt = max(max_alt, alt)
-        wow = any(fdm[f"gear/unit[{i}]/WOW"] > 0 for i in range(3))
+        wow = any(fdm[f"gear/unit[{i}]/compression-ft"] > 0
+                  for i, (_, ty) in enumerate(contacts) if ty == "BOGEY")
         if wow and not prev_wow:
             sink = -fdm["velocities/v-down-fps"] * FT
             if touchdown_sink is None or t > 5:
@@ -338,13 +538,35 @@ def run(args):
             if sink < -args.max_sink and crashed is None:
                 crashed = f"hard landing {sink:.2f} m/s at t={t:.1f}"
         prev_wow = wow
+        if crashed is None and out.armed and ac["prop_tip"] is not None \
+                and (abs(fdm["propulsion/engine/propeller-rpm"]) > 300 or rev_n > 0.2):
+            # Turning propeller: its lowest tip must stay above the ground.
+            th = math.radians(fdm["attitude/theta-deg"])
+            ph = math.radians(fdm["attitude/phi-deg"])
+            px, _, pz = ac["prop_tip"]
+            bx, bz = -(px - ac["cg_x"]), -pz
+            down = -math.sin(th) * bx + math.cos(ph) * math.cos(th) * bz
+            if fdm["position/h-agl-ft"] * FT - down < 0.0:
+                crashed = f"propeller strike at t={t:.1f}"
         if crashed is None and out.armed:
-            for i in range(3, 7):
-                if fdm[f"contact/unit[{i}]/compression-ft"] > 0:
-                    name = ["LEFT_WINGTIP", "RIGHT_WINGTIP", "NOSE",
-                            "TAIL"][i - 3]
-                    crashed = f"structure ({name}) hit the ground at t={t:.1f}"
-                    break
+            for i, (name, ty) in enumerate(contacts):
+                if ty != "STRUCTURE" or fdm[f"contact/unit[{i}]/compression-ft"] <= 0:
+                    continue
+                if name in ("BELLY", "SPINNER", "TAIL") and fdm["gear/gear-pos-norm"] < 0.5:
+                    # Gear up: the plane slides on its belly, nose and tail
+                    # (expected); judged by the sink rate, not as a crash.
+                    if not belly:
+                        belly = True
+                        sink = -fdm["velocities/v-down-fps"] * FT
+                        touchdown_sink = sink
+                    continue
+                # A gentle touch at walking pace (a wingtip at the end of a
+                # belly slide or while taxiing) is not a crash; hitting the
+                # ground at speed is (same rule as the browser simulator).
+                if fdm["velocities/vg-fps"] * FT < 3.0 and fdm["velocities/v-down-fps"] * FT < 1.0:
+                    continue
+                crashed = f"structure ({name}) hit the ground at t={t:.1f}"
+                break
         if args.realtime:
             lag = t - (time.time() - wall0)
             if lag > 0:
@@ -380,7 +602,10 @@ def run(args):
         "mission": args.mission,
         "completed": disarmed_after_mission,
         "crashed": crashed,
-        "max_alt_m": max_alt - 0.115,
+        "max_alt_m": max_alt - ac["cg_rest_m"],
+        "belly_landing": belly,
+        "motor_off_max_throttle": motor_off_max_thr if motor_off_t is not None else None,
+        "mass_kg": args.mass,
         "touchdown_sink_mps": touchdown_sink,
         "landing_distance_from_start_m": math.hypot(end_n, end_e),
         "sim_time_s": t,
@@ -463,7 +688,24 @@ def build_parser():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--mission", choices=list(MISSIONS), default="circuit")
-    ap.add_argument("--aircraft", default="trainer3d")
+    ap.add_argument("--aircraft", default="v1plane", choices=list(AIRCRAFT),
+                    help="v1plane: the real aircraft (default); trainer3d: the old 1 m stand-in")
+    ap.add_argument("--mass", type=float, default=None,
+                    help="take-off mass in kg (v1plane: 1.0-1.25, default 1.1)")
+    ap.add_argument("--cg-shift", type=float, default=0.0,
+                    help="move the CG aft by this many metres (needs ballast: --mass above 1.0)")
+    ap.add_argument("--runway", type=float, default=None,
+                    help="usable runway length in m (default: the aircraft's entry in sil.py)")
+    ap.add_argument("--gear-type", type=int, default=None, choices=[1, 2],
+                    help="1 fixed, 2 retractable (default: the firmware's parameter)")
+    ap.add_argument("--rangefinder", choices=["vl53l1x", "tfluna"], default="vl53l1x",
+                    help="vl53l1x: 0.04-1.3 m in sun (default); tfluna: 0.2-8 m")
+    ap.add_argument("--no-backup-imu", action="store_true",
+                    help="leave out the backup IMU (ICM-20948)")
+    ap.add_argument("--no-mag", action="store_true",
+                    help="leave out the boom compass (heading from the gyro only)")
+    ap.add_argument("--no-pitot", dest="pitot_baro", action="store_false",
+                    help="leave out the pitot barometer (two-barometer airspeed, on by default)")
     ap.add_argument("--duration", type=float, default=150.0)
     ap.add_argument("--arm-at", type=float, default=4.0,
                     help="time the arm switch is turned on (s)")
@@ -492,7 +734,8 @@ def build_parser():
                     metavar="START-END",
                     help="force full right aileron (upset test), e.g. 30-31.2")
     ap.add_argument("--fail", action="append", metavar="SENSOR@T",
-                    help="imu|baro|range|airspeed|rc @ seconds")
+                    help="imu|baro|range|rangefreeze|rangestuck|airspeed|pitot|rc|"
+                         "motor|gearstuck @ seconds")
     ap.add_argument("--set", action="append", metavar="PARAM=VALUE",
                     help="override a flight parameter")
     ap.add_argument("--max-sink", type=float, default=2.0,
@@ -522,8 +765,17 @@ def build_parser():
     return ap
 
 
+def finish_args(args):
+    """Defaults that depend on other options (also used by regression.py)."""
+    if args.mass is None:
+        args.mass = AIRCRAFT[args.aircraft]["default_mass"]
+    if args.airspeed:
+        args.pitot_baro = False  # a differential sensor instead
+    return args
+
+
 def main(argv=None):
-    args = build_parser().parse_args(argv)
+    args = finish_args(build_parser().parse_args(argv))
     if args.gcs:
         args.realtime = True
         args.stop_when_done = False

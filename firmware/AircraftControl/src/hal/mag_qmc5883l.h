@@ -1,29 +1,43 @@
-// mag_qmc5883l.h - QST QMC5883L magnetometer (I2C 0x0D), the boom compass.
-// Continuous mode, 100 Hz, +/-8 gauss, oversampling 512. Returns raw gauss in
-// body axes; offsets, scale and current compensation are applied by the
-// flight core (sensor_manager). Beware: many cheap "HMC5883L/QMC5883L"
-// boards now carry a QMC5883P (address 0x2C) - begin() reports which.
+// mag_qmc5883l.h - QST QMC5883L (I2C 0x0D) or QMC5883P (I2C 0x2C)
+// magnetometer, the boom compass. Boards sold as "GY-271 QMC5883L" often
+// carry the newer QMC5883P, which has a different register map; begin()
+// finds whichever is fitted. Both run continuously at 100 Hz, +/-8 gauss.
+// Returns raw gauss in body axes; offsets, scale and current compensation
+// are applied by the flight core (sensor_manager).
+//
+// The compass may sit on its own I2C bus (the boom lead is long and is the
+// most likely part of the wiring to fail): pass Wire1 to begin().
 #ifndef HAL_MAG_QMC5883L_H
 #define HAL_MAG_QMC5883L_H
 
 #include <Arduino.h>
+#include <Wire.h>
+
 #include "orient.h"
 
 namespace hal {
 
 class MagQmc5883l {
  public:
-  bool begin(const AxisMap& axes, uint8_t addr = 0x0D);
-  // True when a new sample was read (gauss, body axes).
+  enum Chip : uint8_t { NONE = 0, QMC5883L = 1, QMC5883P = 2 };
+  bool begin(const AxisMap& axes, TwoWire& wire = Wire);
+  // True when a new sample was read (the chip's data-ready flag), gauss in
+  // body axes. ok() turns false after 10 failed reads or no new sample for
+  // 300 ms.
   bool read(float mag[3]);
   bool ok() const { return ok_; }
-  bool foundP() const { return foundP_; }  // a QMC5883P answered instead
+  Chip chip() const { return chip_; }
+  const char* name() const { return chip_ == QMC5883L ? "QMC5883L" : chip_ == QMC5883P ? "QMC5883P" : "-"; }
 
  private:
+  bool beginL();
+  bool beginP();
   AxisMap axes_ = {{1, -2, -3}};
-  uint8_t addr_ = 0x0D;
-  bool ok_ = false, foundP_ = false;
+  TwoWire* w_ = &Wire;
+  Chip chip_ = NONE;
+  bool ok_ = false;
   uint8_t errors_ = 0;
+  uint32_t lastNewMs_ = 0;
 };
 
 }  // namespace hal

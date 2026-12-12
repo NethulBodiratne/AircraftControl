@@ -23,6 +23,40 @@
 #include <Arduino.h>
 
 // ---------------------------------------------------------------------------
+// Build profile: NANO_ESP32_V1 = the v1 aircraft on an Arduino Nano ESP32.
+//   * Wi-Fi telemetry (TELEM_UART 2)
+//   * Pi Zero power switch on D2 (the RC PPM input is then off)
+//   * landing-gear servo on D1, its position on A3
+//   * boom compass on its own I2C bus: SDA A6, SCL A7 (Wire1)
+//   * INA226 on I2C, so no analog battery divider or Hall sensor
+// It is ON by default for the Nano ESP32, so the Arduino IDE builds the
+// flying configuration. For a bare bench board (USB telemetry, RC PPM on
+// D2, everything on one I2C bus) build with -DNANO_ESP32_V1=0.
+// The gear servo pin being on does not make the gear retract: that is the
+// gear_type parameter (1 = fixed / locked down, 2 = retractable).
+#if defined(ARDUINO_NANO_ESP32) && !defined(NANO_ESP32_V1)
+#define NANO_ESP32_V1 1
+#endif
+#if defined(NANO_ESP32_V1) && NANO_ESP32_V1
+#if !defined(ARDUINO_NANO_ESP32)
+#error "NANO_ESP32_V1 is the Arduino Nano ESP32 profile - select that board"
+#endif
+#ifndef TELEM_UART
+#define TELEM_UART 2
+#endif
+#ifndef PIN_PI_POWER
+#define PIN_PI_POWER D2
+#endif
+#ifndef PIN_I2C2_SDA
+#define PIN_I2C2_SDA A6
+#define PIN_I2C2_SCL A7
+#endif
+#ifndef PIN_CURRENT
+#define PIN_CURRENT -1
+#endif
+#endif
+
+// ---------------------------------------------------------------------------
 // IMU mounting. The flight code expects body axes x=forward, y=right,
 // z=down. ICM-42688-P breakouts are usually mounted component side UP with
 // the chip's X arrow pointing to the NOSE - that is IMU_ROT_TOP_UP_X_FWD.
@@ -57,6 +91,16 @@
 // RC receiver; it then replaces the PPM input).
 #ifndef PIN_PI_POWER
 #define PIN_PI_POWER -1
+#endif
+// Second I2C bus for the boom compass (ESP32 only). -1 = the compass shares
+// the main bus. Main bus pins: -1 = the board's SDA / SCL.
+#ifndef PIN_I2C2_SDA
+#define PIN_I2C2_SDA -1
+#define PIN_I2C2_SCL -1
+#endif
+#ifndef PIN_I2C_SDA
+#define PIN_I2C_SDA -1
+#define PIN_I2C_SCL -1
 #endif
 #ifndef PI_POWER_ON_LEVEL
 #define PI_POWER_ON_LEVEL HIGH
@@ -120,13 +164,17 @@
 #define PIN_SERVO_RUD    D9
 #define IMU_CS_PIN       D10  // SPI: D11 MOSI, D12 MISO, D13 SCK
 #define PIN_BATTERY      A0
+#ifndef PIN_CURRENT
 #define PIN_CURRENT      A6   // current sensor output (optional), <= 3.3 V
+#endif
 #define PIN_MISSION_0    A1   // DIP switches to GND, bit 0..2
 #define PIN_MISSION_1    A2
+#ifndef PIN_MISSION_2
 #if defined(ARDUINO_NANO_ESP32)
 #define PIN_MISSION_2    D0   // A3 reads the landing-gear servo position
 #else
 #define PIN_MISSION_2    A3
+#endif
 #endif
 // I2C: A4 = SDA, A5 = SCL (barometer, rangefinder, airspeed)
 #if defined(ARDUINO_NANO_ESP32)
@@ -228,7 +276,7 @@
 #define TELEM_RX_PIN -1   // no free pins: use USB (TELEM_UART 0)
 #define TELEM_TX_PIN -1
 #elif defined(ARDUINO_ARCH_ESP32)
-#define TELEM_RX_PIN 39   // input-only pin is fine for RX
+#define TELEM_RX_PIN 36   // input-only pin is fine for RX (39 is the current sensor)
 #define TELEM_TX_PIN 15
 #else
 #define TELEM_RX_PIN -1   // AVR Mega: Serial1 is fixed on pins 19 (RX) / 18 (TX)

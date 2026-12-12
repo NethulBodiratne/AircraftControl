@@ -12,9 +12,13 @@ const uint8_t kMaxServos = 5;
 
 class ServoOut {
  public:
-  // pins: kMaxServos entries (order AIL_L, AIL_R, ELEV, RUD, ESC).
-  // initialUs: pulse to output immediately (ESC must see "motor off").
+  // pins: kMaxServos entries (order AIL_L, AIL_R, ELEV, RUD, ESC). A pin
+  // of -1 stays silent (no pulses) until attach() - used for the ESC, which
+  // must not see any pulse before the parameters say what "off" is (a
+  // bidirectional ESC reads 1000 us as full reverse).
   void begin(const int8_t pins[kMaxServos], const uint16_t initialUs[kMaxServos]);
+  // Start pulses on one channel (after begin()).
+  void attach(uint8_t ch, int8_t pin, uint16_t us);
   void write(uint8_t ch, uint16_t us);
   uint16_t lastUs(uint8_t ch) const { return us_[ch]; }
 

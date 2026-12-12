@@ -17,6 +17,7 @@ class PowerIna226 {
  public:
   bool begin(uint8_t addr = 0x40);
   // volts: bus (pack) voltage. shuntV: voltage across the shunt (signed).
+  // True only for a new conversion (the chip's conversion-ready flag).
   bool read(float* volts, float* shuntV);
   bool ok() const { return ok_; }
 
@@ -25,6 +26,7 @@ class PowerIna226 {
   uint8_t addr_ = 0x40;
   bool ok_ = false;
   uint8_t errors_ = 0;
+  uint32_t lastNewMs_ = 0;
 };
 
 }  // namespace hal

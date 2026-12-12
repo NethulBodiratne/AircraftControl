@@ -72,6 +72,21 @@ class FlightController {
   // Nothing to fly and nothing running: the app may poll at minimum rates.
   bool idle() const;
 
+  // ---- restart in the air (watchdog, crash or brown-out) ----
+  // What the board keeps across a warm reset so it can carry on: the gyro
+  // bias, the ground pressure reference and the runway heading.
+  struct AirState {
+    float gyroBias[3];
+    float groundPressurePa;
+    float headingRef;
+  };
+  // True while armed and airborne: the app saves airState() each second.
+  bool inFlight() const { return armed_ && airborne_; }
+  AirState airState() const;
+  // Call once after begin() when the board restarted while flying: skips
+  // the ground calibration, arms in the air and glides down (motor off).
+  void airRestart(const AirState& a);
+
   // Take-off performance and landing-gear state for telemetry.
   struct TakeoffInfo {
     TakeoffSpeeds speeds;
@@ -184,6 +199,13 @@ class FlightController {
   uint32_t gearCalMs_;
   float airDensity() const;
   uint32_t motorFailSinceMs_;  // high throttle with no current since
+  bool rangeRejected_ = false;   // rangefinder disagrees with the barometer
+  uint32_t rangeAgreeSinceMs_ = 0;
+  uint32_t brakeStillSinceMs_ = 0;
+  bool airRestartPending_ = false;
+  float groundPressureRef_ = 0.0f;
+  void glidePitch();             // motor-off glide: pitch holds glide speed
+  bool canReverse() const;       // reverse-thrust braking allowed now
   bool magYawInit_;
 #if FC_REDUNDANCY
   SensorManager smgr_;

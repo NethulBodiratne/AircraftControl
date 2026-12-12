@@ -14,10 +14,13 @@ const uint8_t REG_CONFIG = 0xF5;
 const uint8_t REG_DATA = 0xF7;    // press msb, lsb, xlsb, temp msb, lsb, xlsb
 }  // namespace
 
-bool BaroBmp280::begin(uint8_t addr) {
+bool BaroBmp280::begin(uint8_t addr, bool strict) {
   addr_ = addr;
   ok_ = false;
   if (!i2cProbe(addr_)) {
+    // With two BMP280s (static 0x77, pitot 0x76) each must stay on its own
+    // address: a missing static sensor must not "find" the pitot one.
+    if (strict) return false;
     addr_ = (addr == 0x76) ? 0x77 : 0x76;
     if (!i2cProbe(addr_)) return false;
   }
@@ -40,12 +43,18 @@ bool BaroBmp280::begin(uint8_t addr) {
   P8_ = static_cast<int16_t>(c[20] | (c[21] << 8));
   P9_ = static_cast<int16_t>(c[22] | (c[23] << 8));
   if (P1_ == 0) return false;
-  i2cWrite(addr_, REG_CONFIG, (0 << 5) | (2 << 2));            // standby 0.5 ms, IIR 4
-  i2cWrite(addr_, REG_CTRL_MEAS, (2 << 5) | (5 << 2) | 0x03);  // T x2, P x16, normal
+  if (!configure()) return false;
   delay(50);
   ok_ = true;
   errors_ = 0;
+  lastAdcP_ = lastAdcT_ = -1;
+  lastNewMs_ = millis();
   return true;
+}
+
+bool BaroBmp280::configure() {
+  return i2cWrite(addr_, REG_CONFIG, (0 << 5) | (2 << 2)) &&           // standby 0.5 ms, IIR 4
+         i2cWrite(addr_, REG_CTRL_MEAS, (2 << 5) | (5 << 2) | 0x03);   // T x2, P x16, normal
 }
 
 bool BaroBmp280::read(float* pressurePa, float* tempC) {
@@ -56,6 +65,26 @@ bool BaroBmp280::read(float* pressurePa, float* tempC) {
   }
   const int32_t adcP = (static_cast<int32_t>(b[0]) << 12) | (b[1] << 4) | (b[2] >> 4);
   const int32_t adcT = (static_cast<int32_t>(b[3]) << 12) | (b[4] << 4) | (b[5] >> 4);
+  // New data: the BMP280 has no data-ready flag (its "measuring" bit is set
+  // for almost the whole cycle in normal mode), but a fresh conversion at
+  // x16 oversampling always changes the low bits. Unchanged raw values are
+  // the previous sample. Unchanged for 300 ms (about 7 conversions) means
+  // the sensor stopped converting - a brown-out puts it back in sleep mode
+  // with the last result frozen in its registers - so set it up again.
+  const uint32_t now = millis();
+  if (adcP == lastAdcP_ && adcT == lastAdcT_) {
+    if (now - lastNewMs_ > 300) {
+      ok_ = false;
+      if (now - lastNewMs_ > 600) {  // try to restart it, twice a second
+        configure();
+        lastNewMs_ = now - 300;
+      }
+    }
+    return false;
+  }
+  lastAdcP_ = adcP;
+  lastAdcT_ = adcT;
+  lastNewMs_ = now;
   // Datasheet 8.2 integer compensation.
   int32_t v1 = ((((adcT >> 3) - (static_cast<int32_t>(T1_) << 1))) * T2_) >> 11;
   int32_t v2 = (((((adcT >> 4) - static_cast<int32_t>(T1_)) *
