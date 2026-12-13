@@ -81,13 +81,15 @@ speed and surfaces).
 | `--gcs` | real time, streams telemetry to the ground station and takes arm / mission / manual commands from it (`python3 ground/gcs.py --link udp`) |
 | `--manual 30-40` | RC pilot override switch ON from 30 s to 40 s |
 | `--glitch 30-30.6` | full aileron "servo glitch" to test upset recovery |
+| `--vio` | simulated Pi with VIO (random heading offset and scale error, 20 Hz, 60 ms late); prints the navigation error. `--vio-outage 15` loses tracking for that long at `--fail vio@T`; `--fail pi@T` kills the Pi |
+| `--vio-fix` / `--vio-scale-err 0.08` / `--vio-yaw-drift 0.5` / `--vio-features 25` | position fixes near the take-off point, VIO scale error, yaw drift (°/min), features tracked |
 | `--set roll_kp=1.5` | try a parameter value (same names as the console) |
 | `--realtime --flightgear` | watch it in FlightGear |
 
 ### Regression suite (run before every flight)
 
 ```bash
-python3 sim/regression.py              # 32 fixed scenarios + 20 random ones
+python3 sim/regression.py              # 40 fixed scenarios + 20 random ones
 python3 sim/regression.py --monte-carlo 200
 ```
 
@@ -102,6 +104,12 @@ turbulence, mass (1.0–1.25 kg), CG (±6 mm) and which sensors are fitted.
 The printed distance is how far from the start the plane stopped: the
 regression does not require it to land on the strip (see Known
 limitations).
+
+The VIO scenarios (`vio_*`, `pi_dies_in_flight`, `both_baros_fail_vio`,
+`vio_required_no_pi`) fly with the simulated Pi and add `nav_max`: the
+largest error of the position estimate (after removing the heading offset
+the estimate cannot know without a compass) must stay under the limit, and
+`refused`: with `vio_enable 2` and no Pi the plane must not arm.
 
 ## Make the model match YOUR aircraft
 
@@ -130,9 +138,12 @@ and only then write the same values to the aircraft (`set NAME VALUE` +
 
 ## Known limitations (no GPS)
 
-* Position is unknown, so the plane lands some distance from the take-off
-  point: 35–60 m in calm air in the regression, up to about 250 m in 2–4 m/s
-  winds. Pick a large field, and take off **into the wind**.
+* Without VIO, position is unknown, so the plane lands some distance from
+  the take-off point: 35–60 m in calm air in the regression, up to about
+  250 m in 2–4 m/s winds. Pick a large field, and take off **into the wind**.
+  With `--vio` the position estimate stays within about 10–15 m in the
+  simulator, but the guidance does not steer by it yet (phase 6 of the VIO
+  plan); it is shown on the ground station and logged.
 * Heading comes from the gyro, pulled toward the boom compass. Without the
   compass (`--no-mag`) a parked plane that turns in the wind during the gyro
   calibration drifts about a degree a second.

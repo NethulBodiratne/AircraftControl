@@ -6,15 +6,16 @@ All recommended sensors are **3.3 V** parts and the ESP32 boards are
 ## Arduino Nano ESP32: the v1 aircraft (`NANO_ESP32_V1`, the default)
 
 The Nano ESP32 builds the v1 profile unless told otherwise: Wi-Fi telemetry
-(`TELEM_UART 2`), the Pi Zero power switch on D2, the landing-gear servo on
-D1 with its position on A3, and the boom compass on its own I2C bus (A6/A7).
+(`TELEM_UART 2`), the Pi Zero power switch on D2, the Pi's VIO link on
+A0/D0, the landing-gear servo on D1 with its position on A3, and the boom
+compass on its own I2C bus (A6/A7).
 Build with `-DNANO_ESP32_V1=0` for a bare bench board (USB telemetry, RC PPM
 on D2, every sensor on one bus). A compile-time check stops the build if two
 functions end up on one pin (`src/pin_check.h`).
 
 | Pin | Connects to | Notes |
 |---|---|---|
-| D0 | Mission DIP switch bit 2 → GND | optional; the mission can be set from the ground station |
+| D0 | Pi Zero TX (GPIO14, pin 8) | `PIN_PI_RX`: VIO link, 460800 baud, 3.3 V both sides |
 | D1 | Gear servo (ES9051) | PWM; powers up at "down"; used only with `gear_type 2` |
 | D2 | Pi Zero power switch (gate driver) | `PIN_PI_POWER D2`; the RC PPM input is off |
 | D3 | Left aileron servo | |
@@ -26,7 +27,7 @@ functions end up on one pin (`src/pin_check.h`).
 | D9 | Rudder servo (and the tail wheel, linked to it) | |
 | D10 | ICM-42688-P CS | SPI |
 | D11 / D12 / D13 | ICM-42688-P SDI / SDO / SCLK | SPI MOSI / MISO / SCK |
-| A0 | spare | (battery divider on a board without an INA226) |
+| A0 | Pi Zero RX (GPIO15, pin 10) | `PIN_PI_TX`: VIO link (STATE and IMU to the Pi) |
 | A1 / A2 | Mission DIP switches → GND | bit 0 / 1, optional |
 | A3 | Gear servo potentiometer wiper | through a 33 kΩ / 47 kΩ divider (5 V → 2.9 V); ADC1 |
 | A4 / A5 | I2C bus 1: SDA / SCL | BMP280 static 0x77, BMP280 pitot 0x76, INA226 0x40, VL53L1X 0x29, ICM-20948 0x69 (its compass 0x0C) |
@@ -41,9 +42,13 @@ main I2C bus. The telemetry-radio build (`TELEM_UART 1`) uses D0/D1 as the
 UART, so it needs `-DPIN_MISSION_2=-1 -DPIN_GEAR_SERVO=-1 -DPIN_GEAR_FB=-1`
 (the pin check says so if they are missing).
 
-Mission switches (ON = switch closed to GND; on the AVR Nano bit 2 stays on A3):
+Mission switches (ON = switch closed to GND; on the AVR Nano bit 2 stays on A3).
+On the v1 aircraft D0 carries the Pi link, so only bits 0 and 1 have
+switches: mission 4 is chosen from the ground station. The bench board keeps
+bit 2 on D0. The v1 aircraft measures the battery with the INA226 only (no
+divider pin).
 
-| D0 A2 A1 | Mission |
+| bit 2 (D0) A2 A1 | Mission |
 |---|---|
 | 0 0 0 | 0 – none (bench mode, will not arm) |
 | 0 0 1 | 1 – calibrate (arm switch re‑runs sensor calibration) |
@@ -125,6 +130,11 @@ Mission switches (ON = switch closed to GND; on the AVR Nano bit 2 stays on A3):
   P-MOSFET with a 2N7002 driving its gate, or a TPS22918 load-switch board)
   on **D2**. The flight computer turns the Pi off after `pi_off_s` (120 s)
   of ground idle and back on when anything starts; console `pi on|off`.
+* **Pi VIO link**: Pi GPIO14 (TX, header pin 8) to Nano D0, Pi GPIO15 (RX,
+  pin 10) to Nano A0, and a ground wire beside them. Both are 3.3 V logic: no
+  level shifter. Keep the pair twisted and away from the ESC wires. The link
+  carries the IMU to the Pi and VIO results back (`docs/vio.md`); it is
+  silent while the Pi is off, and `vio_enable 0` stops it altogether.
 * **Power**: the Nano ESP32 takes **6–21 V on VIN**: feed it straight from
   the 3S pack through the avionics fuse. Servos run from their own 5 V
   switching buck (five servos; keep it under 1.5 A); the Pi from a second

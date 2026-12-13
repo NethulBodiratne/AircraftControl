@@ -850,7 +850,12 @@ void handleCommand(char* line) {
     Serial.print(F("  cpu ")); Serial.print(h.cpu_pct); Serial.print(F("%  temp "));
     Serial.print(h.temp_c); Serial.print(F(" C  clock ")); Serial.print(h.freq_mhz);
     Serial.print(F(" MHz  lag ")); Serial.print(h.lag_ms); Serial.print(F(" ms  blades "));
-    Serial.print(h.blade_pct); Serial.print(F("%  throttled 0x")); Serial.println(h.throttled, HEX);
+    Serial.print(h.blade_pct); Serial.print(F("%  dropped ")); Serial.print(h.dropped);
+    Serial.print(F("  throttled 0x")); Serial.println(h.throttled, HEX);
+    pilink::State ps;
+    gFc.piState(&ps);
+    Serial.print(F("vio_req ")); Serial.print(ps.vio_req);
+    Serial.print(F(" (0 off, 1 standby, 2 run)  quality ")); Serial.println(ps.quality);
     const fc::NavOutput& o = gFc.nav();
     Serial.print(F("nav mode ")); Serial.print(o.mode);
     Serial.print(F("  pos ")); Serial.print(o.pN, 1); Serial.print(' '); Serial.print(o.pE, 1);

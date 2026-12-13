@@ -24,7 +24,7 @@ rewriting only its driver.
 | Current and voltage | **INA226** with an R002 (2 mΩ) shunt | I2C 0x40 | The only battery source when fitted (no analog fallback). |
 | ESC | BLHeli_S 20 A, set to Bidirectional for reverse thrust | PWM D4 | `esc_3d 1` with a bidirectional ESC only. |
 | Servos | 5 × EMAX ES9051 (4 surfaces + gear) | PWM | Gear servo on D1, its potentiometer wiper on A3. |
-| Camera and vision computer | Raspberry Pi Zero 2 W + Camera Module 3 Wide | Wi-Fi only | Powered through a switch on D2; no data wire to the flight controller. |
+| Camera and vision computer | Raspberry Pi Zero 2 W + Camera Module 3 Wide (in the canopy, looking forward through the propeller) | UART A0/D0 (VIO link) + Wi-Fi | Powered through a switch on D2. Records the flight and runs VIO ([vio.md](vio.md)). |
 
 Not fitted: an RC receiver and GPS. The ground station's Wi-Fi manual
 control replaces the receiver. Without GPS the autopilot cannot tell where
@@ -117,9 +117,11 @@ The Wi-Fi stack runs on the other core. The firmware measures its own load
 cycle hangs for 1 s, and a reset in the air restarts straight into a
 motor-off glide-down ([redundancy.md](redundancy.md)).
 
-Vision runs off the flight controller: the camera is on the Pi Zero 2 W,
-which streams to the ground station over Wi-Fi; a camera or Pi crash cannot
-affect flying.
+Vision runs off the flight controller: the camera and VIO run on the Pi
+Zero 2 W, which sends velocity and position estimates over a UART
+([vio.md](vio.md)). The flight controller checks every estimate and drops
+the Pi if it goes quiet, so a camera or Pi crash only takes away the
+position estimate; the plane keeps flying on its own sensors.
 
 ## Sources
 

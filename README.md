@@ -11,6 +11,7 @@ same code, and a ground station.
 | Ground station | `python3 ground/gcs.py` — see [docs/ground-station.md](docs/ground-station.md) |
 | Fly the simulator from the ground station | `python3 sim/sil.py --gcs` + `python3 ground/gcs.py --link udp` |
 | Simulator in the browser (no install) | open `ground/web/index.html` → Start the simulator |
+| Camera navigation (Pi Zero 2 W, Basalt VIO) | `pi/vio` — see [docs/vio.md](docs/vio.md) |
 | Calibration (ground, weight & balance, in flight) | [docs/inflight-calibration.md](docs/inflight-calibration.md) |
 | Telemetry protocol | [docs/telemetry-protocol.md](docs/telemetry-protocol.md) |
 | Hardware, wiring, conventions | [docs/hardware.md](docs/hardware.md), [docs/wiring.md](docs/wiring.md), [docs/conventions.md](docs/conventions.md) |
@@ -27,6 +28,9 @@ default build is its `NANO_ESP32_V1` profile: Wi-Fi telemetry, landing gear,
 Pi Zero power switch, boom compass on its own I2C bus). No GPS and no RC
 receiver: manual flying is from the ground station over Wi-Fi, and the
 autopilot flies timed patterns, so autonomous landings need a large field.
+A Pi Zero 2 W with a Camera Module 3 Wide records each flight and runs
+visual-inertial odometry; the flight computer turns that into a position,
+wind and height estimate (shown and logged; steering by it comes next).
 The simulators fly a JSBSim model of this plane at 1.0–1.25 kg.
 
 ## First version (kept for reference)

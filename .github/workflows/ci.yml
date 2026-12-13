@@ -30,6 +30,22 @@ jobs:
           sim/wasm/build.sh
           node tests/test_browser_sim.js
 
+  pi-vio:
+    # The Pi program (pi/vio). Basalt is too heavy for CI; the program is
+    # built with libcamera (camera code compiled, no camera present) and
+    # without Basalt, and its unit and link tests run.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libcamera headers
+        run: sudo apt-get update && sudo apt-get install -y libcamera-dev
+      - name: Build
+        run: cmake -S pi/vio -B pi/vio/build && cmake --build pi/vio/build -j
+      - name: Tests (clock sync, blade mask, exposure, recorder, link over a pty)
+        run: ctest --test-dir pi/vio/build --output-on-failure
+      - name: Shell scripts parse
+        run: for f in pi/vio/scripts/*.sh; do sh -n "$f"; done
+
   firmware:
     runs-on: ubuntu-latest
     strategy:

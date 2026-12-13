@@ -1,0 +1,18 @@
+[Unit]
+Description=AircraftControl visual-inertial navigation (Pi side)
+After=local-fs.target
+# No network dependency: the program only needs the UART and the camera.
+
+[Service]
+ExecStart=/usr/local/bin/aircraft-vio -c /etc/aircraft-vio.conf
+Restart=always
+RestartSec=1
+# Needs to write the CPU clock cap and rfkill; runs as root for that.
+User=root
+Nice=-5
+# VIO threads get the CPU first; the recorder writes in the background.
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+[Install]
+WantedBy=multi-user.target

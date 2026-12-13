@@ -117,8 +117,10 @@ regression the touchdown is 35–60 m from the start in calm air and up to 250 m
 away in 2–4 m/s of wind, so **every autonomous landing, including every
 glide-down, needs a large open field**; on a 10 m strip the landing is flown
 by hand from the ground station. A GPS module would fix this (position,
-ground speed, wind, return-home, a geofence); so might camera-based
-navigation, which is not implemented.
+ground speed, wind, return-home, a geofence). Camera-based navigation
+([vio.md](vio.md)) now estimates position, ground speed and wind from the
+Pi's VIO and shows them on the ground station, but the circuit does not yet
+steer by them: that is the next step (phase 6 of the VIO plan).
 
 ## Landings
 

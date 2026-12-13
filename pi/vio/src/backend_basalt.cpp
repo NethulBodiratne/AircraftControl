@@ -1,0 +1,168 @@
+// backend_basalt.cpp - Basalt (TU Munich) monocular-inertial VIO.
+//
+// Built only with -DWITH_BASALT=ON on the Pi (see README). Basalt runs its
+// optical flow and its estimator on their own threads (TBB, limited to
+// cfg.threads); this class feeds them and collects the results.
+//
+// The "light" and "medium" settings follow the Pi Zero 2 W benchmark
+// (376 x 240, about 40 / 90 features, a short window): the optical-flow
+// grid sets the feature count; vio_max_states / vio_max_kfs set the window.
+// A Basalt JSON file (basalt_config) replaces the built-in values.
+#ifdef WITH_BASALT
+#include <atomic>
+#include <fstream>
+#include <thread>
+
+#include <basalt/calibration/calibration.hpp>
+#include <basalt/optical_flow/optical_flow.h>
+#include <basalt/serialization/headers_serialization.h>
+#include <basalt/utils/vio_config.h>
+#include <basalt/vi_estimator/vio_estimator.h>
+#include <tbb/concurrent_queue.h>
+#include <tbb/global_control.h>
+
+#include "vio_backend.h"
+
+namespace vio {
+namespace {
+
+class BasaltBackend : public VioBackend {
+ public:
+  explicit BasaltBackend(const Config& cfg) : cfg_(cfg) {}
+  ~BasaltBackend() override { stop(); }
+  const char* name() const override { return "basalt"; }
+
+  bool start(int quality, std::string* err) override {
+    stop();
+    if (!calibLoaded_) {
+      std::ifstream is(cfg_.calib, std::ios::binary);
+      if (!is) {
+        if (err) *err = "no camera-IMU calibration at " + cfg_.calib;
+        return false;
+      }
+      cereal::JSONInputArchive ar(is);
+      ar(calib_);
+      calibLoaded_ = true;
+    }
+    basalt::VioConfig vc;  // Basalt's defaults, then the Pi settings
+    if (!cfg_.basaltConfig.empty()) {
+      vc.load(cfg_.basaltConfig);
+    } else {
+      vc.optical_flow_type = "frame_to_frame";
+      vc.optical_flow_detection_grid_size = quality ? cfg_.mediumGrid : cfg_.lightGrid;
+      vc.optical_flow_levels = 3;
+      vc.optical_flow_max_iterations = 5;
+      vc.vio_max_states = 3;
+      vc.vio_max_kfs = quality ? 7 : 5;
+      vc.vio_max_iterations = quality ? 5 : 3;
+      vc.vio_debug = false;
+    }
+    vc.vio_enforce_realtime = true;  // live camera: drop work rather than lag
+    tbb_.reset(new tbb::global_control(tbb::global_control::max_allowed_parallelism, cfg_.threads));
+    flow_ = basalt::OpticalFlowFactory::getOpticalFlow(vc, calib_);
+    est_ = basalt::VioEstimatorFactory::getVioEstimator(vc, calib_, basalt::constants::g, true, true);
+    est_->initialize(Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero());
+    // Optical flow -> our tap (counts features) -> estimator.
+    flow_->output_queue = &flowOut_;
+    est_->out_state_queue = &stateOut_;
+    quit_ = false;
+    tap_ = std::thread([this] {
+      basalt::OpticalFlowResult::Ptr r;
+      for (;;) {
+        flowOut_.pop(r);
+        if (!r || quit_) {
+          est_->vision_data_queue.push(nullptr);
+          return;
+        }
+        features_ = r->observations.empty() ? 0 : static_cast<int>(r->observations[0].size());
+        est_->vision_data_queue.push(r);
+      }
+    });
+    running_ = true;
+    return true;
+  }
+
+  void stop() override {
+    if (!running_) return;
+    quit_ = true;
+    flow_->input_queue.push(nullptr);
+    est_->imu_data_queue.push(nullptr);
+    flowOut_.push(nullptr);
+    if (tap_.joinable()) tap_.join();
+    est_->drain_input_queues();
+    basalt::PoseVelBiasState<double>::Ptr s;
+    while (stateOut_.try_pop(s)) {
+    }
+    est_.reset();
+    flow_.reset();
+    tbb_.reset();
+    running_ = false;
+  }
+
+  bool running() const override { return running_; }
+
+  void imu(int64_t tNs, const float g[3], const float a[3]) override {
+    if (!running_) return;
+    basalt::ImuData<double>::Ptr d(new basalt::ImuData<double>);
+    d->t_ns = tNs;
+    d->gyro = Eigen::Vector3d(g[0], g[1], g[2]);
+    d->accel = Eigen::Vector3d(a[0], a[1], a[2]);
+    est_->imu_data_queue.try_push(d);
+  }
+
+  void frame(int64_t tNs, const uint8_t* img, int w, int h, int stride) override {
+    if (!running_) return;
+    basalt::OpticalFlowInput::Ptr in(new basalt::OpticalFlowInput);
+    in->t_ns = tNs;
+    in->img_data.resize(1);
+    in->img_data[0].img.reset(new basalt::ManagedImage<uint16_t>(w, h));
+    basalt::ManagedImage<uint16_t>& m = *in->img_data[0].img;
+    for (int y = 0; y < h; ++y) {
+      const uint8_t* s = img + y * stride;
+      uint16_t* d = m.ptr + y * m.pitch / sizeof(uint16_t);
+      for (int x = 0; x < w; ++x) d[x] = static_cast<uint16_t>(s[x] << 8);
+    }
+    flow_->input_queue.try_push(in);  // a full queue = Basalt is behind: drop this frame
+  }
+
+  bool poll(VioResult* r) override {
+    if (!running_) return false;
+    basalt::PoseVelBiasState<double>::Ptr s;
+    if (!stateOut_.try_pop(s) || !s) return false;
+    r->tNs = s->t_ns;
+    const Eigen::Vector3d p = s->T_w_i.translation();
+    const Eigen::Matrix3d R = s->T_w_i.so3().matrix();
+    for (int i = 0; i < 3; ++i) {
+      r->pos[i] = p[i];
+      r->vel[i] = s->vel_w_i[i];
+      for (int j = 0; j < 3; ++j) r->R[i * 3 + j] = R(i, j);
+    }
+    r->features = features_;
+    return true;
+  }
+
+  int lastFeatures() const override { return features_; }
+
+ private:
+  const Config& cfg_;
+  basalt::Calibration<double> calib_;
+  bool calibLoaded_ = false;
+  std::unique_ptr<tbb::global_control> tbb_;
+  basalt::OpticalFlowBase::Ptr flow_;
+  basalt::VioEstimatorBase::Ptr est_;
+  tbb::concurrent_bounded_queue<basalt::OpticalFlowResult::Ptr> flowOut_;
+  tbb::concurrent_bounded_queue<basalt::PoseVelBiasState<double>::Ptr> stateOut_;
+  std::thread tap_;
+  std::atomic<bool> quit_{false};
+  std::atomic<int> features_{0};
+  bool running_ = false;
+};
+
+}  // namespace
+
+std::unique_ptr<VioBackend> makeBackend(const Config& cfg) {
+  return std::unique_ptr<VioBackend>(new BasaltBackend(cfg));
+}
+
+}  // namespace vio
+#endif

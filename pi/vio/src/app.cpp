@@ -1,0 +1,336 @@
+#include "app.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <poll.h>
+#include <unistd.h>
+
+#include "frames.h"
+
+namespace vio {
+
+namespace {
+const int64_t kSec = 1000000000LL;
+const int64_t kStateTimeoutNs = 10 * kSec;  // link silent this long while running: stop
+const int64_t kLostAfterNs = 1500000000LL;  // frames going in, no result: VIO lost
+const float kMaxSpeed = 80.0f;              // m/s: faster than this = VIO diverged
+const int kDegradedFeatures = 20;
+}  // namespace
+
+App::App(const Config& cfg) : cfg_(cfg), backend_(makeBackend(cfg)) {
+  blade_.configure(cfg.blade);
+  ae_.configure(cfg.exposure);
+}
+
+App::~App() { stopRun(); }
+
+void App::log(const char* fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  std::fprintf(stderr, "[vio] ");
+  std::vfprintf(stderr, fmt, ap);
+  std::fputc('\n', stderr);
+  va_end(ap);
+}
+
+bool App::open(std::string* err) {
+  if (!uart_.open(cfg_.uart, cfg_.baud, err)) return false;
+  std::string cerr;
+  cameraOk_ = camera_.open(cfg_, &cerr);
+  if (!cameraOk_) log("camera not available yet: %s", cerr.c_str());
+  sys_.setMaxFreqMhz(cfg_.standbyMaxMhz);
+  log("ready: uart %s at %d, backend %s", cfg_.uart.c_str(), cfg_.baud, backend_->name());
+  return true;
+}
+
+void App::send(const uint8_t* buf, size_t n) {
+  if (n) uart_.write(buf, n);
+}
+
+void App::loop() {
+  uint8_t buf[4096];
+  while (!quit_) {
+    pollfd fds[3];
+    int nf = 0;
+    fds[nf++] = {uart_.fd(), POLLIN, 0};
+    const int camIdx = running_ && cameraOk_ ? nf : -1;
+    if (camIdx >= 0) fds[nf++] = {camera_.eventFd(), POLLIN, 0};
+    const int encIdx = running_ && enc_.isOpen() ? nf : -1;
+    if (encIdx >= 0) fds[nf++] = {enc_.fd(), POLLIN, 0};
+    // Low power: a long sleep when idle; while running, the camera and the
+    // UART wake the loop anyway (50 ms covers result polling).
+    const int timeoutMs = running_ ? 10 : 1000;
+    if (poll(fds, nf, timeoutMs) < 0 && errno != EINTR) break;
+    const int64_t now = monotonicNs();
+    if (fds[0].revents & POLLIN) {
+      for (;;) {
+        const long n = uart_.read(buf, sizeof(buf));
+        if (n <= 0) break;
+        onUart(monotonicNs(), buf, n);
+      }
+    }
+    if (camIdx >= 0 && (fds[camIdx].revents & POLLIN))
+      camera_.dispatch([this](const CameraFrame& f) { onFrame(f); });
+    if (encIdx >= 0 && (fds[encIdx].revents & POLLIN))
+      enc_.drain([this](const uint8_t* d, size_t n) { rec_.video(d, n); });
+    if (running_) pollVio(now);
+
+    // Link watchdog: if the flight computer goes quiet, stop the heavy work.
+    if (haveState_ && now - stateNs_ > kStateTimeoutNs) {
+      haveState_ = false;
+      if (running_) {
+        log("no STATE for %d s: stopping", static_cast<int>(kStateTimeoutNs / kSec));
+        stopRun();
+      }
+    }
+    if (now - healthNs_ >= kSec) sendHealth(now);
+  }
+  stopRun();
+}
+
+void App::onUart(int64_t readNs, const uint8_t* data, long n) {
+  const double bt = uart_.byteTime() * 1e9;
+  for (long i = 0; i < n; ++i) {
+    if (!parser_.feed(data[i])) continue;
+    // The last byte of this frame arrived about (n-1-i) byte times before read() returned.
+    const int64_t arrival = readNs - static_cast<int64_t>((n - 1 - i) * bt);
+    const uint8_t* p = parser_.payload();
+    const size_t len = parser_.length();
+    switch (parser_.type()) {
+      case pilink::MSG_STATE: {
+        pilink::State s;
+        if (pilink::decodeState(p, len, &s)) {
+          stateNs_ = arrival;
+          onState(s);
+        }
+        break;
+      }
+      case pilink::MSG_IMU: {
+        pilink::ImuSample s;
+        if (pilink::decodeImu(p, len, &s)) onImu(s, arrival, len + 6);
+        break;
+      }
+      default: break;
+    }
+  }
+}
+
+void App::onState(const pilink::State& s) {
+  const bool first = !haveState_;
+  haveState_ = true;
+  const pilink::State prev = state_;
+  state_ = s;
+  if (s.vio_req == pilink::VIO_RUN && !running_) {
+    fcResetSeq_ = s.reset_seq;
+    quality_ = s.quality;
+    startRun();
+    return;
+  }
+  if (s.vio_req != pilink::VIO_RUN && running_) {
+    stopRun();
+    return;
+  }
+  if (running_ && !first) {
+    if (s.reset_seq != fcResetSeq_) {
+      fcResetSeq_ = s.reset_seq;
+      restartVio("flight computer asked for a restart");
+    } else if (s.quality != quality_) {
+      quality_ = s.quality;
+      restartVio(quality_ ? "switching to medium" : "switching to light");
+    }
+  }
+  if (running_ && rec_.active() && (prev.phase != s.phase || prev.armed != s.armed || first)) {
+    char line[160];
+    std::snprintf(line, sizeof(line), "%lld,%d,%d,%d,%d,%d,%.2f,%.2f,%.2f\n",
+                  static_cast<long long>(stateNs_), s.phase, s.vio_req, s.armed, s.airborne, s.quality,
+                  s.altitude_m, s.agl_m, s.throttle);
+    rec_.line("state.csv", line);
+  }
+}
+
+void App::onImu(const pilink::ImuSample& s, int64_t arrivalNs, size_t frameBytes) {
+  const int64_t wire = static_cast<int64_t>(frameBytes * uart_.byteTime() * 1e9);
+  clock_.add(s.t_us, arrivalNs, wire);
+  if (!running_ || !clock_.valid()) return;
+  const int64_t t = clock_.nanoToPi(s.t_us);
+  backend_->imu(t, s.gyro, s.accel);
+  if (rec_.active()) rec_.imu(t, s.gyro, s.accel);
+}
+
+void App::onFrame(const CameraFrame& f) {
+  ++framesSec_;
+  // Exposure from the camera image (before masking), applied to later frames.
+  if (ae_.update(f.grey, f.width, f.height, f.stride)) camera_.setExposure(ae_.exposureUs(), ae_.gain());
+  if (rec_.active()) rec_.frame(f.tNs, f.grey, f.width, f.height, f.stride);
+  if (f.video && rec_.active() && !encTried_) {
+    encTried_ = true;
+    std::string err;
+    if (!enc_.open(cfg_.videoWidth, cfg_.videoHeight, f.videoStride, f.videoBytes, cfg_.fps, cfg_.videoKbps, &err))
+      log("video off: %s", err.c_str());
+  }
+  if (f.video && enc_.isOpen() && !enc_.encode(f.video, f.videoBytes, f.tNs)) ++dropped_;
+  if (!clock_.valid()) return;  // no IMU time base yet: VIO would only fail
+  // VIO gets a masked copy: propeller blades become background.
+  work_.resize(static_cast<size_t>(f.width) * f.height);
+  for (int y = 0; y < f.height; ++y)
+    std::memcpy(&work_[static_cast<size_t>(y) * f.width], f.grey + y * f.stride, f.width);
+  const float masked = blade_.apply(work_.data(), f.width, f.height, f.width);
+  bladeMax_ = std::max(bladeMax_, masked);
+  backend_->frame(f.tNs, work_.data(), f.width, f.height, f.width);
+  lastFrameFedNs_ = monotonicNs();
+}
+
+void App::pollVio(int64_t now) {
+  VioResult r;
+  while (backend_->poll(&r)) {
+    const double speed = std::sqrt(r.vel[0] * r.vel[0] + r.vel[1] * r.vel[1] + r.vel[2] * r.vel[2]);
+    if (!std::isfinite(speed) || speed > kMaxSpeed) {
+      restartVio("estimate diverged");
+      return;
+    }
+    if (haveResult_) {
+      const double dx = r.pos[0] - lastPos_[0], dy = r.pos[1] - lastPos_[1];
+      pathM_ += std::sqrt(dx * dx + dy * dy);
+    }
+    std::memcpy(lastPos_, r.pos, sizeof(lastPos_));
+    haveResult_ = true;
+    lastResultNs_ = now;
+    lagMaxMs_ = std::max(lagMaxMs_, static_cast<int>((now - r.tNs) / 1000000));
+    pilink::Vio m;
+    std::memset(&m, 0, sizeof(m));
+    m.t_us = clock_.piToNano(r.tNs);
+    worldToV(r.pos, m.pos);
+    worldToV(r.vel, m.vel);
+    m.yaw_rad = yawInV(r.R);
+    // Basalt gives no covariance cheaply: a drift model (about 2 % of the
+    // path flown, the Pi Zero benchmark figure) stands in for it.
+    m.pos_sd = static_cast<float>(0.3 + 0.02 * pathM_);
+    m.features = static_cast<uint16_t>(std::min(r.features, 65535));
+    m.vel_sd = m.features >= 40 ? 0.15f : 0.4f;
+    m.status = m.features < kDegradedFeatures ? pilink::VIO_ST_DEGRADED : pilink::VIO_ST_OK;
+    m.reset_seq = seq_;
+    status_ = m.status;
+    uint8_t buf[pilink::kMaxFrame];
+    send(buf, pilink::encodeVio(m, buf, sizeof(buf)));
+    if (rec_.active()) {
+      char line[200];
+      std::snprintf(line, sizeof(line), "%lld,%u,%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.4f,%d\n",
+                    static_cast<long long>(r.tNs), m.t_us, m.status, m.features, m.pos[0], m.pos[1], m.pos[2],
+                    m.vel[0], m.vel[1], m.vel[2], m.yaw_rad, m.reset_seq);
+      rec_.line("vio.csv", line);
+    }
+  }
+  // Frames are going in but nothing comes out: tracking lost.
+  if (haveResult_ && lastFrameFedNs_ - lastResultNs_ > kLostAfterNs) {
+    restartVio("no output");
+    return;
+  }
+  // Before the first result, tell the flight computer we are starting (5 Hz).
+  if (!haveResult_ && now - lastStatusNs_ > kSec / 5) sendVioStatus(now, pilink::VIO_ST_INIT);
+}
+
+void App::sendVioStatus(int64_t now, uint8_t status) {
+  lastStatusNs_ = now;
+  status_ = status;
+  pilink::Vio m;
+  std::memset(&m, 0, sizeof(m));
+  m.t_us = clock_.valid() ? clock_.piToNano(now) : 0;
+  m.status = status;
+  m.reset_seq = seq_;
+  m.pos_sd = 1e3f;
+  m.vel_sd = 1e3f;
+  m.features = static_cast<uint16_t>(backend_->lastFeatures());
+  uint8_t buf[pilink::kMaxFrame];
+  send(buf, pilink::encodeVio(m, buf, sizeof(buf)));
+}
+
+void App::sendHealth(int64_t now) {
+  healthNs_ = now;
+  pilink::Health h;
+  std::memset(&h, 0, sizeof(h));
+  h.cpu_pct = static_cast<uint8_t>(std::min(100, std::max(0, sys_.cpuPercent())));
+  h.temp_c = static_cast<int8_t>(std::max(-128, std::min(127, sys_.temperatureC())));
+  h.freq_mhz = static_cast<uint16_t>(sys_.freqMhz());
+  h.lag_ms = static_cast<uint16_t>(std::min(lagMaxMs_, 65535));
+  // Frames the camera should have given but VIO did not get.
+  const int expected = running_ && cameraOk_ ? cfg_.fps : 0;
+  h.dropped = static_cast<uint16_t>(std::max(0, expected - framesSec_) + dropped_);
+  h.blade_pct = static_cast<uint8_t>(std::min(100.0f, bladeMax_ * 100.0f));
+  h.recording = rec_.active() ? 1 : 0;
+  h.throttled = static_cast<uint8_t>((sys_.throttled() & 0xF) | ((sys_.throttled() >> 12) & 0xF0));
+  h.mode = static_cast<uint8_t>(quality_);
+  uint8_t buf[pilink::kMaxFrame];
+  send(buf, pilink::encodeHealth(h, buf, sizeof(buf)));
+  lagMaxMs_ = 0;
+  dropped_ = 0;
+  bladeMax_ = 0;
+  framesSec_ = 0;
+}
+
+void App::startRun() {
+  log("RUN: start (quality %s)", quality_ ? "medium" : "light");
+  sys_.setMaxFreqMhz(cfg_.runMaxMhz);
+  if (cfg_.wifiOffInFlight) sys_.setWifi(false);
+  std::string err;
+  if (!cameraOk_) {
+    cameraOk_ = camera_.open(cfg_, &err);
+    if (!cameraOk_) log("camera: %s", err.c_str());
+  }
+  if (cfg_.record) {
+    if (!rec_.start(cfg_.recordDir, cfg_.recordFrames, &err)) log("recorder: %s", err.c_str());
+    else log("recording to %s", rec_.dir().c_str());
+  }
+  if (cameraOk_) {
+    ae_ = ExposureControl();
+    ae_.configure(cfg_.exposure);
+    camera_.setExposure(ae_.exposureUs(), ae_.gain());
+    encTried_ = false;  // the encoder opens on the first frame (needs the real stride)
+    if (!camera_.start(&err)) log("camera: %s", err.c_str());
+  }
+  running_ = true;
+  runStartNs_ = monotonicNs();
+  ++seq_;
+  blade_.reset();
+  haveResult_ = false;
+  pathM_ = 0;
+  lastFrameFedNs_ = lastResultNs_ = 0;
+  if (!backend_->start(quality_, &err)) log("VIO: %s", err.c_str());
+  sendVioStatus(runStartNs_, pilink::VIO_ST_INIT);
+}
+
+void App::stopRun() {
+  if (!running_) return;
+  log("RUN: stop");
+  backend_->stop();
+  camera_.stop();
+  enc_.drain([this](const uint8_t* d, size_t n) { rec_.video(d, n); });
+  enc_.close();
+  rec_.stop();
+  // The flight computer may cut the Pi's power after pi_off_s of ground
+  // idle: get the recording onto the card now.
+  sync();
+  running_ = false;
+  status_ = pilink::VIO_ST_OFF;
+  sendVioStatus(monotonicNs(), pilink::VIO_ST_OFF);
+  if (cfg_.wifiOffInFlight) sys_.setWifi(true);
+  sys_.setMaxFreqMhz(cfg_.standbyMaxMhz);
+}
+
+void App::restartVio(const char* why) {
+  log("VIO restart: %s", why);
+  sendVioStatus(monotonicNs(), pilink::VIO_ST_LOST);
+  backend_->stop();
+  ++seq_;  // new V frame
+  haveResult_ = false;
+  pathM_ = 0;
+  lastFrameFedNs_ = lastResultNs_ = 0;
+  blade_.reset();
+  std::string err;
+  if (!backend_->start(quality_, &err)) log("VIO: %s", err.c_str());
+}
+
+}  // namespace vio

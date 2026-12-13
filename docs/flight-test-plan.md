@@ -40,6 +40,13 @@ the ground station's Manual panel over Wi-Fi.
 - [ ] Pitot: cover the tip, `aszero`; blow into it: airspeed rises.
 - [ ] I2C: wiggle the boom compass lead while watching `sensors`; a
       "compass I2C bus recovered" message is fine, a lost main bus is not.
+- [ ] Pi link ([vio.md](vio.md)): `vio` on the console shows the Pi alive
+      within 30 s of power-on, `clock` at or below 600 MHz and
+      `throttled 0`. Arm with the propeller off: `vio_req 2`, the camera
+      starts, `lag` stays under 100 ms and `dropped 0`; disarm: back to
+      standby and a new folder in `/home/pi/flights`.
+- [ ] Pi power: note `batt_a` with `pi off`, in standby and armed (propeller
+      off); the Pi should add roughly 0.05 A and 0.2 A at 11 V.
 
 ## 3. Bench: outputs
 
@@ -103,6 +110,9 @@ the ground station's Manual panel over Wi-Fi.
    the simulator, not by guessing in the field.
 5. Only then a full autonomous **circuit** (mission 3), over a large field:
    it will not land on the strip (no GPS; see takeoff-landing.md).
+6. Every flight records the camera and IMU on the Pi. Replay the recordings
+   through Basalt on a PC, and compare the `$NAV` track with what you saw,
+   before the guidance is allowed to steer by it (phases 5–6 of the VIO plan).
 
 ## Field rules
 

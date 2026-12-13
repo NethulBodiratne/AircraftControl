@@ -11,6 +11,7 @@ down with the motor off.
 | Compass | QMC5883L or QMC5883P inside the tail boom, on its own I2C bus | the ICM‑20948's built‑in AK09916 | yes |
 | Static pressure (altitude) | BMP280 at 0x77 on a static port | BMP280 on the pitot tube, minus the dynamic pressure | same chip, separate sensor |
 | Airspeed | BMP280 (pitot) − BMP280 (static) | none: flies on pitch and throttle | — |
+| Static pressure, both barometers lost | — | VIO height from the Pi (`vio_use_alt 1`), held by the IMU | yes: camera |
 | Height near the ground | VL53L1X, cross-checked against the barometer | barometer + touchdown detection | yes |
 | Thrust | motor + ESC | none: current check → abort on the ground, glide down in the air | — |
 | Flight computer | Nano ESP32 | none: task watchdog → restart → motor-off glide-down | — |
@@ -42,6 +43,15 @@ total pressure minus the last known dynamic pressure. Altitude keeps working,
 the plane does not go into the emergency landing it would otherwise do, and
 `BARO_BACKUP` is set. Airspeed is lost at that moment (it needs both), so the
 controller flies on pitch, like a plane without a pitot.
+
+With VIO running (`docs/vio.md`) the barometers have a third backup: the
+height VIO measures from the camera and the IMU. It is used (a) when the
+pitot barometer stands in for the static one but there is no airspeed to
+subtract (it then reads several metres low), and (b) when both barometers
+are gone: the plane keeps flying the mission on VIO height instead of going
+into the emergency landing. With `vio_enable 2` the plane may even take off
+with no barometer at all, but only once VIO reports a height on the roll;
+otherwise the take-off is aborted at 95 % of VR (`EV_TO_NO_HEIGHT`).
 
 **Compass.** Both compasses are corrected for hard iron (offset), soft iron
 (per-axis scale) and battery current (gauss per ampere), then:

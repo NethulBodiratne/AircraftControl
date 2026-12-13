@@ -1,0 +1,169 @@
+# Camera navigation (visual-inertial odometry)
+
+The Pi Zero 2 W in the canopy runs **Basalt** monocular-inertial VIO on the
+Camera Module 3 Wide, fed with the flight controller's IMU. The flight
+controller turns the VIO output into a position, ground velocity, wind and
+height estimate with its own navigation filter. No GPS, no optical-flow
+sensor and no extra IMU are used; the barometers, the rangefinder, the pitot
+and the compasses help when they work, but VIO runs without them.
+
+The full plan, with the accuracy estimates and the test phases, is the
+"AircraftControl – visual-inertial navigation plan" document. This page is
+what is built and how to use it.
+
+```
+ Nano ESP32 (flight controller)                Pi Zero 2 W (pi/vio)
+ ─────────────────────────────                 ─────────────────────
+ IMU 200 Hz ─────────── IMU frames ──────────▶ clock sync ─▶ Basalt ◀─ camera 20 fps
+ phase, arming, quality ─ STATE 5 Hz ────────▶ start/stop,             (376×240 grey,
+                                                power, restart           blade mask,
+ nav filter (50 Hz) ◀──── VIO 20 Hz ─────────── pose, velocity          manual exposure)
+   position, wind,  ◀──── HEALTH 1 Hz ──────── CPU, lag, drops ──▶ recorder (SD card):
+   VIO scale/heading                                                  EuRoC frames + IMU,
+ altitude estimator ◀─ VIO height (no baro)                          H.264 flight video
+ telemetry: $NAV, $PI ─▶ ground station
+```
+
+## What runs where
+
+| Part | Code | Notes |
+|---|---|---|
+| Link protocol | `firmware/AircraftControl/src/core/pilink.{h,cpp}` | Binary frames `A5 5A type len payload CRC16`. Shared by the firmware and the Pi program. |
+| Navigation filter | `core/nav_filter.{h,cpp}` | 7 states: north/east position, air speed, wind north/east, VIO heading offset, VIO scale. Fixed-wing model (velocity = air speed along the heading + wind). Delayed VIO frames are applied at their own time from a 32-entry history. |
+| Flight controller glue | `core/flight_controller.cpp` (`runNav`, `piState`) | Decides when the Pi runs, uses VIO height when the barometers cannot, arming checks. |
+| Firmware UART | `app.cpp` (`piService`) | Pi on Nano A0 (TX) / D0 (RX), 460800 baud. |
+| Pi program | `pi/vio` | C++17: libcamera capture, blade mask, exposure, Basalt, clock sync, recorder, H.264 video, power control. |
+| Simulation | `sim/vio_sim.py`, `sim/sil.py --vio` | A simulated Pi with realistic VIO errors in the JSBSim runs; 8 regression scenarios. |
+
+## Low power
+
+The Pi is the biggest electrical load after the motor and servos, so it only
+works hard while the plane is armed:
+
+| Flight controller state | Pi | Camera | VIO | Estimated Pi power (5 V side) |
+|---|---|---|---|---|
+| Ground idle longer than `pi_off_s` (120 s) | **off** (D2 power switch) | off | off | 0 |
+| On the ground, not armed (`VIO_STANDBY`) | idle, CPU capped at 600 MHz, wakes once a second | off | off | ~0.45–0.6 W (Wi-Fi on), ~0.35–0.45 W (Wi-Fi off) |
+| Arming to disarm (`VIO_RUN`) | 2 Basalt threads, CPU capped at 1000 MHz | 20 fps | light | ~1.5–2.1 W |
+| `vio_enable 0` | idle or off | off | off | as standby; the IMU stream and `$NAV`/`$PI` are not sent |
+
+Everything else that saves power:
+
+* **Light Basalt by default** (`vio_quality 2` = auto): about 50 features,
+  a 3-frame window. Medium (about 100 features) only switches in while
+  fewer than 2 × `vio_min_features` are tracked, and back to light above
+  4 × (`vio_quality 0` forces light always).
+* **Small image**: the ISP scales the binned sensor mode down to 376 × 240
+  greyscale; the CPU never touches a full-size frame. The flight video goes
+  to the hardware H.264 encoder; the CPU only copies it.
+* **CPU clock caps** (`standby_max_mhz`, `run_max_mhz`) with an on-demand
+  governor: the clock drops between frames. Lower `run_max_mhz` in phase 4
+  until `$PI` shows lag or dropped frames, then step back up.
+* **No busy loops**: the program sleeps in `poll()` and wakes on a UART byte,
+  a camera frame or the encoder; idle it wakes once a second.
+* **The flight controller sends nothing** while the Pi is off, and sends IMU
+  samples only in `VIO_RUN`.
+* **OS set-up** (`pi/vio/scripts/setup-pi.sh`): Bluetooth, HDMI, audio, the
+  activity LED and unused services off; the journal in RAM; optional
+  `--no-wifi` (or `wifi_off_in_flight 1` to switch Wi-Fi off only from arming
+  to disarm, keeping SSH on the ground).
+* **Optional savings** at the cost of features: `video 0` (no flight video,
+  ~0.15–0.25 W), `record_frames 0` (no replay data), `fps 15` (less CPU; VIO
+  is less robust in fast turns).
+
+The power figures above are estimates from published Pi Zero 2 W
+measurements, not measured on this aircraft yet. Measure them in phase 4:
+with the plane on the bench and the INA226 fitted, compare `batt_a` with
+`pi off`, in standby and in `VIO_RUN` (arm with the propeller off). On a
+1000 mAh 3S pack (11.1 Wh) 2 W is about 18 % of the energy per hour; the
+motor in cruise uses roughly 20–30 times more, so the Pi costs about 1–2
+minutes of a 15-minute flight.
+
+## Parameters (flight controller)
+
+| Name | Default | Meaning |
+|---|---|---|
+| `vio_enable` | 1 | 0 off (camera never on), 1 use when available, 2 required to arm |
+| `vio_quality` | 2 | 0 light (least power), 1 medium, 2 auto |
+| `vio_min_features` | 15 | frames with fewer tracked features are not used |
+| `vio_timeout_ms` | 500 | no usable VIO for this long = VIO lost (dead reckoning on air speed and the wind estimate) |
+| `vio_max_pos_sd_m` | 30 | position uncertainty above this = position lost |
+| `vio_use_alt` | 1 | fly on VIO height when no barometer works |
+| `mag_blend_tau_s` | 120 | how slowly the compass pulls the VIO heading (VIO is smooth, the compass is absolute) |
+| `pi_baud` | 460800 | link speed; must match `baud` in the Pi's config (restart to apply) |
+
+Adding these parameters changed the stored parameter layout: after the
+update the board starts from defaults once, so set your calibrated values
+again (or load a saved parameter file from the ground station).
+
+## What the navigation filter uses
+
+| Sensor | Used for | Without it |
+|---|---|---|
+| VIO velocity (V frame) | position, ground speed, wind | dead reckoning: air speed along the heading + last wind; `NAV` mode 2, then 3 (lost) once `pos_sd` passes `vio_max_pos_sd_m` |
+| Heading (gyro + compass) | VIO-to-north angle (VIO's own yaw drifts slowly) | gyro heading only: the whole map turns slowly; fine for a circuit, not for a far waypoint |
+| Pitot air speed | air speed state, wind | air speed is estimated from VIO and the heading |
+| Barometer climb rate | VIO scale (monocular VIO has a scale error of a few %) | the scale is frozen at 1 (distances a few % off) |
+| Take-off roll distance | position on the roll | — |
+| VIO height | height when the barometers cannot (see [redundancy.md](redundancy.md)) | — |
+| Rangefinder | ground height near the ground (unchanged) | — |
+| Position fixes (`FIX`) | pull the position back near the take-off area | (place recognition on the Pi is not written yet) |
+
+## Pi program
+
+```
+pi/vio/
+  src/app.cpp          poll() loop: link, run/standby, VIO output, health
+  src/camera.cpp       libcamera: 376×240 grey for VIO (+1280×720 for video), locked focus, manual exposure
+  src/blade_mask.cpp   propeller blades (the camera looks through the prop) → background
+  src/exposure.h       short exposures (≤ 2 ms), metered on the ground, not the sky
+  src/clock_sync.h     Nano time → Pi time from the IMU frames (minimum one-way delay, 2 s window)
+  src/backend_basalt.cpp   Basalt light/medium; backend_null.cpp when built without Basalt
+  src/recorder.cpp     one folder per flight: EuRoC layout (replay in Basalt), vio.csv, state.csv, video.h264
+  src/encoder.cpp      Pi hardware H.264 encoder (/dev/video11)
+  src/system.cpp       CPU %, temperature, clock, throttle flags; clock cap; Wi-Fi rfkill
+  config/aircraft-vio.conf   every setting with its default
+  scripts/setup-pi.sh  low-power OS set-up + service install
+  scripts/build-pi.sh  build for the Pi in an arm64 container on a PC (Basalt is too big to compile on 512 MB)
+  systemd/aircraft-vio.service
+  tests/test_pi.cpp    clock sync, blade mask, exposure, frames, config, recorder, link over a pty
+```
+
+Build and test on a PC (no Basalt, camera code compiled):
+
+```bash
+cmake -S pi/vio -B pi/vio/build && cmake --build pi/vio/build -j && ctest --test-dir pi/vio/build
+```
+
+For the Pi: `sh pi/vio/scripts/build-pi.sh` on a PC with Docker, copy the
+`pi/vio` folder to the Pi, then `sudo sh pi/vio/scripts/setup-pi.sh` and
+reboot. Put the camera-IMU calibration at `/home/pi/aircraft-vio/calib.json`
+(phase 3). Without it the program still records but VIO does not start. Logs:
+`journalctl -u aircraft-vio`.
+
+### How the Pi decides what to do
+
+* `STATE` with `vio_req RUN` (from arming): CPU cap up, optionally Wi-Fi off,
+  camera on, recording on, Basalt started; `VIO` frames with status `INIT`
+  until Basalt initialises (it needs the motion of the take-off roll).
+* `vio_req STANDBY`/`OFF` (disarmed): everything stops, files are flushed
+  (`sync`), the CPU cap goes back down.
+* `reset_seq` changes, or the flight controller switches light ↔ medium:
+  Basalt restarts and the `reset_seq` it reports goes up (a new VIO frame;
+  the navigation filter re-learns the heading offset and keeps its position).
+* No output for 1.5 s while frames go in, or a speed above 80 m/s: VIO is
+  reported `LOST` and restarted the same way.
+* No `STATE` for 10 s while running: the Pi stops on its own.
+
+## Still to do
+
+* **Steering by the estimate** (phase 6): waypoints, return to the strip,
+  a geofence. The estimate is flown in the simulator and shown on the ground
+  station, but the guidance does not use it yet.
+* **Place recognition** on the Pi for `FIX` frames (the protocol and the
+  filter support them; the Pi does not send any yet).
+* **Hardware**: the Basalt backend compiles against Basalt's headers but has
+  not run on the Pi; the blade-mask thresholds, exposure limits and clock
+  caps need tuning on the real aircraft (phases 1–4 of the plan).
+* **Covariance**: Basalt's own uncertainty is not read (it costs CPU); the
+  Pi reports a drift model (0.3 m + 2 % of the path) as `pos_sd`.

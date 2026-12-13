@@ -1,0 +1,32 @@
+// encoder.h - Flight video through the Pi's hardware H.264 encoder
+// (V4L2 memory-to-memory device /dev/video11). The CPU only copies each
+// frame into the encoder's buffer; the encoding is done by the VideoCore.
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace vio {
+
+class H264Encoder {
+ public:
+  ~H264Encoder() { close(); }
+  bool open(int width, int height, int stride, size_t frameBytes, int fps, int kbps, std::string* err);
+  void close();
+  bool isOpen() const { return fd_ >= 0; }
+  int fd() const { return fd_; }
+  // Copies one YUV420 frame in; false if no input buffer is free (frame dropped).
+  bool encode(const uint8_t* yuv, size_t n, int64_t tNs);
+  // Hands every finished piece of the H.264 stream to sink.
+  void drain(const std::function<void(const uint8_t*, size_t)>& sink);
+
+ private:
+  struct Buf { void* p; size_t len; bool free; };
+  int fd_ = -1;
+  std::vector<Buf> in_, out_;
+  size_t frameBytes_ = 0;
+};
+
+}  // namespace vio
