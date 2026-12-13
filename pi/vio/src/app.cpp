@@ -41,6 +41,7 @@ bool App::open(std::string* err) {
   if (!uart_.open(cfg_.uart, cfg_.baud, err)) return false;
   std::string cerr;
   cameraOk_ = camera_.open(cfg_, &cerr);
+  cameraTriedNs_ = monotonicNs();
   if (!cameraOk_) log("camera not available yet: %s", cerr.c_str());
   sys_.setMaxFreqMhz(cfg_.standbyMaxMhz);
   log("ready: uart %s at %d, backend %s", cfg_.uart.c_str(), cfg_.baud, backend_->name());
@@ -276,7 +277,10 @@ void App::startRun() {
   sys_.setMaxFreqMhz(cfg_.runMaxMhz);
   if (cfg_.wifiOffInFlight) sys_.setWifi(false);
   std::string err;
-  if (!cameraOk_) {
+  // Opening the camera blocks for about a second, while IMU bytes pile up
+  // in the UART buffer: retry a missing camera at most every 30 s.
+  if (!cameraOk_ && monotonicNs() - cameraTriedNs_ > 30 * kSec) {
+    cameraTriedNs_ = monotonicNs();
     cameraOk_ = camera_.open(cfg_, &err);
     if (!cameraOk_) log("camera: %s", err.c_str());
   }

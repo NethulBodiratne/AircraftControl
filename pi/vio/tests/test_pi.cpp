@@ -282,7 +282,8 @@ static void testLink() {
   st.vio_req = pilink::VIO_STANDBY;
   st.armed = 0;
   if (write(master, frame, pilink::encodeState(st, frame, sizeof(frame))) < 0) {}
-  pump(300);
+  // A slow machine may still be busy starting the run: allow up to 5 s.
+  for (int k = 0; k < 50 && (app.running() || vioOff == 0); ++k) pump(100);
   CHECK(!app.running());
   CHECK(vioOff >= 1);
   app.stop();

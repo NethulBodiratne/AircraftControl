@@ -57,6 +57,7 @@ class App {
   Camera camera_;
   bool cameraOk_ = false;
   bool encTried_ = false;
+  int64_t cameraTriedNs_ = 0;
   H264Encoder enc_;
   std::unique_ptr<VioBackend> backend_;
   Recorder rec_;
