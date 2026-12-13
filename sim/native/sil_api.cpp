@@ -144,6 +144,12 @@ FC_EXPORT int fc_tlm_frame(void* h, int msg, const FcSensorFrame* f,
       return static_cast<int>(tlm::encodeTko(buf, c, st, s->fc.takeoff(),
                                              s->fc.params().runway_length_m,
                                              s->fc.params().fbw_mode));
+    case tlm::MSG_NAV: return static_cast<int>(tlm::encodeNav(buf, c, st, s->fc.nav()));
+    case tlm::MSG_PI: {
+      pilink::State ps;
+      s->fc.piState(&ps);
+      return static_cast<int>(tlm::encodePi(buf, c, st, s->fc.piHealth(), s->fc.piAlive(), ps.vio_req));
+    }
     default: return 0;
   }
 }
@@ -201,4 +207,63 @@ FC_EXPORT int fc_request_magmot(void* h, int start) {
 
 FC_EXPORT void fc_request_disarm(void* h, int force) {
   static_cast<Sim*>(h)->fc.requestDisarm(force != 0);
+}
+
+// ---------------------------------------------------------------------------
+// Simulated Pi Zero (sim/vio_sim.py): VIO results and health go in exactly as
+// the firmware hands them over from the UART; the state the firmware would
+// send to the Pi comes out.
+// ---------------------------------------------------------------------------
+FC_EXPORT void fc_push_vio(void* h, uint32_t t_us, const float* pos, const float* vel, float yaw,
+                           float pos_sd, float vel_sd, int features, int status, int reset_seq) {
+  pilink::Vio m;
+  memset(&m, 0, sizeof(m));
+  m.t_us = t_us;
+  for (int i = 0; i < 3; ++i) { m.pos[i] = pos[i]; m.vel[i] = vel[i]; }
+  m.yaw_rad = yaw;
+  m.pos_sd = pos_sd;
+  m.vel_sd = vel_sd;
+  m.features = static_cast<uint16_t>(features);
+  m.status = static_cast<uint8_t>(status);
+  m.reset_seq = static_cast<uint8_t>(reset_seq);
+  static_cast<Sim*>(h)->fc.pushVio(m);
+}
+
+FC_EXPORT void fc_push_fix(void* h, uint32_t t_us, const float* pos, float sd, int reset_seq) {
+  pilink::Fix m;
+  m.t_us = t_us;
+  for (int i = 0; i < 3; ++i) m.pos[i] = pos[i];
+  m.sd = sd;
+  m.reset_seq = static_cast<uint8_t>(reset_seq);
+  static_cast<Sim*>(h)->fc.pushFix(m);
+}
+
+FC_EXPORT void fc_push_pi_health(void* h, int cpu, int temp, int freq, int lag, int mode) {
+  pilink::Health m;
+  memset(&m, 0, sizeof(m));
+  m.cpu_pct = static_cast<uint8_t>(cpu);
+  m.temp_c = static_cast<int8_t>(temp);
+  m.freq_mhz = static_cast<uint16_t>(freq);
+  m.lag_ms = static_cast<uint16_t>(lag);
+  m.mode = static_cast<uint8_t>(mode);
+  static_cast<Sim*>(h)->fc.pushPiHealth(m);
+}
+
+// vio_req, quality and reset_seq of the state the firmware sends the Pi.
+FC_EXPORT int fc_pi_state(void* h, int* quality, int* reset_seq) {
+  pilink::State st;
+  static_cast<Sim*>(h)->fc.piState(&st);
+  if (quality) *quality = st.quality;
+  if (reset_seq) *reset_seq = st.reset_seq;
+  return st.vio_req;
+}
+
+// Navigation output: mode, pN, pE, vN, vE, wN, wE, va, a, s, posSd, height,
+// heightOk, features, vioStatus, rejects (16 floats).
+FC_EXPORT void fc_nav(void* h, float* o) {
+  const fc::NavOutput& n = static_cast<Sim*>(h)->fc.nav();
+  const float v[16] = {static_cast<float>(n.mode), n.pN, n.pE, n.vN, n.vE, n.wN, n.wE, n.va, n.a, n.s,
+                       n.posSd, n.height, n.heightOk ? 1.0f : 0.0f, static_cast<float>(n.features),
+                       static_cast<float>(n.vioStatus), static_cast<float>(n.rejects)};
+  for (int i = 0; i < 16; ++i) o[i] = v[i];
 }

@@ -390,6 +390,12 @@ def run(args):
     crash_reported = False
 
     sensors = Sensors(rng, args)
+    pi = None
+    if args.vio:
+        from vio_sim import SimPi
+        pi = SimPi(random.Random(args.seed + 7), args)
+    elif not any(s.strip().startswith("vio_enable") for s in (args.set or [])):
+        core.set_param("vio_enable", 0)   # no Pi in this run
     battery = Battery(args.battery_mah)
     failures = parse_failures(args.fail)
     frame = SensorFrame()
@@ -418,8 +424,9 @@ def run(args):
     prev_wow = True
     disarmed_after_mission = False
     saw_mission_done = False
-    start_ne = (fdm["position/distance-from-start-lat-mt"],
-                fdm["position/distance-from-start-lon-mt"])
+    # True position north/east of the start, integrated from the NED
+    # velocity (JSBSim's distance-from-start properties are unsigned).
+    true_ne = [0.0, 0.0]
     wall0 = time.time()
     out = core.out
     st = core.status
@@ -450,6 +457,8 @@ def run(args):
                 frame.rc_us[2] = 1600 if manual else 1000
             was_armed = bool(out.armed)
             out, st = core.step(frame, int(t * 1e6) + 1000)
+            if pi:
+                pi.step(t, fdm, core, failures, true_ne, ac, args.runway_heading, int(t * 1e6) + 1000)
             for ev in core.events():
                 events.append(ev)
                 if bridge:
@@ -496,8 +505,7 @@ def run(args):
                 disarmed_after_mission = True
 
             if (k // steps_per_ctrl) % log_every == 0:
-                n_m = fdm["position/distance-from-start-lat-mt"] - start_ne[0]
-                e_m = fdm["position/distance-from-start-lon-mt"] - start_ne[1]
+                n_m, e_m = true_ne
                 rows.append({
                     "t": round(t, 3),
                     "phase": PHASES[st.phase] if st.phase < len(PHASES) else "?",
@@ -521,9 +529,18 @@ def run(args):
                     "battery_v": frame.battery_v,
                     "faults": "|".join(fault_names(st.faults)),
                 })
+                if pi:
+                    nv = core.nav()
+                    rows[-1].update({"nav_mode": int(nv["mode"]), "nav_n": nv["pn"], "nav_e": nv["pe"],
+                                     "nav_sd": nv["pos_sd"], "nav_wn": nv["wn"], "nav_we": nv["we"],
+                                     "nav_h": nv["height"] if nv["height_ok"] else float("nan"),
+                                     "nav_features": int(nv["features"])})
+                    rows[-1]["airborne"] = int(st.airborne)
 
         # ---- physics ----
         fdm.run()
+        true_ne[0] += fdm["velocities/v-north-fps"] * FT * dt_fdm
+        true_ne[1] += fdm["velocities/v-east-fps"] * FT * dt_fdm
         t += dt_fdm
         k += 1
 
@@ -614,6 +631,30 @@ def run(args):
         "max_alt_est_err_m": worst("alt_true", "alt_est"),
         "faults_at_end": rows[-1]["faults"] if rows else "",
     }
+    if pi:
+        # Navigation is in the flight software's own heading frame (compass
+        # or gyro). Compare it with the truth turned by the mean heading
+        # error, which is what flying back to the start depends on.
+        air_nav = [r for r in rows if r.get("airborne") and r.get("nav_mode") in (1, 2)]
+        if air_nav:
+            sx = sum(math.sin(math.radians(r["yaw_est"] - r["yaw_true"])) for r in air_nav)
+            cx = sum(math.cos(math.radians(r["yaw_est"] - r["yaw_true"])) for r in air_nav)
+            beta = math.atan2(sx, cx)
+            cb, sb = math.cos(beta), math.sin(beta)
+            def nav_err(r):
+                tn = cb * r["north_m"] - sb * r["east_m"]
+                te = sb * r["north_m"] + cb * r["east_m"]
+                return math.hypot(r["nav_n"] - tn, r["nav_e"] - te)
+            errs = [nav_err(r) for r in air_nav]
+            last = air_nav[-1]
+            result.update({
+                "nav_max_err_m": max(errs), "nav_end_err_m": errs[-1],
+                "nav_heading_offset_deg": math.degrees(beta),
+                "nav_end_mode": last["nav_mode"], "nav_end_sd_m": last["nav_sd"],
+                "vio_frames": pi.frames,
+            })
+        else:
+            result.update({"nav_max_err_m": None, "nav_end_err_m": None, "vio_frames": pi.frames})
     return result, rows, events
 
 
@@ -706,6 +747,15 @@ def build_parser():
                     help="leave out the boom compass (heading from the gyro only)")
     ap.add_argument("--no-pitot", dest="pitot_baro", action="store_false",
                     help="leave out the pitot barometer (two-barometer airspeed, on by default)")
+    ap.add_argument("--vio", action="store_true",
+                    help="simulate the Pi Zero running VIO (sim/vio_sim.py)")
+    ap.add_argument("--vio-outage", type=float, default=15.0,
+                    help="seconds VIO stays lost after --fail vio@T")
+    ap.add_argument("--vio-fix", action="store_true",
+                    help="the simulated Pi recognises the take-off area and sends position fixes")
+    ap.add_argument("--vio-scale-err", type=float, default=0.03, help="1-sigma VIO scale error")
+    ap.add_argument("--vio-yaw-drift", type=float, default=1.0, help="1-sigma VIO heading drift, deg/min")
+    ap.add_argument("--vio-features", type=int, default=80, help="features tracked by the simulated VIO")
     ap.add_argument("--duration", type=float, default=150.0)
     ap.add_argument("--arm-at", type=float, default=4.0,
                     help="time the arm switch is turned on (s)")

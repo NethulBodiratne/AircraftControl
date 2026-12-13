@@ -74,6 +74,14 @@ int main() {
   ti.speeds.accel0 = 8.3f; ti.speeds.distRequired = 7.6f; ti.speeds.runwayOk = true;
   ti.rollSpeed = 5.5f; ti.rollDist = 3.1f; ti.gear = 4; ti.gearPos = 255; ti.touchdownVz = -0.12f; ti.fbwStab = 1; ti.accelRatio = 0.93f;
   tlm::encodeTko(buf, sizeof(buf), st, ti, 10.0f, 1.0f); fputs(buf, stdout);
+  fc::NavOutput nv;
+  memset(&nv, 0, sizeof(nv));
+  nv.mode = fc::NAV_VIO; nv.pN = -123.4f; nv.pE = 56.7f; nv.vN = 11.2f; nv.vE = -3.4f;
+  nv.wN = 2.5f; nv.wE = -1.5f; nv.va = 12.1f; nv.a = 0.5f; nv.s = 1.023f; nv.posSd = 7.8f;
+  nv.height = 8.4f; nv.heightOk = true; nv.features = 64; nv.vioStatus = 2; nv.vioAgeMs = 40; nv.rejects = 3;
+  tlm::encodeNav(buf, sizeof(buf), st, nv); fputs(buf, stdout);
+  pilink::Health ph = {47, 61, 700, 52, 1, 9, 1, 0x05, 0};
+  tlm::encodePi(buf, sizeof(buf), st, ph, true, 2); fputs(buf, stdout);
   tlm::encodeEvt(buf, sizeof(buf), st.time_ms, 1, "BATTERY LOW 10.4"); fputs(buf, stdout);
   tlm::encodeAck(buf, sizeof(buf), "mission 3", true, "mission 3"); fputs(buf, stdout);
   fputs("END\n", stdout);

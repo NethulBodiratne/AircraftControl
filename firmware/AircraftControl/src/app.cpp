@@ -13,6 +13,7 @@
 #include "core/fc_math.h"
 #include "core/flight_controller.h"
 #include "core/mixer.h"
+#include "core/pilink.h"
 #include "hal/airspeed_ms4525.h"
 #include "hal/bus.h"
 #include "hal/baro_bmp280.h"
@@ -48,6 +49,17 @@ hal::BaroStatic gBaro;       // BMP581, or a BMP280 at 0x77
 hal::PowerIna226 gIna;        // optional I2C current / voltage monitor
 bool gInaPresent = false;
 bool gPiOn = true;            // Pi Zero 5 V switch (PIN_PI_POWER)
+// Pi link (visual-inertial navigation, pi/vio): UART to the Pi's GPIO14/15.
+#if PI_LINK && defined(ARDUINO_ARCH_ESP32)
+#define HAS_PI_LINK 1
+HardwareSerial gPiSerial(TELEM_UART == 1 ? 2 : 1);
+pilink::Parser gPiParser;
+uint32_t gPiStateMs = 0;
+uint32_t gPiImuDrops = 0;     // IMU frames not sent: UART buffer full
+#else
+#define HAS_PI_LINK 0
+#endif
+uint32_t gImuReadUs = 0;      // when the main IMU was read this cycle
 uint32_t gIdleSinceMs = 0;
 uint16_t gRangeHz = 0;
 hal::Rangefinder gRange;
@@ -284,6 +296,7 @@ void updatePowerSwitches(bool idle) {
 // Inputs
 // --------------------------------------------------------------------------
 float readBatteryVolts() {
+  if (PIN_BATTERY < 0) return 0.0f;  // no divider fitted (INA226 only)
 #if defined(ARDUINO_ARCH_ESP32)
   const float pinV = analogReadMilliVolts(PIN_BATTERY) * 0.001f;
 #else
@@ -329,6 +342,7 @@ uint8_t readMissionSwitches() {
 
 void readSensors() {
   // IMU every cycle.
+  gImuReadUs = micros();
   gFrame.imu_new = gImu.read(gFrame.gyro, gFrame.accel) ? 1 : 0;
   gFrame.imu_ok = gImu.ok() ? 1 : 0;
 
@@ -617,6 +631,19 @@ void pollTelemetry() {
       n = tlm::encodeRed(buf, sizeof(buf), s, gFc.redundancy(), gFc.params().as_src);
       break;
 #endif
+#if FC_NAV
+    // Nothing to say about navigation or the Pi with VIO switched off.
+    case tlm::MSG_NAV:
+      if (gFc.params().vio_enable > 0.5f) n = tlm::encodeNav(buf, sizeof(buf), s, gFc.nav());
+      break;
+    case tlm::MSG_PI:
+      if (gFc.params().vio_enable > 0.5f) {
+        pilink::State ps;
+        gFc.piState(&ps);
+        n = tlm::encodePi(buf, sizeof(buf), s, gFc.piHealth(), gFc.piAlive(), ps.vio_req);
+      }
+      break;
+#endif
     default: break;
   }
   sendTelemetryFrame(buf, n, false);
@@ -726,6 +753,7 @@ void printHelp() {
   Serial.println(F("  gear up|down                 retractable gear (manual flying)"));
   Serial.println(F("  gear cal                     calibrate the gear servo feedback (bench)"));
   Serial.println(F("  pi on|off                    switch the Pi Zero's 5 V (PIN_PI_POWER)"));
+  Serial.println(F("  vio                          Pi and visual-inertial navigation status"));
   Serial.println(F("  fbw stab|direct              manual flying: stabilized or direct"));
 #if FC_REDUNDANCY
   Serial.println(F("  magcal start|stop            compass calibration (turn the plane around)"));
@@ -815,6 +843,29 @@ void handleCommand(char* line) {
       gAszeroUntilMs = millis() + 3000;
       Serial.println(F("zeroing airspeed for 3 s - keep wind off the pitot"));
     }
+  } else if (!strcmp(cmd, "vio")) {
+#if FC_NAV
+    const pilink::Health& h = gFc.piHealth();
+    Serial.print(F("Pi ")); Serial.print(gFc.piAlive() ? F("alive") : F("not heard"));
+    Serial.print(F("  cpu ")); Serial.print(h.cpu_pct); Serial.print(F("%  temp "));
+    Serial.print(h.temp_c); Serial.print(F(" C  clock ")); Serial.print(h.freq_mhz);
+    Serial.print(F(" MHz  lag ")); Serial.print(h.lag_ms); Serial.print(F(" ms  blades "));
+    Serial.print(h.blade_pct); Serial.print(F("%  throttled 0x")); Serial.println(h.throttled, HEX);
+    const fc::NavOutput& o = gFc.nav();
+    Serial.print(F("nav mode ")); Serial.print(o.mode);
+    Serial.print(F("  pos ")); Serial.print(o.pN, 1); Serial.print(' '); Serial.print(o.pE, 1);
+    Serial.print(F(" m sd ")); Serial.print(o.posSd, 1);
+    Serial.print(F("  wind ")); Serial.print(o.wN, 1); Serial.print(' '); Serial.print(o.wE, 1);
+    Serial.print(F("  features ")); Serial.print(o.features);
+    Serial.print(F("  status ")); Serial.println(o.vioStatus);
+#if HAS_PI_LINK
+    Serial.print(F("link: frames ")); Serial.print(gPiParser.frames());
+    Serial.print(F("  crc errors ")); Serial.print(gPiParser.crcErrors());
+    Serial.print(F("  IMU drops ")); Serial.println(gPiImuDrops);
+#endif
+#else
+    Serial.println(F("no VIO on this board"));
+#endif
   } else if (!strcmp(cmd, "pi") && a1) {
     if (PIN_PI_POWER < 0) Serial.println(F("no Pi power switch (PIN_PI_POWER)"));
     else setPiPower(!strcmp(a1, "on"));
@@ -1100,6 +1151,13 @@ void setup() {
     gFc.applyParams();
     Serial.println(F("parameters loaded from flash"));
   }
+#if HAS_PI_LINK
+  // Pi link: large enough buffers that a VIO burst or a busy cycle never
+  // blocks the control loop.
+  gPiSerial.setRxBufferSize(1024);
+  gPiSerial.setTxBufferSize(512);
+  gPiSerial.begin(static_cast<uint32_t>(gFc.params().pi_baud), SERIAL_8N1, PIN_PI_RX, PIN_PI_TX);
+#endif
   // Now the ESC knows what "off" is: start its pulses there.
   gServos.attach(fc::SERVO_ESC, PIN_ESC, fc::escPulse(gFc.params(), 0.0f));
   if (gFc.params().esc_3d > 0.5f) Serial.println(F("ESC: bidirectional (centre pulse = stop)"));
@@ -1137,6 +1195,72 @@ void setup() {
   esp_task_wdt_init((kWdtMs + 999) / 1000, true);
 #endif
   esp_task_wdt_add(nullptr);
+#endif
+}
+
+// --------------------------------------------------------------------------
+// Pi link: VIO results in; flight state (5 Hz) and, only while VIO runs, the
+// IMU samples (every cycle) out. Nothing is sent while the Pi is switched
+// off, and the Pi keeps its camera off unless asked to run VIO.
+// --------------------------------------------------------------------------
+void piService() {
+#if HAS_PI_LINK
+  int budget = 512;  // bytes per cycle at most (20 Hz VIO is ~60 bytes a cycle)
+  while (budget-- > 0 && gPiSerial.available() > 0) {
+    if (!gPiParser.feed(static_cast<uint8_t>(gPiSerial.read()))) continue;
+    const uint8_t* p = gPiParser.payload();
+    const size_t n = gPiParser.length();
+    switch (gPiParser.type()) {
+      case pilink::MSG_VIO: {
+        pilink::Vio m;
+        if (pilink::decodeVio(p, n, &m)) gFc.pushVio(m);
+        break;
+      }
+      case pilink::MSG_FIX: {
+        pilink::Fix m;
+        if (pilink::decodeFix(p, n, &m)) gFc.pushFix(m);
+        break;
+      }
+      case pilink::MSG_HEALTH: {
+        pilink::Health m;
+        if (pilink::decodeHealth(p, n, &m)) gFc.pushPiHealth(m);
+        break;
+      }
+      default: break;
+    }
+  }
+  if (!gPiOn || gFc.params().vio_enable < 0.5f) return;
+  pilink::State st;
+  gFc.piState(&st);
+  uint8_t buf[pilink::kMaxFrame];
+  const uint32_t ms = millis();
+  if (ms - gPiStateMs >= 200) {
+    gPiStateMs = ms;
+    const size_t n = pilink::encodeState(st, buf, sizeof(buf));
+    if (n && gPiSerial.availableForWrite() >= static_cast<int>(n)) gPiSerial.write(buf, n);
+  }
+  if (st.vio_req != pilink::VIO_RUN) return;
+  // The IMU VIO uses: the main one, or the backup if the main one failed.
+  pilink::ImuSample im;
+  im.t_us = gImuReadUs;
+  im.flags = 0;
+  bool have = false;
+  if (gFrame.imu_ok && gFrame.imu_new) {
+    for (int i = 0; i < 3; ++i) { im.gyro[i] = gFrame.gyro[i]; im.accel[i] = gFrame.accel[i]; }
+    im.imu_id = 0;
+    have = true;
+  }
+#if FC_REDUNDANCY
+  else if (!gFrame.imu_ok && gFrame.imu2_ok && gFrame.imu2_new) {
+    for (int i = 0; i < 3; ++i) { im.gyro[i] = gFrame.gyro2[i]; im.accel[i] = gFrame.accel2[i]; }
+    im.imu_id = 1;
+    have = true;
+  }
+#endif
+  if (!have) return;
+  const size_t n = pilink::encodeImu(im, buf, sizeof(buf));
+  if (n && gPiSerial.availableForWrite() >= static_cast<int>(n)) gPiSerial.write(buf, n);
+  else ++gPiImuDrops;
 #endif
 }
 
@@ -1222,6 +1346,7 @@ void loop() {
   updatePowerSwitches(idle);
   readSensors();
   gFc.update(gFrame, now, gOut);
+  piService();
   if (gServoTest && !gOut.armed) runServoTest();
   else applyOutputs();
   if (gOut.armed) gServoTest = false;

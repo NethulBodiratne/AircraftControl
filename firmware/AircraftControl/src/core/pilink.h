@@ -1,0 +1,171 @@
+// pilink.h - Binary link between the flight computer (Nano ESP32) and the
+// Pi Zero 2 W that runs visual-inertial odometry (VIO).
+//
+// Plain C++11, no Arduino and no STL: the same file is compiled into the
+// firmware, the PC simulator, the unit tests and the Pi program
+// (pi/vio/), so both ends always agree on the format.
+//
+// Frame:  0xA5 0x5A  type  len  payload[len]  crc16-lo  crc16-hi
+//   crc16 = CRC-16/CCITT-FALSE over type, len and the payload.
+//   Multi-byte fields are little-endian. Floats are IEEE-754 binary32.
+//
+// Clocks: every time stamp on the link is the NANO's microsecond clock
+// (micros(), wraps every 71 minutes). The Nano stamps each IMU sample; the
+// Pi learns the offset to its own clock from the IMU frames' arrival times
+// (lowest one-way delay over a sliding window, see pi/vio/src/clock_sync.h)
+// and converts its camera time stamps back to Nano time before it sends a
+// VIO result. The Nano never has to know the Pi's clock.
+//
+// Low power: the Nano streams IMU samples only while the Pi is asked to run
+// VIO (STATE.vio_req = 2). The Pi keeps its camera off otherwise.
+#ifndef FC_PILINK_H
+#define FC_PILINK_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+namespace pilink {
+
+const uint8_t kSync0 = 0xA5;
+const uint8_t kSync1 = 0x5A;
+const size_t kMaxPayload = 64;
+const size_t kMaxFrame = kMaxPayload + 6;
+
+enum MsgType : uint8_t {
+  MSG_IMU = 0x01,     // Nano -> Pi, 200 Hz while VIO runs
+  MSG_STATE = 0x02,   // Nano -> Pi, 5 Hz
+  MSG_VIO = 0x10,     // Pi -> Nano, at the VIO rate (about 20 Hz)
+  MSG_FIX = 0x11,     // Pi -> Nano, a position fix from place recognition
+  MSG_HEALTH = 0x12,  // Pi -> Nano, 1 Hz
+};
+
+// IMU sample, body FRD axes as used by the flight core (bias NOT removed:
+// the VIO estimates its own bias). Packed as int16 to keep the UART busy
+// for as little time as possible:
+//   gyro  1/4000 rad/s per count  (+-8.19 rad/s = +-469 deg/s)
+//   accel 1/500  m/s^2 per count  (+-65.5 m/s^2 = +-6.7 g)
+// Out-of-range values saturate and set the matching flag bit.
+struct ImuSample {
+  uint32_t t_us;      // Nano time when the sample was read
+  float gyro[3];      // rad/s
+  float accel[3];     // m/s^2 (specific force)
+  uint8_t imu_id;     // 0 = main IMU, 1 = backup
+  uint8_t flags;      // bit0 gyro saturated, bit1 accel saturated (decode only)
+};
+const float kGyroLsb = 1.0f / 4000.0f;
+const float kAccelLsb = 1.0f / 500.0f;
+
+// What the flight computer tells the Pi.
+enum VioRequest : uint8_t {
+  VIO_OFF = 0,      // camera off, nothing running: Pi at idle power
+  VIO_STANDBY = 1,  // program ready, camera off (mission selected, not armed)
+  VIO_RUN = 2,      // camera on, VIO running, IMU streaming, recording on
+};
+struct State {
+  uint32_t t_us;
+  uint8_t phase;          // FcPhase
+  uint8_t vio_req;        // VioRequest
+  uint8_t armed;
+  uint8_t airborne;
+  uint8_t reset_seq;      // incremented to make the Pi restart VIO
+  uint8_t quality;        // 0 = light settings, 1 = medium (more features)
+  float heading_ref_rad;  // runway heading at arming (NED, gyro/compass)
+  float altitude_m;       // fused altitude above take-off, up +
+  float agl_m;            // height above ground (rangefinder when valid), < 0 unknown
+  float throttle;         // 0..1, lets the Pi expect prop blades in view
+};
+
+// VIO status from the Pi.
+enum VioStatus : uint8_t {
+  VIO_ST_OFF = 0,       // not running
+  VIO_ST_INIT = 1,      // started, not yet initialised (needs motion)
+  VIO_ST_OK = 2,        // tracking
+  VIO_ST_DEGRADED = 3,  // tracking with few features
+  VIO_ST_LOST = 4,      // tracking lost; restarting
+};
+
+// Pose and velocity in the VIO frame "V": a fixed, gravity-aligned frame
+// with z DOWN (like NED) whose horizontal axes are turned by an unknown
+// angle from north (the navigation filter estimates that angle). Origin =
+// where VIO started (the plane on the runway). Distances carry VIO's own
+// scale error, also estimated by the filter.
+struct Vio {
+  uint32_t t_us;     // Nano time of the camera frame this result is for
+  float pos[3];      // m, V frame
+  float vel[3];      // m/s, V frame
+  float yaw_rad;     // body heading in the V frame (atan2(y, x) of the nose)
+  float pos_sd;      // m, VIO's own 1-sigma horizontal position uncertainty
+  float vel_sd;      // m/s, 1-sigma velocity uncertainty
+  uint16_t features; // features tracked in this frame
+  uint8_t status;    // VioStatus
+  uint8_t reset_seq; // increments every time VIO restarts (new V frame)
+};
+
+// Position fix: the Pi recognised the take-off area from images it stored
+// on the take-off roll and measured where the plane is relative to the
+// arming point, in the RUNWAY frame "T": x along the runway heading sent in
+// STATE, y to its right, z down, in VIO's metres (same scale as Vio).
+// Independent of VIO restarts.
+struct Fix {
+  uint32_t t_us;
+  float pos[3];
+  float sd;          // m, 1-sigma
+  uint8_t reset_seq; // VIO session that made the fix (informational)
+};
+
+struct Health {
+  uint8_t cpu_pct;      // whole Pi, 0..100
+  int8_t temp_c;        // SoC temperature
+  uint16_t freq_mhz;    // CPU clock now
+  uint16_t lag_ms;      // camera exposure to VIO result, last second, max
+  uint16_t dropped;     // frames skipped in the last second
+  uint8_t blade_pct;    // share of the image masked as propeller blades
+  uint8_t recording;    // 1 = dataset/video recording on
+  uint8_t throttled;    // Pi firmware throttle flags (under-voltage etc.)
+  uint8_t mode;         // 0 light, 1 medium
+};
+
+// ---- encoding (returns the frame length, 0 if buf is too small) ----
+size_t encodeImu(const ImuSample& m, uint8_t* buf, size_t cap);
+size_t encodeState(const State& m, uint8_t* buf, size_t cap);
+size_t encodeVio(const Vio& m, uint8_t* buf, size_t cap);
+size_t encodeFix(const Fix& m, uint8_t* buf, size_t cap);
+size_t encodeHealth(const Health& m, uint8_t* buf, size_t cap);
+
+// ---- decoding a payload of a frame already checked by Parser ----
+bool decodeImu(const uint8_t* p, size_t n, ImuSample* m);
+bool decodeState(const uint8_t* p, size_t n, State* m);
+bool decodeVio(const uint8_t* p, size_t n, Vio* m);
+bool decodeFix(const uint8_t* p, size_t n, Fix* m);
+bool decodeHealth(const uint8_t* p, size_t n, Health* m);
+
+uint16_t crc16(const uint8_t* data, size_t n, uint16_t crc = 0xFFFF);
+
+// Byte-at-a-time frame parser. Resynchronises on the sync bytes after any
+// error. feed() returns true when a complete, CRC-checked frame is ready;
+// type()/payload()/length() are then valid until the next feed().
+class Parser {
+ public:
+  Parser() { reset(); }
+  void reset();
+  bool feed(uint8_t b);
+  uint8_t type() const { return type_; }
+  const uint8_t* payload() const { return buf_; }
+  size_t length() const { return len_; }
+  uint32_t crcErrors() const { return crcErrors_; }
+  uint32_t frames() const { return frames_; }
+
+ private:
+  enum St { S_SYNC0, S_SYNC1, S_TYPE, S_LEN, S_DATA, S_CRC0, S_CRC1 };
+  St st_;
+  uint8_t type_;
+  size_t len_, pos_;
+  uint16_t crc_;
+  uint8_t crcLo_;
+  uint8_t buf_[kMaxPayload];
+  uint32_t crcErrors_, frames_;
+};
+
+}  // namespace pilink
+
+#endif  // FC_PILINK_H

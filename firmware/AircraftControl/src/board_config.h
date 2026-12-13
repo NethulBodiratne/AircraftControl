@@ -29,6 +29,9 @@
 //   * landing-gear servo on D1, its position on A3
 //   * boom compass on its own I2C bus: SDA A6, SCL A7 (Wire1)
 //   * INA226 on I2C, so no analog battery divider or Hall sensor
+//   * Pi link UART (VIO): TX A0 -> Pi RX (GPIO15), RX D0 <- Pi TX (GPIO14);
+//     A0 was the analog battery input and D0 mission switch bit 2, both
+//     unused on the v1 plane (INA226; missions set from the ground station)
 // It is ON by default for the Nano ESP32, so the Arduino IDE builds the
 // flying configuration. For a bare bench board (USB telemetry, RC PPM on
 // D2, everything on one I2C bus) build with -DNANO_ESP32_V1=0.
@@ -54,6 +57,35 @@
 #ifndef PIN_CURRENT
 #define PIN_CURRENT -1
 #endif
+#ifndef PI_LINK
+#define PI_LINK 1
+#endif
+#if PI_LINK
+#ifndef PIN_PI_TX
+#define PIN_PI_TX A0
+#define PIN_PI_RX D0
+#endif
+#ifndef PIN_BATTERY
+#define PIN_BATTERY -1
+#endif
+#ifndef PIN_MISSION_2
+#define PIN_MISSION_2 -1
+#endif
+#endif
+#endif
+
+// ---------------------------------------------------------------------------
+// Pi Zero link for visual-inertial navigation (pi/vio, core/pilink.h): a
+// UART to the Pi's GPIO14/15. PI_LINK 0 = not fitted (the default except
+// on v1). ESP32 boards only.
+#ifndef PI_LINK
+#define PI_LINK 0
+#endif
+#if !PI_LINK || !defined(ARDUINO_ARCH_ESP32)
+#undef PIN_PI_TX
+#undef PIN_PI_RX
+#define PIN_PI_TX -1
+#define PIN_PI_RX -1
 #endif
 
 // ---------------------------------------------------------------------------
@@ -163,7 +195,9 @@
 #define PIN_STATUS_LED   D8
 #define PIN_SERVO_RUD    D9
 #define IMU_CS_PIN       D10  // SPI: D11 MOSI, D12 MISO, D13 SCK
+#ifndef PIN_BATTERY
 #define PIN_BATTERY      A0
+#endif
 #ifndef PIN_CURRENT
 #define PIN_CURRENT      A6   // current sensor output (optional), <= 3.3 V
 #endif
@@ -190,7 +224,9 @@
 #define BOARD_NAME_STR "XIAO ESP32-S3"
 #undef IMU_USE_SPI
 #define IMU_USE_SPI 0
+#ifndef PIN_BATTERY
 #define PIN_BATTERY      D0
+#endif
 #define PIN_CURRENT      -1
 #define PIN_ARM_SWITCH   D1
 #define PIN_PPM          D2
@@ -221,7 +257,9 @@
 #define PIN_STATUS_LED   2    // on-board LED
 #define PIN_ERROR_LED    4
 #define IMU_CS_PIN       5    // SPI: 23 MOSI, 19 MISO, 18 SCK
+#ifndef PIN_BATTERY
 #define PIN_BATTERY      35   // ADC1 (ADC2 does not work with Wi-Fi on)
+#endif
 #define PIN_CURRENT      39   // ADC1, optional current sensor
 #define PIN_MISSION_0    16
 #define PIN_MISSION_1    17

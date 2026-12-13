@@ -32,6 +32,9 @@ class AltitudeEstimator {
   void correctBaro(float pressurePa);
   // Height measured by a downward rangefinder, already tilt-compensated.
   void correctRange(float heightM);
+  // Height from another source (VIO, when no barometer works), at the
+  // barometer's gains.
+  void correctHeight(float heightM) { correct(heightM, kPos_, kVel_, kBias_); }
 
   float altitude() const { return h_; }   // m, up +, above take-off point
   float climbRate() const { return vz_; } // m/s, up +

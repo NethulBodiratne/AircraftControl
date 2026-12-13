@@ -11,6 +11,8 @@
 #include "core/inflight_cal.h"
 #include "core/flight_controller.h"
 #include "core/mixer.h"
+#include "core/nav_filter.h"
+#include "core/pilink.h"
 #include "core/range_geom.h"
 #include "core/params.h"
 #include "core/pid.h"
@@ -806,6 +808,298 @@ static void testRangeGeometry() {
   printf("Range geometry: slant, pitch and roll lever arms compensated\n");
 }
 
+// ---------------------------------------------------------------------------
+static void testPiLink() {
+  printf("Pi link: frames round-trip, parser resyncs and rejects corruption\n");
+  using namespace pilink;
+  uint8_t buf[kMaxFrame];
+  ImuSample im = {123456789u, {0.1f, -2.5f, 9.0f}, {1.0f, -9.81f, 70.0f}, 0, 0};
+  size_t n = encodeImu(im, buf, sizeof(buf));
+  CHECK(n == 4 + 17 + 2);
+  Parser ps;
+  bool got = false;
+  // Leading garbage, including a lone sync byte.
+  const uint8_t junk[] = {0x00, 0xA5, 0x11, 0x5A, 0xA5};
+  for (size_t i = 0; i < sizeof(junk); ++i) CHECK(!ps.feed(junk[i]));
+  for (size_t i = 0; i < n; ++i) got = ps.feed(buf[i]);
+  CHECK(got && ps.type() == MSG_IMU);
+  ImuSample d;
+  CHECK(decodeImu(ps.payload(), ps.length(), &d));
+  CHECK(d.t_us == im.t_us);
+  CHECK_NEAR(d.gyro[0], 0.1f, 0.0003f);
+  CHECK_NEAR(d.gyro[1], -2.5f, 0.0003f);
+  CHECK_NEAR(d.gyro[2], 8.19f, 0.01f);        // saturated
+  CHECK_NEAR(d.accel[1], -9.81f, 0.002f);
+  CHECK_NEAR(d.accel[2], 65.53f, 0.01f);       // saturated
+  CHECK(d.flags == 3);
+
+  Vio v;
+  memset(&v, 0, sizeof(v));
+  v.t_us = 42; v.pos[0] = 1.5f; v.pos[2] = -8.0f; v.vel[1] = 12.25f; v.yaw_rad = -1.0f;
+  v.pos_sd = 2.0f; v.vel_sd = 0.3f; v.features = 77; v.status = VIO_ST_OK; v.reset_seq = 3;
+  n = encodeVio(v, buf, sizeof(buf));
+  got = false;
+  for (size_t i = 0; i < n; ++i) got = ps.feed(buf[i]);
+  Vio vd;
+  CHECK(got && ps.type() == MSG_VIO && decodeVio(ps.payload(), ps.length(), &vd));
+  CHECK(vd.features == 77 && vd.reset_seq == 3 && vd.status == VIO_ST_OK);
+  CHECK(vd.vel[1] == 12.25f && vd.pos[2] == -8.0f && vd.yaw_rad == -1.0f);
+
+  State st;
+  memset(&st, 0, sizeof(st));
+  st.t_us = 7; st.phase = 5; st.vio_req = VIO_RUN; st.armed = 1; st.agl_m = -1.0f; st.heading_ref_rad = 0.5f;
+  n = encodeState(st, buf, sizeof(buf));
+  got = false;
+  for (size_t i = 0; i < n; ++i) got = ps.feed(buf[i]);
+  State sd;
+  CHECK(got && decodeState(ps.payload(), ps.length(), &sd));
+  CHECK(sd.vio_req == VIO_RUN && sd.phase == 5 && sd.agl_m == -1.0f && sd.heading_ref_rad == 0.5f);
+
+  Health h = {55, -3, 600, 48, 2, 12, 1, 0, 1};
+  n = encodeHealth(h, buf, sizeof(buf));
+  got = false;
+  for (size_t i = 0; i < n; ++i) got = ps.feed(buf[i]);
+  Health hd;
+  CHECK(got && decodeHealth(ps.payload(), ps.length(), &hd));
+  CHECK(hd.cpu_pct == 55 && hd.temp_c == -3 && hd.freq_mhz == 600 && hd.blade_pct == 12 && hd.mode == 1);
+
+  Fix f = {9, {1.0f, 2.0f, 3.0f}, 1.5f, 4};
+  n = encodeFix(f, buf, sizeof(buf));
+  got = false;
+  for (size_t i = 0; i < n; ++i) got = ps.feed(buf[i]);
+  Fix fd;
+  CHECK(got && decodeFix(ps.payload(), ps.length(), &fd) && fd.pos[1] == 2.0f && fd.reset_seq == 4);
+
+  // One flipped bit: no frame, and the next good frame still decodes.
+  n = encodeImu(im, buf, sizeof(buf));
+  buf[8] ^= 0x04;
+  const uint32_t errs = ps.crcErrors();
+  got = false;
+  for (size_t i = 0; i < n; ++i) got = got || ps.feed(buf[i]);
+  CHECK(!got && ps.crcErrors() == errs + 1);
+  buf[8] ^= 0x04;
+  got = false;
+  for (size_t i = 0; i < n; ++i) got = ps.feed(buf[i]);
+  CHECK(got);
+  // Too small a buffer: nothing written.
+  CHECK(encodeVio(v, buf, 20) == 0);
+}
+
+// A plane flying a circuit in wind, seen by a simulated VIO with its own
+// heading offset, scale and noise, delivered 60 ms late.
+namespace {
+struct NavSim {
+  float t = 0, pN = 0, pE = 0, hdg = 0.3f;
+  float va = 12.0f, wN = 3.0f, wE = -2.0f;
+  float a0 = 0.7f, scale = 1.0f;
+  uint32_t seed = 12345;
+  float noise() {  // about N(0,1)
+    float acc = 0;
+    for (int i = 0; i < 6; ++i) {
+      seed = seed * 1664525u + 1013904223u;
+      acc += static_cast<float>(seed >> 8) / 16777216.0f;
+    }
+    return (acc - 3.0f) * 1.414f;
+  }
+  struct Past { float t, vN, vE, hdg, h; } past[64];
+  int pi = 0;
+  float h = 8.0f;
+};
+}  // namespace
+
+static float runCircuit(NavSim& sim, NavFilter& nf, float seconds, bool vioOn, bool pitot, bool baro,
+                        float headingErrDeg, int* lastMode) {
+  NavInputs in;
+  memset(&in, 0, sizeof(in));
+  in.armed = true;
+  in.airborne = true;
+  in.rollSpeed = 10.0f;
+  in.magBlendTauS = 120.0f;
+  in.timeoutMs = 500.0f;
+  in.minFeatures = 15.0f;
+  in.maxPosSd = 30.0f;
+  in.magOk = true;
+  const float dt = 0.02f;
+  int k = 0;
+  float maxErr = 0.0f;
+  while (sim.t < seconds) {
+    // Turn 180 deg every 20 s of straight flight (circuit legs).
+    const float phase = fmodf(sim.t, 32.0f);
+    const float rate = (phase > 20.0f) ? (3.14159265f / 12.0f) : 0.0f;
+    sim.hdg = wrapPi(sim.hdg + rate * dt);
+    const float vN = sim.va * cosf(sim.hdg) + sim.wN, vE = sim.va * sinf(sim.hdg) + sim.wE;
+    sim.pN += vN * dt;
+    sim.pE += vE * dt;
+    const float climb = (phase < 5.0f) ? 1.0f : 0.0f;
+    sim.h += climb * dt;
+    sim.t += dt;
+    NavSim::Past& p = sim.past[sim.pi % 64];
+    p.t = sim.t; p.vN = vN; p.vE = vE; p.hdg = sim.hdg; p.h = sim.h;
+    ++sim.pi;
+    in.nowUs = static_cast<uint32_t>(sim.t * 1e6f);
+    in.heading = wrapPi(sim.hdg + headingErrDeg * 0.0174533f);
+    in.airspeedOk = pitot;
+    in.airspeed = sim.va + 0.3f * sim.noise();
+    in.baroOk = baro;
+    in.climbRate = climb;
+    // VIO at 20 Hz, 3 frames (60 ms) late.
+    if (vioOn && (k % 2) == 0 && sim.pi > 4) {
+      const NavSim::Past& q = sim.past[(sim.pi - 4) % 64];
+      pilink::Vio v;
+      memset(&v, 0, sizeof(v));
+      v.t_us = static_cast<uint32_t>(q.t * 1e6f);
+      const float c = cosf(sim.a0), s = sinf(sim.a0);
+      v.vel[0] = sim.scale * (c * q.vN + s * q.vE) + 0.1f * sim.noise();
+      v.vel[1] = sim.scale * (-s * q.vN + c * q.vE) + 0.1f * sim.noise();
+      v.vel[2] = -sim.scale * ((fmodf(q.t, 32.0f) < 5.0f) ? 1.0f : 0.0f);
+      v.pos[2] = -sim.scale * q.h;
+      v.yaw_rad = wrapPi(q.hdg - sim.a0);
+      v.vel_sd = 0.15f;
+      v.features = 60;
+      v.status = pilink::VIO_ST_OK;
+      v.reset_seq = 1;
+      nf.addVio(v);
+    }
+    nf.step(in);
+    ++k;
+    if (sim.t > 5.0f) {
+      const float e = sqrtf(sqf(nf.out().pN - sim.pN) + sqf(nf.out().pE - sim.pE));
+      if (e > maxErr) maxErr = e;
+    }
+  }
+  if (lastMode) *lastMode = nf.out().mode;
+  return maxErr;
+}
+
+static void testNavFilter() {
+  printf("Navigation filter: VIO in wind, no pitot, no barometer, delayed frames\n");
+  {
+    NavSim sim;
+    NavFilter nf;
+    int mode = -1;
+    const float maxErr = runCircuit(sim, nf, 128.0f, true, false, false, 0.0f, &mode);
+    const NavOutput& o = nf.out();
+    printf("  4 circuits: max error %.2f m, wind %.2f %.2f, Va %.2f, angle %.1f deg, sd %.2f\n",
+           static_cast<double>(maxErr), static_cast<double>(o.wN), static_cast<double>(o.wE),
+           static_cast<double>(o.va), static_cast<double>(o.a * 57.3f), static_cast<double>(o.posSd));
+    CHECK(mode == NAV_VIO);
+    CHECK(maxErr < 3.0f);
+    CHECK_NEAR(o.wN, 3.0f, 0.6f);
+    CHECK_NEAR(o.wE, -2.0f, 0.6f);
+    CHECK_NEAR(o.va, 12.0f, 0.6f);
+    CHECK_NEAR(wrapPi(o.a - 0.7f), 0.0f, 0.05f);
+    CHECK(o.posSd < 15.0f);
+    CHECK(o.heightOk);
+    CHECK_NEAR(o.height, sim.h, 0.3f);
+  }
+  {
+    printf("  VIO lost for 20 s: dead reckoning on heading, airspeed and wind\n");
+    NavSim sim;
+    NavFilter nf;
+    int mode = -1;
+    runCircuit(sim, nf, 64.0f, true, false, false, 0.0f, &mode);
+    const float maxErr = runCircuit(sim, nf, 84.0f, false, false, false, 0.0f, &mode);
+    printf("  after 20 s without VIO: error %.2f m, sd %.2f m\n", static_cast<double>(maxErr),
+           static_cast<double>(nf.out().posSd));
+    CHECK(mode == NAV_DEADRECKON);
+    CHECK(!nf.out().heightOk);
+    CHECK(maxErr < 15.0f);
+    CHECK(nf.out().posSd > 3.0f);
+    runCircuit(sim, nf, 96.0f, true, false, false, 0.0f, &mode);
+    CHECK(mode == NAV_VIO);
+  }
+  {
+    printf("  pitot and barometer present: VIO scale error learned\n");
+    NavSim sim;
+    sim.scale = 1.08f;
+    NavFilter nf;
+    runCircuit(sim, nf, 128.0f, true, true, true, 0.0f, 0);
+    printf("  scale %.3f (true 1.08)\n", static_cast<double>(nf.out().s));
+    CHECK_NEAR(nf.out().s, 1.08f, 0.03f);
+    CHECK_NEAR(nf.out().wN, 3.0f, 0.6f);
+  }
+  {
+    printf("  a position fix (take-off area recognised) pulls the estimate back\n");
+    NavSim sim;
+    NavFilter nf;
+    int mode = -1;
+    runCircuit(sim, nf, 64.0f, false, true, false, 0.0f, &mode);  // no VIO at all: wind unknown, drifts
+    const float before = sqrtf(sqf(nf.out().pN - sim.pN) + sqf(nf.out().pE - sim.pE));
+    CHECK(mode == NAV_LOST);
+    pilink::Fix f;
+    f.t_us = static_cast<uint32_t>(sim.t * 1e6f);
+    f.pos[0] = sim.pN;  // runway heading 0: T frame = NED
+    f.pos[1] = sim.pE;
+    f.pos[2] = 0.0f;
+    f.sd = 1.5f;
+    f.reset_seq = 1;
+    nf.addFix(f);
+    runCircuit(sim, nf, 64.1f, true, true, false, 0.0f, &mode);
+    const float after = sqrtf(sqf(nf.out().pN - sim.pN) + sqf(nf.out().pE - sim.pE));
+    printf("  error before %.1f m, after %.1f m, sd %.1f m\n", static_cast<double>(before),
+           static_cast<double>(after), static_cast<double>(nf.out().posSd));
+    CHECK(before > 20.0f);
+    CHECK(after < 10.0f);
+    CHECK(nf.out().posSd < 3.0f);
+    runCircuit(sim, nf, 80.0f, true, true, false, 0.0f, &mode);
+    const float later = sqrtf(sqf(nf.out().pN - sim.pN) + sqf(nf.out().pE - sim.pE));
+    printf("  16 s later with VIO: error %.1f m\n", static_cast<double>(later));
+    CHECK(later < 10.0f);
+    CHECK(mode == NAV_VIO);
+  }
+  {
+    printf("  disarmed: filter off, last VIO frame kept for display\n");
+    NavFilter nf;
+    NavInputs in;
+    memset(&in, 0, sizeof(in));
+    in.nowUs = 1000;
+    in.timeoutMs = 500.0f;
+    pilink::Vio v;
+    memset(&v, 0, sizeof(v));
+    v.features = 33;
+    v.status = pilink::VIO_ST_INIT;
+    nf.addVio(v);
+    nf.step(in);
+    CHECK(nf.out().mode == NAV_OFF);
+    CHECK(nf.out().features == 33);
+  }
+}
+
+static void testPiState() {
+  printf("Pi state: camera on only from arming to disarm; NAV/PI frames fit\n");
+  {
+    FcStatus st;
+    memset(&st, 0, sizeof(st));
+    st.time_ms = 4000000000u;
+    NavOutput nv;
+    memset(&nv, 0, sizeof(nv));
+    nv.mode = 3; nv.pN = -99999.9f; nv.pE = -99999.9f; nv.vN = -99.9f; nv.vE = -99.9f;
+    nv.wN = -99.9f; nv.wE = -99.9f; nv.va = -99.9f; nv.a = -3.14f; nv.s = -9.999f; nv.posSd = 99999.0f;
+    nv.height = -9999.9f; nv.heightOk = true; nv.features = 65535; nv.vioStatus = 4; nv.vioAgeMs = 0xFFFFFFFFu;
+    nv.rejects = 65535;
+    char buf[tlm::kMaxLine];
+    CHECK(tlm::encodeNav(buf, sizeof(buf), st, nv) > 0);
+    pilink::Health h = {100, -128, 65535, 65535, 65535, 255, 255, 255, 255};
+    CHECK(tlm::encodePi(buf, sizeof(buf), st, h, true, 2) > 0);
+  }
+  FlightController fc;
+  fc.begin();
+  pilink::State st;
+  fc.piState(&st);
+  CHECK(st.vio_req == pilink::VIO_STANDBY);
+  CHECK(!fc.piAlive());
+  fc.params().vio_enable = 0.0f;
+  fc.piState(&st);
+  CHECK(st.vio_req == pilink::VIO_OFF);
+  fc.params().vio_enable = 1.0f;
+  fc.params().vio_quality = 1.0f;
+  fc.piState(&st);
+  CHECK(st.quality == 1);
+  fc.params().vio_quality = 0.0f;
+  fc.piState(&st);
+  CHECK(st.quality == 0);
+}
+
 int main() {
   testRangeGeometry();
   testSensorManager();
@@ -825,6 +1119,9 @@ int main() {
   testGcsLinkRules();
   testTelemetryScheduler();
   testTelemetryEncoders();
+  testPiLink();
+  testNavFilter();
+  testPiState();
   printf("\n%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

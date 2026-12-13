@@ -360,6 +360,50 @@ size_t encodeTko(char* buf, size_t cap, const FcStatus& s,
   return w.finish();
 }
 
+#if FC_NAV
+size_t encodeNav(char* buf, size_t cap, const FcStatus& s, const fc::NavOutput& n) {
+  FrameWriter w(buf, cap);
+  w.begin("NAV");
+  w.addUInt(s.time_ms);
+  w.addUInt(n.mode);
+  w.addFloat(n.pN, 1);
+  w.addFloat(n.pE, 1);
+  w.addFloat(n.vN, 1);
+  w.addFloat(n.vE, 1);
+  w.addFloat(n.wN, 1);
+  w.addFloat(n.wE, 1);
+  w.addFloat(n.va, 1);
+  w.addFloat(n.a * 57.29578f, 1);
+  w.addFloat(n.s, 3);
+  w.addFloat(n.posSd > 9999.0f ? 9999.0f : n.posSd, 1);
+  w.addFloat(n.heightOk ? n.height : NAN, 1);
+  w.addUInt(n.features);
+  w.addUInt(n.vioStatus);
+  w.addUInt(n.vioAgeMs > 99999u ? 99999u : n.vioAgeMs);
+  w.addUInt(n.rejects);
+  return w.finish();
+}
+#endif
+
+size_t encodePi(char* buf, size_t cap, const FcStatus& s, const pilink::Health& h, bool alive,
+                uint8_t vioReq) {
+  FrameWriter w(buf, cap);
+  w.begin("PI");
+  w.addUInt(s.time_ms);
+  w.addUInt(alive ? 1 : 0);
+  w.addUInt(vioReq);
+  w.addUInt(h.cpu_pct);
+  w.addInt(h.temp_c);
+  w.addUInt(h.freq_mhz);
+  w.addUInt(h.lag_ms);
+  w.addUInt(h.dropped);
+  w.addUInt(h.blade_pct);
+  w.addUInt(h.recording);
+  w.addHex(h.throttled);
+  w.addUInt(h.mode);
+  return w.finish();
+}
+
 size_t encodeEvt(char* buf, size_t cap, uint32_t timeMs, uint8_t level,
                  const char* text) {
   FrameWriter w(buf, cap);
@@ -386,10 +430,10 @@ Scheduler::Scheduler() {
 }
 
 void Scheduler::setProfile(Profile p) {
-  //                              SYS  ATT  ALT  OUT  IMU   RC   SEN   CAL   SPD
-  static const uint16_t radio[] = {500, 100, 200, 200, 200, 500, 1000, 1000, 2000, 1000, 1000};
-  static const uint16_t usb[]   = {250,  40, 100, 100,  40, 200,  500,  500, 1000,  500,  500};
-  static const uint16_t save[]  = {1000, 250, 500, 1000, 2000, 2000, 4000, 4000, 4000, 4000, 4000};
+  //                              SYS  ATT  ALT  OUT  IMU   RC   SEN   CAL   SPD   RED   TKO   NAV    PI
+  static const uint16_t radio[] = {500, 100, 200, 200, 200, 500, 1000, 1000, 2000, 1000, 1000,  500, 1000};
+  static const uint16_t usb[]   = {250,  40, 100, 100,  40, 200,  500,  500, 1000,  500,  500,  200,  500};
+  static const uint16_t save[]  = {1000, 250, 500, 1000, 2000, 2000, 4000, 4000, 4000, 4000, 4000, 2000, 4000};
   const uint16_t* t = (p == PROFILE_USB) ? usb : (p == PROFILE_SAVE) ? save : radio;
   for (int i = 0; i < MSG_COUNT; ++i) interval_[i] = t[i];
 }

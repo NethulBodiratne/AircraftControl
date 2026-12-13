@@ -19,6 +19,10 @@
       "v_roll", "dist", "gear", "gear_pos", "td_vz", "fbw", "fbw_stab", "a_ratio"],
     RED: ["t_ms", "imu_act", "imu1_ok", "imu2_ok", "imu_dis", "gyro_diff", "baro_src", "baro1_ok", "baro2_ok", "as_src",
       "mag_act", "mag1_ok", "mag2_ok", "mag1_n", "mag2_n", "mag_hdg", "hdg_diff", "mag_dis", "magcal", "magcal_pct", "magmot", "magmot_pct"],
+    NAV: ["t_ms", "mode", "pn", "pe", "vn", "ve", "wn", "we", "va", "vio_hdg_off", "vio_scale",
+      "pos_sd", "vio_h", "features", "vio_st", "vio_age_ms", "rejects"],
+    PI: ["t_ms", "alive", "vio_req", "cpu_pct", "temp_c", "freq_mhz", "lag_ms", "dropped",
+      "blade_pct", "recording", "throttled", "mode"],
     EVT: ["t_ms", "level", "text"],
     ACK: ["cmd", "ok", "text"],
     GPS: ["t_ms", "fix", "sats", "lat", "lon", "alt_msl", "gs", "track"],
@@ -51,7 +55,7 @@
     const out = {};
     names.forEach((n, i) => {
       const v = parts[i + 1];
-      out[n] = STRINGS.has(n) ? v : n === "faults" ? parseInt(v, 16) : v === "nan" ? NaN : parseFloat(v);
+      out[n] = STRINGS.has(n) ? v : (n === "faults" || n === "throttled") ? parseInt(v, 16) : v === "nan" ? NaN : parseFloat(v);
     });
     return [type, out];
   }

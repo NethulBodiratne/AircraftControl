@@ -32,6 +32,7 @@ bool finite3(const float v[3]) {
 FlightController::FlightController()
     : paramsOk_(false), sink_(0), sinkCtx_(0) {
   memset(&st_, 0, sizeof(st_));
+  memset(&piHealth_, 0, sizeof(piHealth_));
 }
 
 void FlightController::begin() {
@@ -548,6 +549,9 @@ void FlightController::update(const FcSensorFrame& raw, uint32_t nowUs,
   runSafetyChecks(s);
   runStateMachine(s, dt);
   updateGear(s);
+#if FC_NAV
+  runNav(dt);
+#endif
   // Take-off speeds: refreshed every second on the ground (density follows
   // the barometer), frozen from the start of the roll.
   if (!armed_ && nowMs_ - tkCalcMs_ > 1000) {
@@ -744,7 +748,18 @@ void FlightController::updateEstimates(const FcSensorFrame& s, float dt) {
     if (baroHealthy_ && pressureLp_ > 0.0f) alt_.setGroundReference(pressureLp_);
   } else {
     alt_.predict(accelUp, dt);
-    if (baroHealthy_) alt_.correctBaro(s.baro_pressure_pa);
+    // The pitot barometer standing in for the static one reads the total
+    // pressure: without an airspeed to take the dynamic part off, it reads
+    // several metres low at cruise. VIO's height is better then.
+    bool baroUse = baroHealthy_;
+#if FC_NAV
+    if (baroUse && (faults_ & FC_FAULT_BARO_BACKUP) && !airspeedHealthy_ && vioHeightUsable())
+      baroUse = false;
+#endif
+    if (baroUse) alt_.correctBaro(s.baro_pressure_pa);
+#if FC_NAV
+    else if (vioHeightUsable()) alt_.correctHeight(nav_.out().height);
+#endif
   }
   const bool baroAltLive = baroHealthy_ && alt_.hasReference() && armed_ &&
                            !(!airborne_ && (phase_ == FC_PHASE_ARMING || phase_ == FC_PHASE_TAXI ||
@@ -802,7 +817,7 @@ void FlightController::updateEstimates(const FcSensorFrame& s, float dt) {
   if (aglFromRange_) {
     agl_ = lastRangeAgl_;
     const float maxCorr = baroHealthy_ ? 3.0f : 8.0f;
-    if (armed_ && agl_ < maxCorr && alt_.hasReference()) alt_.correctRange(agl_);
+    if (armed_ && agl_ < maxCorr && (alt_.hasReference() || !baroHealthy_)) alt_.correctRange(agl_);
   } else {
     agl_ = alt_.altitude();
   }
@@ -1001,7 +1016,15 @@ void FlightController::runSafetyChecks(const FcSensorFrame& s) {
   }
 
   // ---- Barometer lost in the air: altitude would drift, land now ----
-  if (airborne_ && !baroHealthy_ && phase_ != FC_PHASE_EMERGENCY_LAND &&
+  // (With vio_use_alt the plane carries on while VIO supplies the height;
+  // losing VIO as well then lands it.)
+  bool heightFromVio = false;
+#if FC_NAV
+  heightFromVio = !baroHealthy_ && vioHeightUsable();
+#endif
+  if (airborne_ && heightFromVio && !noBaroVioAlt_) emit(EV_VIO_HEIGHT, alt_.altitude());
+  noBaroVioAlt_ = airborne_ && heightFromVio;
+  if (airborne_ && !baroHealthy_ && !heightFromVio && phase_ != FC_PHASE_EMERGENCY_LAND &&
       phase_ != FC_PHASE_FLARE && phase_ != FC_PHASE_APPROACH &&
       phase_ != FC_PHASE_RECOVERY) {
     enterEmergencyLand();
@@ -1169,8 +1192,17 @@ bool FlightController::tryArm(const FcSensorFrame& s) {
   if (!manualStart && !flightMission && s.mission_select != FC_MISSION_TAXI) {
     reasons |= FC_FAULT_CONFIG;  // no flyable mission selected
   }
-  if (flightMission && !baroHealthy_ && !manualStart)
-    reasons |= FC_FAULT_BARO;   // autonomous flight needs altitude
+  // Autonomous flight needs a height: the barometer, or VIO when it is
+  // required (vio_enable 2) and the Pi is up (VIO starts at arming and
+  // must be tracking by rotation, checked on the roll).
+  const bool vioRequired = p_.vio_enable > 1.5f;
+  if (flightMission && !baroHealthy_ && !manualStart &&
+      !(vioRequired && p_.vio_use_alt > 0.5f && piAlive()))
+    reasons |= FC_FAULT_BARO;
+  if (flightMission && vioRequired && !manualStart && !piAlive()) {
+    reasons |= FC_FAULT_CONFIG;
+    emit(EV_VIO_NOT_READY);
+  }
   // Being carried / handled? (A parked aircraft rocking in gusty wind is
   // fine, so the threshold is generous.)
   const float gyroMag = sqrtf(sqf(gyro_[0]) + sqf(gyro_[1]) + sqf(gyro_[2]));
@@ -1464,6 +1496,14 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
           abortNow = true;
         }
       }
+#if FC_NAV
+      // No barometer: VIO must be tracking (and giving a height) by the
+      // time the plane would rotate.
+      if (!baroHealthy_ && !rotated_ && v >= 0.95f * ts.vr && !vioHeightUsable()) {
+        emit(EV_TO_NO_HEIGHT);
+        abortNow = true;
+      }
+#endif
       if (abortNow) {  // (the reason was reported above)
         faults_ |= FC_FAULT_TAKEOFF_ABORT;
         thrTarget_ = 0.0f;
@@ -2155,5 +2195,111 @@ void FlightController::fillStatus(const FcSensorFrame& s, float dtMs) {
   st_.throttle = thrCur_;
   st_.loop_dt_ms = dtMs;
 }
+
+}  // namespace fc
+
+// ---------------------------------------------------------------------------
+// Visual-inertial navigation (see nav_filter.h, pilink.h, pi/vio/)
+// ---------------------------------------------------------------------------
+namespace fc {
+
+void FlightController::pushVio(const pilink::Vio& m) {
+#if FC_NAV
+  nav_.addVio(m);
+#else
+  (void)m;
+#endif
+}
+
+void FlightController::pushFix(const pilink::Fix& m) {
+#if FC_NAV
+  nav_.addFix(m);
+#else
+  (void)m;
+#endif
+}
+
+void FlightController::pushPiHealth(const pilink::Health& h) {
+  piHealth_ = h;
+  piHealthMs_ = nowMs_ ? nowMs_ : 1;
+}
+
+bool FlightController::piAlive() const {
+  return piHealthMs_ != 0 && nowMs_ - piHealthMs_ < 3000;
+}
+
+void FlightController::piState(pilink::State* st) const {
+  memset(st, 0, sizeof(*st));
+  st->t_us = lastUs_;
+  st->phase = phase_;
+  st->armed = armed_ ? 1 : 0;
+  st->airborne = airborne_ ? 1 : 0;
+  st->reset_seq = vioResetSeq_;
+  // Power: the camera and VIO run only from arming until disarm. On the
+  // ground the Pi idles (STANDBY); with VIO disabled it is told OFF.
+  if (p_.vio_enable < 0.5f) st->vio_req = pilink::VIO_OFF;
+  else if (armed_ || phase_ == FC_PHASE_ARMING) st->vio_req = pilink::VIO_RUN;
+  else st->vio_req = pilink::VIO_STANDBY;
+  st->quality = p_.vio_quality > 1.5f ? (vioMedium_ ? 1 : 0) : (p_.vio_quality > 0.5f ? 1 : 0);
+  st->heading_ref_rad = headingRef_;
+  st->altitude_m = st_.altitude_m;
+  st->agl_m = aglFromRange_ ? agl_ : -1.0f;
+  st->throttle = thrCur_;
+}
+
+#if FC_NAV
+bool FlightController::vioHeightUsable() const {
+  return p_.vio_use_alt > 0.5f && p_.vio_enable > 0.5f && nav_.out().heightOk;
+}
+
+void FlightController::runNav(float dt) {
+  (void)dt;
+  // Pi health events.
+  const bool alive = piAlive();
+  if (alive != piWasAlive_) {
+    piWasAlive_ = alive;
+    if (alive) emit(EV_PI_READY, piHealth_.mode);
+    else emit(EV_PI_LOST);
+  }
+  // 50 Hz is plenty for navigation and costs a quarter of the CPU time.
+  if (navStepMs_ != 0 && nowMs_ - navStepMs_ < 20) return;
+  navStepMs_ = nowMs_ ? nowMs_ : 1;
+  NavInputs in;
+  in.nowUs = lastUs_;
+  in.heading = att_.yaw();
+  in.pitch = att_.pitch();
+  in.armed = armed_ && p_.vio_enable > 0.5f;
+  in.airborne = airborne_;
+  in.rollDist = tk_.rollDist;
+  in.rollSpeed = airborne_ ? 0.0f : tk_.rollSpeed;
+  in.runwayHeading = headingRef_;
+  in.airspeedOk = airspeedHealthy_ && airspeed_ > 0.0f;
+  in.airspeed = airspeed_;
+  in.baroOk = baroHealthy_;
+  in.climbRate = alt_.climbRate();
+  in.magOk = p_.mag_use > 0.5f && p_.mag_field > 0.05f && !(faults_ & FC_FAULT_MAG);
+  in.magBlendTauS = p_.mag_blend_tau_s;
+  in.timeoutMs = p_.vio_timeout_ms;
+  in.minFeatures = p_.vio_min_features;
+  in.maxPosSd = p_.vio_max_pos_sd_m;
+  nav_.step(in);
+  const NavOutput& o = nav_.out();
+  // Auto quality: medium settings (more features, more power) only while
+  // the light ones track too few features; back to light with margin.
+  if (o.vioStatus == pilink::VIO_ST_OK || o.vioStatus == pilink::VIO_ST_DEGRADED) {
+    if (!vioMedium_ && o.features < 2.0f * p_.vio_min_features) vioMedium_ = true;
+    else if (vioMedium_ && o.features > 4.0f * p_.vio_min_features) vioMedium_ = false;
+  }
+  if (!armed_) vioMedium_ = false;
+  // (Only once VIO has been used this flight: a plane flying without a Pi
+  // is not "losing" anything.)
+  if (o.mode != navModePrev_ && airborne_ && o.vioAgeMs != 0xFFFFFFFFu) {
+    if (o.mode == NAV_VIO) emit(EV_NAV_VIO, o.features);
+    else if (o.mode == NAV_DEADRECKON) emit(EV_NAV_DR, o.posSd);
+    else if (o.mode == NAV_LOST) emit(EV_NAV_LOST, o.posSd);
+  }
+  navModePrev_ = o.mode;
+}
+#endif
 
 }  // namespace fc

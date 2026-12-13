@@ -49,7 +49,14 @@ def main():
         mtype, data = protocol.parse_line(line)
         got[mtype] = data
     check(set(got) == {"ATT", "IMU", "ALT", "SEN", "OUT", "SYS", "RC", "EVT",
-                       "ACK", "CAL", "SPD", "RED", "TKO"}, f"message set {sorted(got)}")
+                       "ACK", "CAL", "SPD", "RED", "TKO", "NAV", "PI"}, f"message set {sorted(got)}")
+    nv = got["NAV"]
+    check(nv["mode"] == 1 and nv["pn"] == -123.4 and nv["pe"] == 56.7 and nv["wn"] == 2.5 and
+          nv["vio_hdg_off"] == 28.6 and nv["vio_scale"] == 1.023 and nv["pos_sd"] == 7.8 and
+          nv["vio_h"] == 8.4 and nv["features"] == 64 and nv["vio_age_ms"] == 40 and nv["rejects"] == 3, f"NAV {nv}")
+    pi = got["PI"]
+    check(pi["alive"] == 1 and pi["vio_req"] == 2 and pi["cpu_pct"] == 47 and pi["temp_c"] == 61 and
+          pi["freq_mhz"] == 700 and pi["lag_ms"] == 52 and pi["blade_pct"] == 9 and pi["throttled"] == 5, f"PI {pi}")
     r = got["RED"]
     check(r["imu_act"] == 2 and r["imu1_ok"] == 0 and r["imu2_ok"] == 1 and
           r["gyro_diff"] == 3.4 and r["mag1_n"] == 1.02 and r["mag_hdg"] == -123.4 and

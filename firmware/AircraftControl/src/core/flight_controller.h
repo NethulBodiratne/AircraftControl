@@ -16,6 +16,8 @@
 #include "fc_types.h"
 #include "inflight_cal.h"
 #include "mixer.h"
+#include "nav_filter.h"
+#include "pilink.h"
 #include "params.h"
 #include "pid.h"
 #include "sensor_manager.h"
@@ -112,6 +114,22 @@ class FlightController {
 #if FC_REDUNDANCY
   const RedundancyStatus& redundancy() const { return smgr_.status(); }
 #endif
+  // ---- visual-inertial navigation (Pi Zero, pi/vio) ----
+  // Messages from the Pi; the app reads them off the UART and hands them
+  // over. They are applied in the next update().
+  void pushVio(const pilink::Vio& m);
+  void pushFix(const pilink::Fix& m);
+  void pushPiHealth(const pilink::Health& h);
+  // What to tell the Pi (sent at 5 Hz): whether to run VIO, and the state
+  // it needs. vio_req decides whether the Pi's camera is on at all.
+  void piState(pilink::State* st) const;
+  // True while the Pi has reported its health within the last 3 s.
+  bool piAlive() const;
+  const pilink::Health& piHealth() const { return piHealth_; }
+#if FC_NAV
+  const NavOutput& nav() const { return nav_.out(); }
+#endif
+
   // The sensor readings the controller actually used last cycle (after the
   // redundancy layer picked the healthy ones); raw is returned without it.
   const FcSensorFrame& usedFrame(const FcSensorFrame& raw) const {
@@ -287,6 +305,21 @@ class FlightController {
   uint32_t lowEnergySinceMs_, lowEnergyOkSinceMs_;
   float tuneHdg_;
   uint32_t tuneLegMs_;
+
+  // --- visual-inertial navigation ---
+  pilink::Health piHealth_;
+  uint32_t piHealthMs_ = 0;
+  bool piWasAlive_ = false;
+  uint8_t vioResetSeq_ = 0;
+  bool vioMedium_ = false;    // auto quality: medium settings in use
+  bool noBaroVioAlt_ = false; // flying on VIO height (no barometer)
+#if FC_NAV
+  NavFilter nav_;
+  uint32_t navStepMs_ = 0;
+  uint8_t navModePrev_ = NAV_OFF;
+  void runNav(float dt);
+  bool vioHeightUsable() const;
+#endif
 
   FcStatus st_;
 };

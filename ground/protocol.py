@@ -35,6 +35,10 @@ AIRCRAFT_MESSAGES = {
             "v_roll", "dist", "gear", "gear_pos", "td_vz", "fbw", "fbw_stab", "a_ratio"],
     "RED": ["t_ms", "imu_act", "imu1_ok", "imu2_ok", "imu_dis", "gyro_diff", "baro_src", "baro1_ok", "baro2_ok", "as_src",
             "mag_act", "mag1_ok", "mag2_ok", "mag1_n", "mag2_n", "mag_hdg", "hdg_diff", "mag_dis", "magcal", "magcal_pct", "magmot", "magmot_pct"],
+    "NAV": ["t_ms", "mode", "pn", "pe", "vn", "ve", "wn", "we", "va", "vio_hdg_off", "vio_scale",
+            "pos_sd", "vio_h", "features", "vio_st", "vio_age_ms", "rejects"],
+    "PI": ["t_ms", "alive", "vio_req", "cpu_pct", "temp_c", "freq_mhz", "lag_ms", "dropped",
+           "blade_pct", "recording", "throttled", "mode"],
     "EVT": ["t_ms", "level", "text"],
     "ACK": ["cmd", "ok", "text"],
     # Reserved for hardware that is not fitted yet. The ground station shows
@@ -45,7 +49,7 @@ AIRCRAFT_MESSAGES = {
     "CAM": ["t_ms", "recording", "photos", "free_mb"],
 }
 STRING_FIELDS = {"phase", "text", "cmd", "cls"}
-HEX_FIELDS = {"faults"}
+HEX_FIELDS = {"faults", "throttled"}
 
 PHASES = {
     "BOOT": "Starting up",

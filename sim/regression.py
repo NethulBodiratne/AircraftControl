@@ -83,6 +83,21 @@ SCENARIOS = [
     ("rangefinder_stuck_low", "--mission circuit --fail rangestuck@15", {}),
     ("glide_down_command_no_pitot", "--mission orbit --no-pitot --set orbit_time_s=300 "
      "--fail motor@40", {"motor_off": True}),
+    # ---- visual-inertial navigation (simulated Pi, sim/vio_sim.py) ----
+    # Navigation error is measured in the flight software's heading frame.
+    ("vio_circuit_wind4", "--mission circuit --vio --wind 4 --wind-dir 30", {"nav_max": 40.0}),
+    ("vio_long_legs_wind3", "--mission circuit --vio --wind 3 --wind-dir 90 --set cruise_time_s=60",
+     {"nav_max": 60.0}),
+    ("vio_no_compass", "--mission circuit --vio --no-mag --wind 3", {"nav_max": 40.0}),
+    ("vio_lost_15s", "--mission circuit --vio --fail vio@25", {"nav_max": 60.0}),
+    ("pi_dies_in_flight", "--mission circuit --vio --fail pi@25", {}),
+    # No barometer at all: VIO supplies the height, take-off to landing.
+    ("vio_height_no_baro", "--mission circuit --vio --set vio_enable=2 --fail baro@0 --fail pitot@0",
+     {"nav_max": 40.0}),
+    ("both_baros_fail_vio", "--mission orbit --vio --fail baro@30 --fail pitot@30", {}),
+    # VIO required (vio_enable 2) but no Pi answering: never arms.
+    ("vio_required_no_pi", "--mission circuit --set vio_enable=2 --duration 20",
+     {"need_complete": False, "refused": True}),
 ]
 
 
@@ -116,6 +131,15 @@ def _run_one(job):
             problems.append(f"motor ran after motor off (throttle {thr:.2f})")
     if crit.get("belly") and not result["belly_landing"]:
         problems.append("expected a belly landing")
+    if "nav_max" in crit:
+        e = result.get("nav_max_err_m")
+        if e is None:
+            problems.append("no VIO navigation in flight")
+        elif e > crit["nav_max"]:
+            problems.append(f"navigation error {e:.1f} m > {crit['nav_max']}")
+    if crit.get("refused"):
+        if result["max_alt_m"] > 1.0 or not any("arming refused" in ev[2] for ev in events):
+            problems.append("expected arming to be refused")
     if crit.get("stay_down") and result["max_alt_m"] > 1.0:
         problems.append(f"left the ground ({result['max_alt_m']:.1f} m) after the motor failed")
     return name, problems, result

@@ -387,6 +387,12 @@ EXPORT int fc_tlm(int msg, float cpuPct) {
     case tlm::MSG_TKO:
       return static_cast<int>(tlm::encodeTko(gIo, c, st, gFc.takeoff(), gFc.params().runway_length_m,
                                              gFc.params().fbw_mode));
+    case tlm::MSG_NAV: return static_cast<int>(tlm::encodeNav(gIo, c, st, gFc.nav()));
+    case tlm::MSG_PI: {
+      pilink::State ps;
+      gFc.piState(&ps);
+      return static_cast<int>(tlm::encodePi(gIo, c, st, gFc.piHealth(), gFc.piAlive(), ps.vio_req));
+    }
     default: return 0;
   }
 }

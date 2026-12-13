@@ -95,7 +95,15 @@
   X(EV_RANGE_AGREE, 0, "rangefinder agrees with the barometer again") \
   X(EV_ASZERO_SKIPPED, 1, "airspeed re-zero at arming skipped (wind or drift), Pa") \
   X(EV_AIR_RESTART, 2, "FLIGHT COMPUTER RESTARTED IN THE AIR - gliding down") \
-  X(EV_BRAKE_STOPPED, 0, "braking stopped: the plane is still")
+  X(EV_BRAKE_STOPPED, 0, "braking stopped: the plane is still")                \
+  X(EV_PI_READY, 0, "Pi ready, VIO mode")                                          \
+  X(EV_PI_LOST, 1, "Pi not answering")                                             \
+  X(EV_NAV_VIO, 0, "navigation: VIO tracking, features")                           \
+  X(EV_NAV_DR, 1, "navigation: VIO lost, dead reckoning, position sd m")           \
+  X(EV_NAV_LOST, 2, "navigation: position uncertain, sd m")                        \
+  X(EV_VIO_NOT_READY, 1, "arming refused: VIO required (vio_enable 2) and not ready") \
+  X(EV_TO_NO_HEIGHT, 2, "take-off aborted: no barometer and no VIO height")         \
+  X(EV_VIO_HEIGHT, 1, "no barometer: flying on VIO height, m")
 
 namespace fc {
 

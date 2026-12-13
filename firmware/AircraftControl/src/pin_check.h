@@ -27,7 +27,7 @@ constexpr int kPins[] = {
     PIN_GEAR_SERVO,  PIN_GEAR_FB,     PIN_ARM_SWITCH, PIN_STATUS_LED,
     PIN_BATTERY,     PIN_CURRENT,     PIN_MISSION_0,  PIN_MISSION_1, PIN_MISSION_2,
     PIN_PI_POWER,    kPpm,            IMU_CS_PIN,     PIN_I2C2_SDA,  PIN_I2C2_SCL,
-    PC_TELEM_RX,     PC_TELEM_TX,
+    PC_TELEM_RX,     PC_TELEM_TX,     PIN_PI_TX,      PIN_PI_RX,
 };
 constexpr int kCount = sizeof(kPins) / sizeof(kPins[0]);
 

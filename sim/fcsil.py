@@ -159,6 +159,15 @@ class FlightCore:
                                      ctypes.POINTER(ctypes.c_float),
                                      ctypes.POINTER(ctypes.c_uint16),
                                      ctypes.c_char_p, ctypes.c_int]
+        f3 = ctypes.POINTER(ctypes.c_float)
+        lib.fc_push_vio.argtypes = [ctypes.c_void_p, ctypes.c_uint32, f3, f3, ctypes.c_float,
+                                    ctypes.c_float, ctypes.c_float, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_int]
+        lib.fc_push_fix.argtypes = [ctypes.c_void_p, ctypes.c_uint32, f3, ctypes.c_float, ctypes.c_int]
+        lib.fc_push_pi_health.argtypes = [ctypes.c_void_p] + [ctypes.c_int] * 5
+        lib.fc_pi_state.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int),
+                                    ctypes.POINTER(ctypes.c_int)]
+        lib.fc_nav.argtypes = [ctypes.c_void_p, f3]
         self._lib = lib
 
         sizes = [ctypes.c_int() for _ in range(3)]
@@ -223,6 +232,34 @@ class FlightCore:
 
     def request_calibration(self):
         self._lib.fc_request_calibration(self._h)
+
+    # ---- simulated Pi Zero (sim/vio_sim.py) ----
+    def push_vio(self, t_us, pos, vel, yaw, pos_sd, vel_sd, features, status, reset_seq):
+        p = (ctypes.c_float * 3)(*pos)
+        v = (ctypes.c_float * 3)(*vel)
+        self._lib.fc_push_vio(self._h, ctypes.c_uint32(int(t_us) & 0xFFFFFFFF), p, v, yaw,
+                              pos_sd, vel_sd, int(features), int(status), int(reset_seq))
+
+    def push_fix(self, t_us, pos, sd, reset_seq):
+        p = (ctypes.c_float * 3)(*pos)
+        self._lib.fc_push_fix(self._h, ctypes.c_uint32(int(t_us) & 0xFFFFFFFF), p, sd, int(reset_seq))
+
+    def push_pi_health(self, cpu=30, temp=55, freq=700, lag=50, mode=0):
+        self._lib.fc_push_pi_health(self._h, cpu, temp, freq, lag, mode)
+
+    def pi_state(self):
+        """(vio_req, quality, reset_seq) as the firmware would send them to the Pi."""
+        q, r = ctypes.c_int(), ctypes.c_int()
+        req = self._lib.fc_pi_state(self._h, ctypes.byref(q), ctypes.byref(r))
+        return req, q.value, r.value
+
+    NAV_FIELDS = ("mode", "pn", "pe", "vn", "ve", "wn", "we", "va", "a", "s", "pos_sd",
+                  "height", "height_ok", "features", "vio_st", "rejects")
+
+    def nav(self):
+        buf = (ctypes.c_float * 16)()
+        self._lib.fc_nav(self._h, buf)
+        return dict(zip(self.NAV_FIELDS, list(buf)))
 
     def events(self):
         """Yield (time_s, level, text) for events since the last call."""
