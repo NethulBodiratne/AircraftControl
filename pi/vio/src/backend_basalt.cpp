@@ -10,6 +10,10 @@
 // A Basalt JSON file (basalt_config) replaces the built-in values.
 #ifdef WITH_BASALT
 #include <atomic>
+#include <deque>
+#include <mutex>
+#include <sys/eventfd.h>
+#include <unistd.h>
 #include <fstream>
 #include <thread>
 
@@ -28,8 +32,12 @@ namespace {
 
 class BasaltBackend : public VioBackend {
  public:
-  explicit BasaltBackend(const Config& cfg) : cfg_(cfg) {}
-  ~BasaltBackend() override { stop(); }
+  explicit BasaltBackend(const Config& cfg) : cfg_(cfg) { efd_ = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC); }
+  ~BasaltBackend() override {
+    stop();
+    if (efd_ >= 0) close(efd_);
+  }
+  int resultFd() const override { return efd_; }
   const char* name() const override { return "basalt"; }
 
   bool start(int quality, std::string* err) override {
@@ -60,7 +68,11 @@ class BasaltBackend : public VioBackend {
     vc.vio_enforce_realtime = true;  // live camera: drop work rather than lag
     tbb_.reset(new tbb::global_control(tbb::global_control::max_allowed_parallelism, cfg_.threads));
     flow_ = basalt::OpticalFlowFactory::getOpticalFlow(vc, calib_);
-    est_ = basalt::VioEstimatorFactory::getVioEstimator(vc, calib_, basalt::constants::g, true, true);
+    est_ = basalt::VioEstimatorFactory::getVioEstimator(vc, calib_, basalt::constants::g, true,
+                                                        /*use_double=*/false);
+    // Single precision (Basalt's own default): the Cortex-A53 does four
+    // floats per NEON instruction against two doubles, so the estimator runs
+    // markedly faster for the same accuracy at these distances.
     est_->initialize(Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero());
     // Optical flow -> our tap (counts features) -> estimator.
     flow_->output_queue = &flowOut_;
@@ -78,6 +90,22 @@ class BasaltBackend : public VioBackend {
         est_->vision_data_queue.push(r);
       }
     });
+    // Results: wait for Basalt's output here and wake the main loop.
+    out_ = std::thread([this] {
+      basalt::PoseVelBiasState<double>::Ptr st;
+      for (;;) {
+        stateOut_.pop(st);
+        if (!st || quit_) return;
+        {
+          std::lock_guard<std::mutex> l(m_);
+          if (results_.size() > 8) results_.pop_front();  // main loop stalled: keep the newest
+          results_.push_back(st);
+        }
+        const uint64_t one = 1;
+        if (write(efd_, &one, sizeof(one)) < 0) {
+        }
+      }
+    });
     running_ = true;
     return true;
   }
@@ -90,8 +118,14 @@ class BasaltBackend : public VioBackend {
     flowOut_.push(nullptr);
     if (tap_.joinable()) tap_.join();
     est_->drain_input_queues();
+    stateOut_.push(nullptr);
+    if (out_.joinable()) out_.join();
     basalt::PoseVelBiasState<double>::Ptr s;
     while (stateOut_.try_pop(s)) {
+    }
+    {
+      std::lock_guard<std::mutex> l(m_);
+      results_.clear();
     }
     est_.reset();
     flow_.reset();
@@ -127,8 +161,17 @@ class BasaltBackend : public VioBackend {
 
   bool poll(VioResult* r) override {
     if (!running_) return false;
+    uint64_t v;
+    if (read(efd_, &v, sizeof(v)) < 0) {
+    }
     basalt::PoseVelBiasState<double>::Ptr s;
-    if (!stateOut_.try_pop(s) || !s) return false;
+    {
+      std::lock_guard<std::mutex> l(m_);
+      if (results_.empty()) return false;
+      s = results_.front();
+      results_.pop_front();
+    }
+    if (!s) return false;
     r->tNs = s->t_ns;
     const Eigen::Vector3d p = s->T_w_i.translation();
     const Eigen::Matrix3d R = s->T_w_i.so3().matrix();
@@ -152,7 +195,10 @@ class BasaltBackend : public VioBackend {
   basalt::VioEstimatorBase::Ptr est_;
   tbb::concurrent_bounded_queue<basalt::OpticalFlowResult::Ptr> flowOut_;
   tbb::concurrent_bounded_queue<basalt::PoseVelBiasState<double>::Ptr> stateOut_;
-  std::thread tap_;
+  std::thread tap_, out_;
+  std::mutex m_;
+  std::deque<basalt::PoseVelBiasState<double>::Ptr> results_;
+  int efd_ = -1;
   std::atomic<bool> quit_{false};
   std::atomic<int> features_{0};
   bool running_ = false;

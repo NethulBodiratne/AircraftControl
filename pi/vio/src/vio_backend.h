@@ -31,6 +31,9 @@ class VioBackend {
   virtual void frame(int64_t tNs, const uint8_t* img, int w, int h, int stride) = 0;
   // Next result, if any (non-blocking).
   virtual bool poll(VioResult* r) = 0;
+  // A file descriptor that becomes readable when a result is waiting, so the
+  // main loop sleeps instead of polling; -1 if the backend has none.
+  virtual int resultFd() const { return -1; }
   // Features tracked in the latest frame (from the optical flow).
   virtual int lastFeatures() const = 0;
 };

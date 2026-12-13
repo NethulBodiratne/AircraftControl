@@ -59,8 +59,17 @@ Everything else that saves power:
 * **CPU clock caps** (`standby_max_mhz`, `run_max_mhz`) with an on-demand
   governor: the clock drops between frames. Lower `run_max_mhz` in phase 4
   until `$PI` shows lag or dropped frames, then step back up.
-* **No busy loops**: the program sleeps in `poll()` and wakes on a UART byte,
-  a camera frame or the encoder; idle it wakes once a second.
+* **No busy loops**: the program sleeps in `poll()` and wakes only on a UART
+  byte, a camera frame, the encoder or a VIO result (Basalt's output thread
+  signals an eventfd); its timer only paces the 5 Hz status and 1 Hz health.
+  The flight controller likewise sleeps between its 200 Hz cycles.
+* **No needless copies**: the video frames go to the H.264 encoder as the
+  camera's own buffers (dmabuf, zero copy; it falls back to copying if the
+  kernel refuses), the propeller mask reads the camera buffer and writes the
+  VIO image in one pass and skips rows with no blade, and the recorder
+  writes the IMU in 4 KB batches.
+* **Single-precision Basalt** (Basalt's own default): the Cortex-A53 does
+  four floats per NEON instruction against two doubles.
 * **The flight controller sends nothing** while the Pi is off, and sends IMU
   samples only in `VIO_RUN`.
 * **OS set-up** (`pi/vio/scripts/setup-pi.sh`): Bluetooth, HDMI, audio, the

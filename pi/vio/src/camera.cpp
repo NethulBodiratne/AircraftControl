@@ -167,7 +167,10 @@ bool Camera::start(std::string* err) {
   }
   d_->running = true;
   d_->expDirty = false;
-  for (auto& r : d_->requests) d_->cam->queueRequest(r.get());
+  for (auto& r : d_->requests) {
+    r->reuse(Request::ReuseBuffers);  // also frees requests held when we stopped
+    d_->cam->queueRequest(r.get());
+  }
   return true;
 }
 
@@ -198,7 +201,19 @@ void Camera::close() {
   d_->efd = -1;
 }
 
-void Camera::dispatch(const std::function<void(const CameraFrame&)>& fn) {
+void Camera::release(void* token) {
+  if (!d_->running || !token) return;
+  Request* r = static_cast<Request*>(token);
+  r->reuse(Request::ReuseBuffers);
+  if (d_->expDirty) {
+    r->controls().set(controls::ExposureTime, d_->expUs);
+    r->controls().set(controls::AnalogueGain, d_->gain);
+    d_->expDirty = false;
+  }
+  d_->cam->queueRequest(r);
+}
+
+void Camera::dispatch(const std::function<bool(const CameraFrame&)>& fn) {
   uint64_t v;
   if (read(d_->efd, &v, sizeof(v)) < 0) {
   }
@@ -234,16 +249,14 @@ void Camera::dispatch(const std::function<void(const CameraFrame&)>& fn) {
       f.video = d_->map(vb, &vl);
       f.videoBytes = d_->videoStream->configuration().frameSize;
       f.videoStride = static_cast<int>(d_->videoStream->configuration().stride);
+      f.videoFd = vb->planes()[0].fd.get();
+      f.videoBufLen = vl;
+    } else {
+      f.videoFd = -1;
     }
-    if (f.grey && ts) fn(f);
-    // Back to the camera, with the latest exposure.
-    r->reuse(Request::ReuseBuffers);
-    if (d_->expDirty) {
-      r->controls().set(controls::ExposureTime, d_->expUs);
-      r->controls().set(controls::AnalogueGain, d_->gain);
-      d_->expDirty = false;
-    }
-    d_->cam->queueRequest(r);
+    f.token = r;
+    const bool held = f.grey && ts && fn(f);
+    if (!held) release(r);  // back to the camera, with the latest exposure
   }
 }
 
@@ -264,7 +277,8 @@ bool Camera::start(std::string*) { return false; }
 void Camera::stop() {}
 bool Camera::running() const { return false; }
 int Camera::eventFd() const { return -1; }
-void Camera::dispatch(const std::function<void(const CameraFrame&)>&) {}
+void Camera::dispatch(const std::function<bool(const CameraFrame&)>&) {}
+void Camera::release(void*) {}
 void Camera::setExposure(int, float) {}
 }  // namespace vio
 #endif

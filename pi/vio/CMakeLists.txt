@@ -38,7 +38,10 @@ if(WITH_BASALT)
     message(FATAL_ERROR "WITH_BASALT needs -DBASALT_DIR=/path/to/basalt")
   endif()
   set(BASALT_BUILD_SHARED_LIB OFF CACHE BOOL "" FORCE)
-  set(BASALT_INSTANTIATIONS_FLOAT OFF CACHE BOOL "" FORCE)
+  # Only the float estimator is used: skipping the double templates halves
+  # Basalt's compile time and the program size.
+  set(BASALT_INSTANTIATIONS_FLOAT ON CACHE BOOL "" FORCE)
+  set(BASALT_INSTANTIATIONS_DOUBLE OFF CACHE BOOL "" FORCE)
   add_subdirectory(${BASALT_DIR} basalt EXCLUDE_FROM_ALL)
   target_link_libraries(viocore PUBLIC basalt)
   target_compile_definitions(viocore PUBLIC WITH_BASALT)

@@ -32,12 +32,15 @@ class BladeMask {
   void configure(const BladeMaskConfig& c) { c_ = c; }
   // Cleans img in place (w x h, given stride). Returns the share of the
   // image masked, 0..1.
-  float apply(uint8_t* img, int w, int h, int stride);
+  float apply(uint8_t* img, int w, int h, int stride) { return apply(img, stride, img, stride, w, h); }
+  // Same, reading the camera buffer and writing the cleaned image to dst in
+  // one pass (no separate copy). src may equal dst.
+  float apply(const uint8_t* src, int srcStride, uint8_t* dst, int dstStride, int w, int h);
   void reset() { bg_.clear(); }
 
  private:
   BladeMaskConfig c_;
-  std::vector<uint8_t> bg_, mask_;
+  std::vector<uint8_t> bg_, mask_, rowHit_;
   int w_ = 0, h_ = 0;
 };
 

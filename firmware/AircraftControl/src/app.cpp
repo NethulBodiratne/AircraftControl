@@ -35,6 +35,7 @@
 #if defined(ARDUINO_ARCH_ESP32)
 #include <esp_system.h>
 #include <esp_task_wdt.h>
+#include <esp_timer.h>
 #endif
 #if TELEM_UART == 2
 #include <WiFi.h>
@@ -124,6 +125,31 @@ uint32_t gCycle = 0;
 uint32_t gNextCycleUs = 0;
 uint32_t gMaxLoopUs = 0;
 float gCpuPct = 0.0f;       // share of the control period spent working (filtered)
+#if defined(ARDUINO_ARCH_ESP32)
+// The loop sleeps between cycles: a hardware timer wakes the loop task once
+// a period, and in between the CPU idles (FreeRTOS idle = clock gated)
+// instead of spinning on micros(). Saves roughly 20-40 mA at 160-240 MHz.
+esp_timer_handle_t gCycleTimer = nullptr;
+TaskHandle_t gLoopTask = nullptr;
+uint32_t gTimerPeriodUs = 0;
+void IRAM_ATTR onCycleTimer(void*) {
+  if (gLoopTask) xTaskNotifyGive(gLoopTask);
+}
+void startCycleTimer(uint32_t periodUs) {
+  if (!gCycleTimer || periodUs == gTimerPeriodUs) return;
+  esp_timer_stop(gCycleTimer);
+  esp_timer_start_periodic(gCycleTimer, periodUs);
+  gTimerPeriodUs = periodUs;
+}
+// CPU clock in flight: 160 MHz, raised to 240 MHz for the rest of the
+// flight if the loop uses more than half of its period at 160.
+bool gCpuBoost = false;
+uint32_t cpuMhzWanted(bool idle, bool save) {
+  if (idle) return 80;
+  if (save) return 160;
+  return gCpuBoost ? 240 : 160;
+}
+#endif
 bool gWasArmed = false;
 const uint32_t kPeriodUs = 1000000UL / CONTROL_RATE_HZ;
 // On the ground with nothing to do, the loop runs at kIdleHz and every
@@ -1038,6 +1064,11 @@ void pollConsole() {
 
 // ==========================================================================
 void setup() {
+#if defined(ARDUINO_ARCH_ESP32)
+  // The loop now sleeps between cycles (25 Hz on the ground): room for a
+  // pasted console line between two reads.
+  Serial.setRxBufferSize(1024);
+#endif
   Serial.begin(115200);
 #if TELEM_UART == 1
 #if defined(ARDUINO_ARCH_ESP32)
@@ -1186,6 +1217,13 @@ void setup() {
   memset(&gFrame, 0, sizeof(gFrame));
   for (uint8_t i = 0; i < FC_RC_CHANNELS; ++i) gFrame.rc_us[i] = 1500;
   gNextCycleUs = micros();
+#if defined(ARDUINO_ARCH_ESP32)
+  gLoopTask = xTaskGetCurrentTaskHandle();
+  esp_timer_create_args_t ta = {};
+  ta.callback = &onCycleTimer;
+  ta.name = "cycle";
+  if (esp_timer_create(&ta, &gCycleTimer) == ESP_OK) startCycleTimer(gPeriodUs);
+#endif
 #if defined(ARDUINO_ARCH_AVR)
   wdt_enable(WDTO_1S);
 #elif defined(ARDUINO_ARCH_ESP32)
@@ -1270,9 +1308,18 @@ void piService() {
 }
 
 void loop() {
+#if defined(ARDUINO_ARCH_ESP32)
+  // Sleep until the cycle timer fires (the timeout only guards a dead timer).
+  if (gCycleTimer) {
+    const int32_t wait = static_cast<int32_t>(gNextCycleUs - micros());
+    if (wait > 0) ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait / 1000 + 2));
+  }
+#endif
   pollConsole();
   const uint32_t now = micros();
-  if (static_cast<int32_t>(now - gNextCycleUs) < 0) return;  // not time yet
+  // The timer and the micros() schedule can differ by a few microseconds:
+  // run the cycle if it is due within 200 us rather than spin for it.
+  if (static_cast<int32_t>(now - gNextCycleUs) < -200) return;  // not time yet
   gNextCycleUs += gPeriodUs;
   if (static_cast<int32_t>(now - gNextCycleUs) > static_cast<int32_t>(4 * gPeriodUs)) {
     gNextCycleUs = now + gPeriodUs;  // fell far behind: re-sync
@@ -1328,8 +1375,7 @@ void loop() {
     gPowerSave = save;
     gTlmSched.setProfile(save || gIdle ? tlm::PROFILE_SAVE : gBaseProfile);
 #if defined(ARDUINO_ARCH_ESP32)
-    // 160 MHz is plenty for the 200 Hz loop; check SYS.cpu_pct.
-    setCpuFrequencyMhz(gIdle ? 80 : (save ? 160 : 240));
+    setCpuFrequencyMhz(cpuMhzWanted(gIdle, save));
 #endif
   }
   // Ground idle: nothing armed, nothing running -> slowest rates until a
@@ -1342,7 +1388,10 @@ void loop() {
     gCycle = 0;
     gTlmSched.setProfile(idle || gPowerSave ? tlm::PROFILE_SAVE : gBaseProfile);
 #if defined(ARDUINO_ARCH_ESP32)
-    setCpuFrequencyMhz(idle ? 80 : (gPowerSave ? 160 : 240));
+    if (idle) gCpuBoost = false;  // each flight starts at 160 MHz
+    gCpuPct = 0.0f;
+    setCpuFrequencyMhz(cpuMhzWanted(idle, gPowerSave));
+    startCycleTimer(gPeriodUs);
 #if TELEM_UART == 2
     if (WiFi.getMode() == WIFI_STA) WiFi.setSleep(idle);  // modem sleep on the ground
 #endif
@@ -1392,4 +1441,12 @@ void loop() {
   const uint32_t used = micros() - now;
   if (used > gMaxLoopUs) gMaxLoopUs = used;
   gCpuPct += (100.0f * used / gPeriodUs - gCpuPct) * 0.01f;
+#if defined(ARDUINO_ARCH_ESP32)
+  // Too busy at 160 MHz (or one cycle overran the period): go to 240.
+  if (!gCpuBoost && !gIdle && !gPowerSave && (gCpuPct > 50.0f || used > gPeriodUs)) {
+    gCpuBoost = true;
+    setCpuFrequencyMhz(240);
+    Serial.println(F("CPU 240 MHz (loop load high at 160)"));
+  }
+#endif
 }

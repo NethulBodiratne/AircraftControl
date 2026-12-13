@@ -42,7 +42,8 @@ class App {
   void onUart(int64_t readNs, const uint8_t* data, long n);
   void onState(const pilink::State& s);
   void onImu(const pilink::ImuSample& s, int64_t arrivalNs, size_t frameBytes);
-  void onFrame(const CameraFrame& f);
+  bool onFrame(const CameraFrame& f);  // true = frame held by the encoder
+  void serviceEncoder();
   void pollVio(int64_t now);
   void startRun();
   void stopRun();
@@ -57,6 +58,7 @@ class App {
   Camera camera_;
   bool cameraOk_ = false;
   bool encTried_ = false;
+  int encFails_ = 0;
   int64_t cameraTriedNs_ = 0;
   H264Encoder enc_;
   std::unique_ptr<VioBackend> backend_;

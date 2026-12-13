@@ -135,7 +135,11 @@ restores the older powered descending orbit for those automatic cases.
 `power_save`) keeps the IMU and the 200 Hz control loop at full rate and
 drops everything else to its minimum: barometer, rangefinder and airspeed
 reads 10 Hz, battery 5 Hz, telemetry about 0.6 kB/s, ESP32 clock 160 MHz,
-status LED off in flight. A green ⚡ SAVING pill shows it is on. Graphs in
+status LED off in flight. Without it the ESP32 flies at 160 MHz too and
+moves to 240 MHz for the rest of the flight only if the loop takes more than
+half its period (`SYS.cpu_pct` above 50) or a cycle overruns. In every mode
+the CPU sleeps between control cycles: a hardware timer wakes the loop, so the
+chip idles instead of spinning. A green ⚡ SAVING pill shows it is on. Graphs in
 the ground station update more slowly. The motor dominates the power budget,
 so expect a fraction of a watt; the camera computer (about 2 W) is the
 bigger saving when vision is not needed.

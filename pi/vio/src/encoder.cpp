@@ -20,8 +20,10 @@ int xioctl(int fd, unsigned long req, void* arg) {
 }
 }  // namespace
 
-bool H264Encoder::open(int w, int h, int stride, size_t frameBytes, int fps, int kbps, std::string* err) {
+bool H264Encoder::open(int w, int h, int stride, size_t frameBytes, int fps, int kbps, bool dmabuf,
+                       std::string* err) {
   close();
+  dmabuf_ = dmabuf;
   fd_ = ::open("/dev/video11", O_RDWR | O_NONBLOCK | O_CLOEXEC);
   if (fd_ < 0) {
     if (err) *err = std::string("/dev/video11: ") + std::strerror(errno);
@@ -80,8 +82,13 @@ bool H264Encoder::open(int w, int h, int stride, size_t frameBytes, int fps, int
     std::memset(&rb, 0, sizeof(rb));
     rb.count = count;
     rb.type = type;
-    rb.memory = V4L2_MEMORY_MMAP;
+    const bool imported = dmabuf_ && type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+    rb.memory = imported ? V4L2_MEMORY_DMABUF : V4L2_MEMORY_MMAP;
     if (xioctl(fd_, VIDIOC_REQBUFS, &rb) < 0) return false;
+    if (imported) {
+      for (unsigned i = 0; i < rb.count; ++i) bufs.push_back({nullptr, 0, true, nullptr});
+      return true;
+    }
     for (unsigned i = 0; i < rb.count; ++i) {
       v4l2_plane pl[VIDEO_MAX_PLANES];
       v4l2_buffer b;
@@ -95,7 +102,7 @@ bool H264Encoder::open(int w, int h, int stride, size_t frameBytes, int fps, int
       if (xioctl(fd_, VIDIOC_QUERYBUF, &b) < 0) return false;
       void* p = mmap(nullptr, pl[0].length, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, pl[0].m.mem_offset);
       if (p == MAP_FAILED) return false;
-      bufs.push_back({p, pl[0].length, true});
+      bufs.push_back({p, pl[0].length, true, nullptr});
       if (queue) {
         if (xioctl(fd_, VIDIOC_QBUF, &b) < 0) return false;
         bufs.back().free = false;
@@ -116,13 +123,18 @@ bool H264Encoder::open(int w, int h, int stride, size_t frameBytes, int fps, int
   return true;
 }
 
-void H264Encoder::close() {
+void H264Encoder::close(const std::function<void(void*)>& release) {
   if (fd_ < 0) return;
   int t = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
-  xioctl(fd_, VIDIOC_STREAMOFF, &t);
+  xioctl(fd_, VIDIOC_STREAMOFF, &t);  // the driver lets go of every input buffer
+  for (auto& b : in_) {
+    if (b.token && release) release(b.token);
+    b.token = nullptr;
+  }
   t = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
   xioctl(fd_, VIDIOC_STREAMOFF, &t);
-  for (auto& b : in_) munmap(b.p, b.len);
+  for (auto& b : in_)
+    if (b.p) munmap(b.p, b.len);
   for (auto& b : out_) munmap(b.p, b.len);
   in_.clear();
   out_.clear();
@@ -130,20 +142,54 @@ void H264Encoder::close() {
   fd_ = -1;
 }
 
-bool H264Encoder::encode(const uint8_t* yuv, size_t n, int64_t tNs) {
-  if (fd_ < 0) return false;
-  // Take back input buffers the encoder has finished with.
+void H264Encoder::reclaim(const std::function<void(void*)>& release) {
+  if (fd_ < 0) return;
   for (;;) {
     v4l2_plane pl[VIDEO_MAX_PLANES];
+    std::memset(pl, 0, sizeof(pl));
     v4l2_buffer b;
     std::memset(&b, 0, sizeof(b));
     b.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
-    b.memory = V4L2_MEMORY_MMAP;
+    b.memory = dmabuf_ ? V4L2_MEMORY_DMABUF : V4L2_MEMORY_MMAP;
     b.length = 1;
     b.m.planes = pl;
     if (xioctl(fd_, VIDIOC_DQBUF, &b) < 0) break;
-    in_[b.index].free = true;
+    Buf& u = in_[b.index];
+    u.free = true;
+    if (u.token && release) release(u.token);
+    u.token = nullptr;
   }
+}
+
+bool H264Encoder::encodeDmabuf(int dfd, size_t bytes, size_t bufLen, int64_t tNs, void* token) {
+  if (fd_ < 0 || !dmabuf_) return false;
+  int idx = -1;
+  for (size_t i = 0; i < in_.size(); ++i)
+    if (in_[i].free) { idx = static_cast<int>(i); break; }
+  if (idx < 0) return false;
+  v4l2_plane pl[VIDEO_MAX_PLANES];
+  std::memset(pl, 0, sizeof(pl));
+  v4l2_buffer b;
+  std::memset(&b, 0, sizeof(b));
+  b.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+  b.memory = V4L2_MEMORY_DMABUF;
+  b.index = idx;
+  b.length = 1;
+  b.m.planes = pl;
+  pl[0].m.fd = dfd;
+  pl[0].bytesused = static_cast<uint32_t>(bytes);
+  pl[0].length = static_cast<uint32_t>(bufLen);
+  b.timestamp.tv_sec = static_cast<long>(tNs / 1000000000LL);
+  b.timestamp.tv_usec = static_cast<long>((tNs / 1000) % 1000000);
+  if (xioctl(fd_, VIDIOC_QBUF, &b) < 0) return false;
+  in_[idx].free = false;
+  in_[idx].token = token;
+  return true;
+}
+
+bool H264Encoder::encode(const uint8_t* yuv, size_t n, int64_t tNs) {
+  if (fd_ < 0 || dmabuf_) return false;
+  reclaim(nullptr);  // take back input buffers the encoder has finished with
   int idx = -1;
   for (size_t i = 0; i < in_.size(); ++i)
     if (in_[i].free) { idx = static_cast<int>(i); break; }
@@ -190,12 +236,14 @@ void H264Encoder::drain(const std::function<void(const uint8_t*, size_t)>& sink)
 
 #else
 namespace vio {
-bool H264Encoder::open(int, int, int, size_t, int, int, std::string* err) {
+bool H264Encoder::open(int, int, int, size_t, int, int, bool, std::string* err) {
   if (err) *err = "no V4L2 encoder on this system";
   return false;
 }
-void H264Encoder::close() {}
+void H264Encoder::close(const std::function<void(void*)>&) {}
 bool H264Encoder::encode(const uint8_t*, size_t, int64_t) { return false; }
+bool H264Encoder::encodeDmabuf(int, size_t, size_t, int64_t, void*) { return false; }
+void H264Encoder::reclaim(const std::function<void(void*)>&) {}
 void H264Encoder::drain(const std::function<void(const uint8_t*, size_t)>&) {}
 }  // namespace vio
 #endif

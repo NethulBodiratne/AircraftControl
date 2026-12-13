@@ -89,6 +89,25 @@ static void testBladeMask() {
     last = m.apply(g.data(), w, h, w);
   }
   CHECK(last < 0.02f);
+  // Camera buffer -> separate output (padded stride), same result as in place.
+  {
+    BladeMask a, b2;
+    a.configure(BladeMaskConfig());
+    b2.configure(BladeMaskConfig());
+    const int stride = w + 16;
+    std::vector<uint8_t> cam(stride * h, 150), out(w * h, 0), inplace(w * h, 150);
+    for (int k = 0; k < 3; ++k) {
+      std::vector<uint8_t> c1(cam), c2(inplace);
+      a.apply(c1.data(), stride, out.data(), w, w, h);
+      b2.apply(c2.data(), w, h, w);
+    }
+    for (int y = 0; y < h; ++y)
+      for (int x = 40; x < 43; ++x) cam[y * stride + x] = 15, inplace[y * w + x] = 15;
+    const float s1 = a.apply(cam.data(), stride, out.data(), w, w, h);
+    const float s2 = b2.apply(inplace.data(), w, h, w);
+    CHECK(s1 == s2 && s1 > 0.0f && out == inplace);
+    CHECK(cam[5 * stride + 41] == 15);  // the camera buffer is not touched
+  }
   // Disabled: no change.
   cfg.enabled = false;
   m.configure(cfg);

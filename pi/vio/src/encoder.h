@@ -13,20 +13,30 @@ namespace vio {
 class H264Encoder {
  public:
   ~H264Encoder() { close(); }
-  bool open(int width, int height, int stride, size_t frameBytes, int fps, int kbps, std::string* err);
-  void close();
+  // dmabuf = true: frames are passed as the camera's own buffers (no copy).
+  bool open(int width, int height, int stride, size_t frameBytes, int fps, int kbps, bool dmabuf, std::string* err);
+  // Camera buffers still with the encoder are handed to release (if given).
+  void close(const std::function<void(void*)>& release = nullptr);
   bool isOpen() const { return fd_ >= 0; }
   int fd() const { return fd_; }
   // Copies one YUV420 frame in; false if no input buffer is free (frame dropped).
   bool encode(const uint8_t* yuv, size_t n, int64_t tNs);
+  // Zero copy: hands the camera buffer itself to the encoder. token comes
+  // back through reclaim() once the encoder has read the frame. False if
+  // every input slot is busy (the caller keeps the buffer).
+  bool encodeDmabuf(int fd, size_t bytes, size_t bufLen, int64_t tNs, void* token);
+  // Returns finished input buffers (their tokens) to the caller.
+  void reclaim(const std::function<void(void*)>& release);
+  bool dmabuf() const { return dmabuf_; }
   // Hands every finished piece of the H.264 stream to sink.
   void drain(const std::function<void(const uint8_t*, size_t)>& sink);
 
  private:
-  struct Buf { void* p; size_t len; bool free; };
+  struct Buf { void* p; size_t len; bool free; void* token; };
   int fd_ = -1;
   std::vector<Buf> in_, out_;
   size_t frameBytes_ = 0;
+  bool dmabuf_ = false;
 };
 
 }  // namespace vio

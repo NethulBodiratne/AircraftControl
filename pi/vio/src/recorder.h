@@ -52,6 +52,7 @@ class Recorder {
   size_t queued_ = 0;
   bool quit_ = false;
   std::vector<std::pair<std::string, FILE*>> files_;
+  std::string imuBatch_;  // IMU lines go to the writer in ~4 KB batches, not one by one
 };
 
 }  // namespace vio

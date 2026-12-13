@@ -5,49 +5,81 @@
 
 namespace vio {
 
-float BladeMask::apply(uint8_t* img, int w, int h, int stride) {
-  if (!c_.enabled || w <= 0 || h <= 0) return 0.0f;
+namespace {
+inline void copyRow(const uint8_t* s, uint8_t* d, int w) {
+  if (s != d) std::memcpy(d, s, w);
+}
+}  // namespace
+
+float BladeMask::apply(const uint8_t* src, int ss, uint8_t* dst, int ds, int w, int h) {
+  if (w <= 0 || h <= 0) return 0.0f;
+  if (!c_.enabled) {
+    for (int y = 0; y < h; ++y) copyRow(src + y * ss, dst + y * ds, w);
+    return 0.0f;
+  }
+  const size_t row = static_cast<size_t>(w);
   if (w != w_ || h != h_ || bg_.empty()) {
     w_ = w;
     h_ = h;
-    bg_.assign(static_cast<size_t>(w) * h, 0);
-    mask_.assign(static_cast<size_t>(w) * h, 0);
-    for (int y = 0; y < h; ++y) std::memcpy(&bg_[static_cast<size_t>(y) * w], img + y * stride, w);
+    bg_.resize(row * h);
+    mask_.assign(row * h, 0);
+    rowHit_.assign(h, 0);
+    for (int y = 0; y < h; ++y) {
+      copyRow(src + y * ss, dst + y * ds, w);
+      std::memcpy(&bg_[row * y], src + y * ss, w);
+    }
     return 0.0f;
   }
   const int r0 = std::max(0, c_.rowTop), r1 = std::min(h, c_.rowBottom);
-  std::fill(mask_.begin(), mask_.end(), 0);
-  // 1. Candidate blade pixels.
+  // 1. Candidate blade pixels, and which rows have any. Most rows have none:
+  //    those are a plain copy below.
+  std::fill(rowHit_.begin(), rowHit_.end(), 0);
+  const int dark = c_.darkLevel, by = c_.darkerBy;
   for (int y = r0; y < r1; ++y) {
-    const uint8_t* p = img + y * stride;
-    const uint8_t* b = &bg_[static_cast<size_t>(y) * w];
-    uint8_t* m = &mask_[static_cast<size_t>(y) * w];
-    for (int x = 0; x < w; ++x)
-      if (p[x] < c_.darkLevel && b[x] - p[x] > c_.darkerBy) m[x] = 1;
+    const uint8_t* p = src + y * ss;
+    const uint8_t* b = &bg_[row * y];
+    uint8_t* m = &mask_[row * y];
+    int any = 0;
+    for (int x = 0; x < w; ++x) {
+      const int hit = (p[x] < dark) & (b[x] - p[x] > by);
+      m[x] = static_cast<uint8_t>(hit);
+      any |= hit;
+    }
+    rowHit_[y] = static_cast<uint8_t>(any);
   }
   // 2. Grow by one pixel (the blade's soft edge), fill from the background,
   //    and let the background follow everything else.
   long masked = 0;
   for (int y = 0; y < h; ++y) {
-    uint8_t* p = img + y * stride;
-    uint8_t* b = &bg_[static_cast<size_t>(y) * w];
-    const uint8_t* mc = &mask_[static_cast<size_t>(y) * w];
-    const uint8_t* mu = y > 0 ? mc - w : mc;
-    const uint8_t* md = y + 1 < h ? mc + w : mc;
+    const uint8_t* p = src + y * ss;
+    uint8_t* d = dst + y * ds;
+    uint8_t* b = &bg_[row * y];
+    const bool near = rowHit_[y] || (y > 0 && rowHit_[y - 1]) || (y + 1 < h && rowHit_[y + 1]);
+    if (!near) {
+      copyRow(p, d, w);
+      std::memcpy(b, p, w);
+      continue;
+    }
+    // Rows outside [r0, r1) were never written in step 1: treat as clear.
+    const uint8_t* mc = (y >= r0 && y < r1) ? &mask_[row * y] : nullptr;
+    const uint8_t* mu = (y - 1 >= r0 && y - 1 < r1) ? &mask_[row * (y - 1)] : nullptr;
+    const uint8_t* md = (y + 1 >= r0 && y + 1 < r1) ? &mask_[row * (y + 1)] : nullptr;
     for (int x = 0; x < w; ++x) {
       const int xl = x > 0 ? x - 1 : x, xr = x + 1 < w ? x + 1 : x;
-      const bool blade = mc[x] | mc[xl] | mc[xr] | mu[x] | md[x];
+      const bool blade = (mc && (mc[x] | mc[xl] | mc[xr])) || (mu && mu[x]) || (md && md[x]);
+      const uint8_t v = p[x];
       if (blade) {
         // A blade sits on a given pixel only now and then, so the background
         // creeps towards a pixel that stays dark: a dark tree line or a
         // shadow becomes background in about a second instead of staying
         // masked for the rest of the flight.
         const uint8_t keep = b[x];
-        b[x] = static_cast<uint8_t>(b[x] + ((p[x] - b[x]) >> 3));
-        p[x] = keep;
+        b[x] = static_cast<uint8_t>(b[x] + ((v - b[x]) >> 3));
+        d[x] = keep;
         ++masked;
       } else {
-        b[x] = p[x];
+        b[x] = v;
+        d[x] = v;
       }
     }
   }

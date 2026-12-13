@@ -46,6 +46,14 @@ bool Recorder::start(const std::string& baseDir, bool frames, std::string* err) 
 
 void Recorder::stop() {
   if (!running_) return;
+  if (!imuBatch_.empty()) {
+    std::string s;
+    s.swap(imuBatch_);
+    const size_t n = s.size();
+    post([this, s = std::move(s)] {
+      if (FILE* f = file("mav0/imu0/data.csv")) std::fwrite(s.data(), 1, s.size(), f);
+    }, n);
+  }
   {
     std::lock_guard<std::mutex> l(m_);
     quit_ = true;
@@ -104,10 +112,15 @@ void Recorder::imu(int64_t tNs, const float g[3], const float a[3]) {
   char buf[160];
   std::snprintf(buf, sizeof(buf), "%" PRId64 ",%.6f,%.6f,%.6f,%.5f,%.5f,%.5f\n", tNs, g[0], g[1], g[2], a[0], a[1],
                 a[2]);
-  std::string s(buf);
-  post([this, s] {
-    if (FILE* f = file("mav0/imu0/data.csv")) std::fputs(s.c_str(), f);
-  }, s.size());
+  imuBatch_ += buf;
+  if (imuBatch_.size() < 4096) return;
+  std::string s;
+  s.swap(imuBatch_);
+  imuBatch_.reserve(4352);
+  const size_t n = s.size();
+  post([this, s = std::move(s)] {
+    if (FILE* f = file("mav0/imu0/data.csv")) std::fwrite(s.data(), 1, s.size(), f);
+  }, n);
 }
 
 void Recorder::frame(int64_t tNs, const uint8_t* img, int w, int h, int stride) {

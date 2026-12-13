@@ -55,16 +55,19 @@ void App::send(const uint8_t* buf, size_t n) {
 void App::loop() {
   uint8_t buf[4096];
   while (!quit_) {
-    pollfd fds[3];
+    pollfd fds[4];
     int nf = 0;
     fds[nf++] = {uart_.fd(), POLLIN, 0};
     const int camIdx = running_ && cameraOk_ ? nf : -1;
     if (camIdx >= 0) fds[nf++] = {camera_.eventFd(), POLLIN, 0};
     const int encIdx = running_ && enc_.isOpen() ? nf : -1;
-    if (encIdx >= 0) fds[nf++] = {enc_.fd(), POLLIN, 0};
-    // Low power: a long sleep when idle; while running, the camera and the
-    // UART wake the loop anyway (50 ms covers result polling).
-    const int timeoutMs = running_ ? 10 : 1000;
+    if (encIdx >= 0) fds[nf++] = {enc_.fd(), POLLIN | POLLOUT, 0};
+    const int resIdx = running_ && backend_->resultFd() >= 0 ? nf : -1;
+    if (resIdx >= 0) fds[nf++] = {backend_->resultFd(), POLLIN, 0};
+    // Every source wakes the loop by itself (UART, camera, encoder, VIO
+    // result), so the timeout only paces the 5 Hz status and the 1 Hz
+    // health: the loop never spins.
+    const int timeoutMs = running_ ? 200 : 1000;
     if (poll(fds, nf, timeoutMs) < 0 && errno != EINTR) break;
     const int64_t now = monotonicNs();
     if (fds[0].revents & POLLIN) {
@@ -75,9 +78,8 @@ void App::loop() {
       }
     }
     if (camIdx >= 0 && (fds[camIdx].revents & POLLIN))
-      camera_.dispatch([this](const CameraFrame& f) { onFrame(f); });
-    if (encIdx >= 0 && (fds[encIdx].revents & POLLIN))
-      enc_.drain([this](const uint8_t* d, size_t n) { rec_.video(d, n); });
+      camera_.dispatch([this](const CameraFrame& f) { return onFrame(f); });
+    if (encIdx >= 0 && (fds[encIdx].revents & (POLLIN | POLLOUT))) serviceEncoder();
     if (running_) pollVio(now);
 
     // Link watchdog: if the flight computer goes quiet, stop the heavy work.
@@ -162,27 +164,58 @@ void App::onImu(const pilink::ImuSample& s, int64_t arrivalNs, size_t frameBytes
   if (rec_.active()) rec_.imu(t, s.gyro, s.accel);
 }
 
-void App::onFrame(const CameraFrame& f) {
+bool App::onFrame(const CameraFrame& f) {
   ++framesSec_;
   // Exposure from the camera image (before masking), applied to later frames.
   if (ae_.update(f.grey, f.width, f.height, f.stride)) camera_.setExposure(ae_.exposureUs(), ae_.gain());
   if (rec_.active()) rec_.frame(f.tNs, f.grey, f.width, f.height, f.stride);
+  bool held = false;
   if (f.video && rec_.active() && !encTried_) {
     encTried_ = true;
     std::string err;
-    if (!enc_.open(cfg_.videoWidth, cfg_.videoHeight, f.videoStride, f.videoBytes, cfg_.fps, cfg_.videoKbps, &err))
+    // Zero copy first (the encoder reads the camera's buffer); a copy if the
+    // kernel refuses to import it.
+    if (!enc_.open(cfg_.videoWidth, cfg_.videoHeight, f.videoStride, f.videoBytes, cfg_.fps, cfg_.videoKbps,
+                   f.videoFd >= 0, &err) &&
+        !enc_.open(cfg_.videoWidth, cfg_.videoHeight, f.videoStride, f.videoBytes, cfg_.fps, cfg_.videoKbps, false,
+                   &err))
       log("video off: %s", err.c_str());
   }
-  if (f.video && enc_.isOpen() && !enc_.encode(f.video, f.videoBytes, f.tNs)) ++dropped_;
-  if (!clock_.valid()) return;  // no IMU time base yet: VIO would only fail
-  // VIO gets a masked copy: propeller blades become background.
+  if (f.video && enc_.isOpen()) {
+    if (enc_.dmabuf()) {
+      held = enc_.encodeDmabuf(f.videoFd, f.videoBytes, f.videoBufLen, f.tNs, f.token);
+      if (!held) {
+        ++dropped_;  // encoder busy (or refused the buffer): skip this video frame
+        // Refused again and again: the kernel cannot import camera buffers.
+        if (++encFails_ == 20) {
+          std::string err;
+          log("video: zero-copy refused, copying frames instead");
+          enc_.close([this](void* t) { camera_.release(t); });
+          if (!enc_.open(cfg_.videoWidth, cfg_.videoHeight, f.videoStride, f.videoBytes, cfg_.fps, cfg_.videoKbps,
+                         false, &err))
+            log("video off: %s", err.c_str());
+        }
+      } else {
+        encFails_ = 0;
+      }
+    } else if (!enc_.encode(f.video, f.videoBytes, f.tNs)) {
+      ++dropped_;
+    }
+  }
+  if (!clock_.valid()) return held;  // no IMU time base yet: VIO would only fail
+  // VIO gets a cleaned copy (propeller blades become background), made in
+  // the same pass that reads the camera buffer.
   work_.resize(static_cast<size_t>(f.width) * f.height);
-  for (int y = 0; y < f.height; ++y)
-    std::memcpy(&work_[static_cast<size_t>(y) * f.width], f.grey + y * f.stride, f.width);
-  const float masked = blade_.apply(work_.data(), f.width, f.height, f.width);
+  const float masked = blade_.apply(f.grey, f.stride, work_.data(), f.width, f.width, f.height);
   bladeMax_ = std::max(bladeMax_, masked);
   backend_->frame(f.tNs, work_.data(), f.width, f.height, f.width);
   lastFrameFedNs_ = monotonicNs();
+  return held;
+}
+
+void App::serviceEncoder() {
+  enc_.reclaim([this](void* token) { camera_.release(token); });
+  enc_.drain([this](const uint8_t* d, size_t n) { rec_.video(d, n); });
 }
 
 void App::pollVio(int64_t now) {
@@ -293,6 +326,7 @@ void App::startRun() {
     ae_.configure(cfg_.exposure);
     camera_.setExposure(ae_.exposureUs(), ae_.gain());
     encTried_ = false;  // the encoder opens on the first frame (needs the real stride)
+    encFails_ = 0;
     if (!camera_.start(&err)) log("camera: %s", err.c_str());
   }
   running_ = true;
@@ -311,8 +345,8 @@ void App::stopRun() {
   log("RUN: stop");
   backend_->stop();
   camera_.stop();
-  enc_.drain([this](const uint8_t* d, size_t n) { rec_.video(d, n); });
-  enc_.close();
+  serviceEncoder();
+  enc_.close();  // buffers still with the encoder go back at the next camera start
   rec_.stop();
   // The flight computer may cut the Pi's power after pi_off_s of ground
   // idle: get the recording onto the card now.

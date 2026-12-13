@@ -23,6 +23,9 @@ struct CameraFrame {
   const uint8_t* video;   // video image (YUV420, contiguous planes) or null
   size_t videoBytes;
   int videoStride;
+  int videoFd;            // dmabuf of the video image (for the encoder, zero copy)
+  size_t videoBufLen;     // whole dmabuf length
+  void* token;            // pass to Camera::release() if the frame was held
 };
 
 class Camera {
@@ -37,8 +40,10 @@ class Camera {
   // A file descriptor that becomes readable when a frame is waiting.
   int eventFd() const;
   // Processes waiting frames: calls fn for each, then gives the buffers
-  // back to the camera.
-  void dispatch(const std::function<void(const CameraFrame&)>& fn);
+  // back to the camera, unless fn returns true: then the frame is held
+  // (its video buffer is with the encoder) until release(token).
+  void dispatch(const std::function<bool(const CameraFrame&)>& fn);
+  void release(void* token);
   // Applied from the next frame on.
   void setExposure(int us, float gain);
 
