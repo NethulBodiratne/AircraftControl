@@ -45,3 +45,8 @@ add_test(NAME core_tests COMMAND core_tests)
 add_executable(telemetry_sample tests/telemetry_sample.cpp)
 target_link_libraries(telemetry_sample PRIVATE flightcore)
 target_compile_options(telemetry_sample PRIVATE ${WARN})
+
+# Replay profiler (tests/profile): times the flight core on a recorded flight.
+add_executable(profile_replay tests/profile/profile_replay.cpp sim/native/sil_api.cpp)
+target_link_libraries(profile_replay PRIVATE flightcore)
+target_include_directories(profile_replay PRIVATE ${FW_SRC} sim/native)
