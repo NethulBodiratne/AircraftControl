@@ -220,4 +220,4 @@ above 10 m while climbing, cruising or circling (it reads nothing that high
 and draws 15-20 mA while ranging). It starts again below 8 m or as soon as
 the approach begins, well before the flare; if it then delivers nothing
 within a second, the usual rangefinder fault is raised and the flare uses
-the barometer. See [performance.md](performance.md).
+the barometer. At the default cruise height (`target_alt_m` 8 m) it stays on all flight. See [performance.md](performance.md).
