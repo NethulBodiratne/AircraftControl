@@ -215,7 +215,7 @@ With a Pi power switch (`PIN_PI_POWER`, see [wiring.md](wiring.md)) the Pi Zero
 is also switched off after `pi_off_s` (120 s) of idle and back on as soon as
 idle ends; it needs about 40 s to boot and start streaming.
 
-In flight the rangefinder ranges at 40 Hz near the ground and is **stopped**
+In flight the rangefinder ranges at 40 Hz near the ground; a VL53L1X is **stopped**
 above 10 m while climbing, cruising or circling (it reads nothing that high
 and draws 15-20 mA while ranging). It starts again below 8 m or as soon as
 the approach begins, well before the flare; if it then delivers nothing

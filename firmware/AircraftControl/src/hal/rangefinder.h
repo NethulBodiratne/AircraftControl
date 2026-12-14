@@ -19,8 +19,16 @@ class Rangefinder {
     return type_ != NONE;
   }
   bool read(float* d, bool* in) {
+    lastPollMs_ = millis();
     return type_ == TFLUNA ? luna_.read(d, in) : type_ == VL53L1X ? tof_.read(d, in) : false;
   }
+  // Pausing is done for the VL53L1X only (the TF-Luna keeps ranging).
+  bool pause() { return type_ == VL53L1X && tof_.pause(); }
+  bool resume() { return type_ != VL53L1X || tof_.resume(); }
+  bool paused() const { return type_ == VL53L1X && tof_.paused(); }
+  // When a read is next worth doing: the VL53L1X knows its sample period;
+  // the TF-Luna is polled at 100 Hz as before.
+  uint32_t nextDueMs() const { return type_ == VL53L1X ? tof_.nextDueMs() : lastPollMs_ + 10u; }
   bool ok() const {
     return type_ == TFLUNA ? luna_.ok() : type_ == VL53L1X ? tof_.ok() : false;
   }
@@ -34,6 +42,7 @@ class Rangefinder {
   RangefinderTfLuna luna_;
   RangefinderVl53l1x tof_;
   Type type_ = NONE;
+  uint32_t lastPollMs_ = 0;
 };
 
 }  // namespace hal
