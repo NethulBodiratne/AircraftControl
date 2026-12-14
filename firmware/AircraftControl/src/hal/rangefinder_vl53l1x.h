@@ -28,6 +28,15 @@ class RangefinderVl53l1x {
   // Measurements per second (inter-measurement period; 1..40 Hz; above 25 Hz
   // the timing budget drops from 33 to 20 ms).
   bool setFrameRate(uint16_t hz);
+  // Stop / restart ranging (high in cruise it sees nothing and draws
+  // 15-20 mA while ranging). Paused, read() returns false and ok() keeps
+  // its value; the flight core is told through range_paused.
+  bool pause();
+  bool resume();
+  bool paused() const { return paused_; }
+  // When the next measurement should be ready (millis): read() is only worth
+  // calling from then on. A failed sensor is retried every 50 ms.
+  uint32_t nextDueMs() const { return ok_ ? lastNewMs_ + periodMs_ - 2u : lastPollMs_ + 50u; }
 
  private:
   bool wr8(uint16_t reg, uint8_t v);
@@ -42,6 +51,9 @@ class RangefinderVl53l1x {
   bool lastIn_ = false;
   uint16_t periodMs_ = 40;
   uint32_t lastNewMs_ = 0;
+  uint32_t lastPollMs_ = 0;
+  uint8_t pol_ = 1;      // data-ready level of GPIO1 (fixed at start-up)
+  bool paused_ = false;
 };
 
 }  // namespace hal

@@ -70,6 +70,13 @@ Everything else that saves power:
   writes the IMU in 4 KB batches.
 * **Single-precision Basalt** (Basalt's own default): the Cortex-A53 does
   four floats per NEON instruction against two doubles.
+* **Heat**: at 75 °C (`thermal_step_c`) VIO drops to light and the camera
+  to 15 fps, before the Pi's firmware throttles at 80 °C; the ground station
+  shows "Pi hot". Under-voltage is reported the same way. Fit a small
+  heatsink or a vent: about 2 W in a closed canopy.
+* **Threads on fixed cores** (`pin_threads`), **buffer pools** for Basalt's
+  images and IMU samples, and a preallocated ring of recorder frame slots.
+  Details and measurements: [performance.md](performance.md).
 * **The flight controller sends nothing** while the Pi is off, and sends IMU
   samples only in `VIO_RUN`.
 * **OS set-up** (`pi/vio/scripts/setup-pi.sh`): Bluetooth, HDMI, audio, the

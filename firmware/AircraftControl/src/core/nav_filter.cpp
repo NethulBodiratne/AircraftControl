@@ -187,10 +187,11 @@ bool NavFilter::update(int m, const float* z, const float* hx, const float (*H)[
   } else {
     const float det = Sm[0][0] * Sm[1][1] - Sm[0][1] * Sm[1][0];
     if (fabsf(det) < 1e-18f) return false;
-    Si[0][0] = Sm[1][1] / det;
-    Si[1][1] = Sm[0][0] / det;
-    Si[0][1] = -Sm[0][1] / det;
-    Si[1][0] = -Sm[1][0] / det;
+    const float inv = 1.0f / det;  // one division, four multiplies
+    Si[0][0] = Sm[1][1] * inv;
+    Si[1][1] = Sm[0][0] * inv;
+    Si[0][1] = -Sm[0][1] * inv;
+    Si[1][0] = -Sm[1][0] * inv;
   }
   float nis = 0.0f;
   for (int r = 0; r < m; ++r)

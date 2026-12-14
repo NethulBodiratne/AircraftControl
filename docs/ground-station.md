@@ -144,6 +144,14 @@ the ground station update more slowly. The motor dominates the power budget,
 so expect a fraction of a watt; the camera computer (about 2 W) is the
 bigger saving when vision is not needed.
 
+Over Wi-Fi the plane sends its telemetry in batches, about ten UDP packets a
+second, each holding every frame due in the last 100 ms; events and command
+replies go at once. `wifi txauto on` on the console lowers the plane's
+transmit power to 11 dBm while the ground station's signal is strong (above
+−50 dBm for 5 s) and restores full power as soon as it drops below −60 dBm.
+It is off by default because it trades link margin for battery. More in
+[performance.md](performance.md).
+
 **Best cruise speed** is a calibration item (Developer → Calibration):
 with an airspeed sensor, the plane measures the power at five airspeeds and
 sets the cruise speed for the longest range or the longest flight time. See

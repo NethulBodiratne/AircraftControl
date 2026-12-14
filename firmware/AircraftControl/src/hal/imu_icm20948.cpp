@@ -99,14 +99,16 @@ bool ImuIcm20948::read(float gyro[3], float accel[3]) {
 
 bool ImuIcm20948::readMag(float mag[3]) {
   if (!magOk_ && magErrors_ == 0) return false;
-  uint8_t st = 0;
-  if (!i2cRead(AK_ADDR, AK_ST1, &st, 1)) {
+  // ST1, HXL..HZH, TMPS, ST2 in one burst (0x10..0x18 are contiguous): one
+  // I2C transaction instead of two. Reading ST2 releases the data lock.
+  uint8_t r[9];
+  if (!i2cRead(AK_ADDR, AK_ST1, r, 9)) {
     if (++magErrors_ > 10) magOk_ = false;
     return false;
   }
-  if (!(st & 0x01)) return false;
-  uint8_t b[8];  // HXL..HZH, TMPS, ST2 (reading ST2 releases the data lock)
-  if (!i2cRead(AK_ADDR, AK_HXL, b, 8) || (b[7] & 0x08)) {  // HOFL: overflow
+  if (!(r[0] & 0x01)) return false;  // DRDY: nothing new
+  const uint8_t* b = r + 1;
+  if (b[7] & 0x08) {  // HOFL: overflow
     if (++magErrors_ > 10) magOk_ = false;
     return false;
   }

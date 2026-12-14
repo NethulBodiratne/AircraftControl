@@ -190,6 +190,8 @@ class FlightController {
   // --- sensor health ---
   uint32_t lastImuMs_, lastBaroMs_, lastRangeMs_, lastAirspeedMs_, lastRcMs_;
   bool imuHealthy_, baroHealthy_, rangeHealthy_, airspeedHealthy_, rcHealthy_;
+  uint32_t rangeResumeMs_ = 0;  // rangefinder restarted after a pause, waiting for its first sample
+  bool rangeWasPaused_ = false;
   bool rcEverSeen_;
   float batteryV_;
   float batteryA_;      // A from the current sensor, < 0 if none

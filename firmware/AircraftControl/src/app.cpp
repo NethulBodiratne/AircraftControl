@@ -40,6 +40,7 @@
 #if TELEM_UART == 2
 #include <WiFi.h>
 #include <WiFiUdp.h>
+#include <esp_wifi.h>
 #endif
 
 namespace {
@@ -183,6 +184,24 @@ bool gGcsIpKnown = false;
 const uint16_t kUdpGcsPort = 14560, kUdpAircraftPort = 14561;
 char gWifiSsid[33] = "", gWifiPass[65] = "";
 
+// Telemetry goes out in batches: every frame due in the last ~100 ms in one
+// UDP packet (the ground station splits packets into lines), instead of one
+// small packet per frame. Fewer transmissions = less radio-on time and
+// airtime. Events and command replies are sent at once.
+const uint32_t kUdpBatchMs = 100;
+const size_t kUdpBatchMax = 1400;  // stays under one Ethernet-sized packet
+char gUdpBatch[kUdpBatchMax];
+size_t gUdpBatchLen = 0;
+uint32_t gUdpBatchStartMs = 0;
+uint32_t gUdpPackets = 0;
+
+// Optional transmit-power control ("wifi txauto on"): while the ground
+// station's signal is strong the radio sends at 11 dBm instead of 19.5 dBm.
+// Off by default: it trades link margin for battery.
+bool gTxAuto = false;
+bool gTxLow = false;
+uint32_t gTxStrongSinceMs = 0, gTxCheckMs = 0;
+
 void wifiStart() {
   WiFi.persistent(false);
   WiFi.setSleep(false);  // power save adds 100+ ms latency
@@ -299,14 +318,23 @@ void updatePowerSwitches(bool idle) {
   else if (offS > 0.5f && ms - gIdleSinceMs > static_cast<uint32_t>(offS * 1000.0f)) setPiPower(false);
   if (gRangePresent) {
     // Fast only where height above ground matters: on the ground rolling,
-    // low, landing, or flying by hand. High in the climb/cruise: 5 Hz.
+    // low, landing, or flying by hand. Climbing, cruising or circling above
+    // 10 m it is stopped altogether (it reads nothing past about 4 m, and
+    // ranging draws 15-20 mA); it starts again below 8 m, or as soon as the
+    // approach begins, well before the flare.
     const FcStatus& st = gFc.status();
     const uint8_t ph = st.phase;
-    const bool high = st.airborne && st.altitude_m > 15.0f &&
-                      (ph == FC_PHASE_CLIMB || ph == FC_PHASE_CRUISE || ph == FC_PHASE_ORBIT ||
-                       ph == FC_PHASE_TUNE);
-    const uint16_t hz = idle || high ? 5 : 40;  // 40 Hz = the VL53L1X's 20 ms budget
-    if (hz != gRangeHz && gRange.setFrameRate(hz)) gRangeHz = hz;
+    const bool upAndAway = st.airborne && (ph == FC_PHASE_CLIMB || ph == FC_PHASE_CRUISE ||
+                                           ph == FC_PHASE_ORBIT || ph == FC_PHASE_TUNE);
+    if (!gRange.paused() && upAndAway && st.altitude_m > 10.0f) {
+      if (gRange.pause()) Serial.println(F("rangefinder paused (high)"));
+    } else if (gRange.paused() && (!upAndAway || st.altitude_m < 8.0f)) {
+      if (gRange.resume()) Serial.println(F("rangefinder ranging again"));
+    }
+    if (!gRange.paused()) {
+      const uint16_t hz = idle ? 5 : 40;  // 40 Hz = the VL53L1X's 20 ms budget
+      if (hz != gRangeHz && gRange.setFrameRate(hz)) gRangeHz = hz;
+    }
   }
 }
 
@@ -341,12 +369,16 @@ bool readCurrentAmps(float* amps) {
 // Sensor polling rates (Hz). Power saving keeps the IMU and the control loop
 // at full rate (the plane must still be flown) and slows everything else to
 // the least that keeps the estimators and the health timeouts (500 ms) happy.
-struct SensorRates { uint16_t baro, range, airspeed, battery, imu2; };
-const SensorRates kRatesNormal = {50, 100, 50, 50, 100};
-const SensorRates kRatesSave = {10, 10, 10, 5, 10};
+// Normal rates match what each sensor produces, so reads rarely come back
+// empty: BMP280 about 26 Hz (x16 oversampling), INA226 28 Hz (16 averages of
+// 1.1 ms + 1.1 ms). The rangefinder is read when its next sample is due (see
+// readSensors), so its entry only matters in power save and idle.
+struct SensorRates { uint16_t baro, range, airspeed, battery, imu2, mag; };
+const SensorRates kRatesNormal = {25, 100, 50, 28, 100, 50};
+const SensorRates kRatesSave = {10, 10, 10, 5, 10, 10};
 // Idle: just above the health timeouts (baro/range/airspeed 500 ms, backup
 // IMU 100 ms): 5 Hz and 12.5 Hz on the 25 Hz idle loop.
-const SensorRates kRatesIdle = {5, 5, 5, 5, 12};
+const SensorRates kRatesIdle = {5, 5, 5, 5, 12, 5};
 bool gPowerSave = false;
 
 uint8_t readMissionSwitches() {
@@ -367,6 +399,7 @@ void readSensors() {
   // Slower I2C sensors are staggered so no cycle reads them all.
   const SensorRates& r = gIdle ? kRatesIdle : (gPowerSave ? kRatesSave : kRatesNormal);
   const uint32_t div50 = gLoopHz / r.baro;        // barometer
+  const uint32_t divMag = gLoopHz / r.mag ? gLoopHz / r.mag : 1;  // compasses
   const uint32_t div100 = gLoopHz / r.range;      // rangefinder
   const uint32_t divAs = gLoopHz / r.airspeed;    // airspeed
   const uint32_t divBat = gLoopHz / r.battery;    // battery V and A
@@ -392,7 +425,7 @@ void readSensors() {
   if (gImu2Present && (gCycle % divImu2) == 0)
     gFrame.imu2_new = gImu2.read(gFrame.gyro2, gFrame.accel2) ? 1 : 0;
   gFrame.imu2_ok = (gImu2Present && gImu2.ok()) ? 1 : 0;
-  if ((gCycle % div50) == (div50 > 4 ? 4 : 0)) {
+  if ((gCycle % divMag) == (divMag > 3 ? 3 : 0)) {
     if (gMag1Present) gFrame.mag1_new = gMag1.read(gFrame.mag1) ? 1 : 0;
     if (gImu2Present) gFrame.mag2_new = gImu2.readMag(gFrame.mag2) ? 1 : 0;
   }
@@ -419,7 +452,14 @@ void readSensors() {
   gFrame.gear_fb = FC_GEAR_FB_NONE;
 #endif
 
-  if (gRangePresent && (gCycle % div100) == (div100 > 1 ? 1 : 0)) {
+  // Rangefinder: normally read only once its next sample is due (one status
+  // read per sample instead of 2-3 empty polls at 100 Hz); in power save
+  // and idle on the slow divider.
+  const bool rangeDue = gIdle || gPowerSave
+      ? (gCycle % div100) == (div100 > 1 ? 1 : 0)
+      : static_cast<int32_t>(millis() - gRange.nextDueMs()) >= 0;
+  gFrame.range_paused = (gRangePresent && gRange.paused()) ? 1 : 0;
+  if (gRangePresent && !gFrame.range_paused && rangeDue) {
     float d;
     bool in;
     if (gRange.read(&d, &in)) {
@@ -570,21 +610,70 @@ bool telemetryActive() {
 #endif
 }
 
-void sendTelemetryFrame(const char* buf, size_t len, bool important) {
-  if (len == 0) return;
 #if TELEM_UART == 2
-  (void)important;
-  // One small UDP packet per frame; broadcast until the ground station has
-  // been heard, then straight to it.
-  if (WiFi.getMode() == WIFI_STA && WiFi.status() != WL_CONNECTED) return;
-  const IPAddress dest = gGcsIpKnown ? gGcsIp
-      : (WiFi.getMode() == WIFI_AP ? WiFi.softAPBroadcastIP() : WiFi.broadcastIP());
+void flushUdpBatch(const IPAddress& dest) {
+  if (gUdpBatchLen == 0) return;
   if (gUdp.beginPacket(dest, kUdpGcsPort)) {
-    gUdp.write(reinterpret_cast<const uint8_t*>(buf), len);
+    gUdp.write(reinterpret_cast<const uint8_t*>(gUdpBatch), gUdpBatchLen);
     if (!gUdp.endPacket()) ++gTlmDropped;
+    else ++gUdpPackets;
   } else {
     ++gTlmDropped;
   }
+  gUdpBatchLen = 0;
+}
+
+IPAddress gcsDest() {
+  return gGcsIpKnown ? gGcsIp : (WiFi.getMode() == WIFI_AP ? WiFi.softAPBroadcastIP() : WiFi.broadcastIP());
+}
+
+// Signal of the ground station: in AP mode the strongest connected station.
+int gcsRssi() {
+  if (WiFi.getMode() != WIFI_AP) return WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : -127;
+  wifi_sta_list_t list;
+  if (esp_wifi_ap_get_sta_list(&list) != ESP_OK || list.num == 0) return -127;
+  int best = -127;
+  for (int i = 0; i < list.num; ++i) best = max(best, static_cast<int>(list.sta[i].rssi));
+  return best;
+}
+
+// Called every cycle: sends a batch that has waited long enough, and runs
+// the optional transmit-power control once a second.
+void serviceUdp() {
+  const uint32_t ms = millis();
+  if (gUdpBatchLen && ms - gUdpBatchStartMs >= kUdpBatchMs) flushUdpBatch(gcsDest());
+  if (ms - gTxCheckMs < 1000) return;
+  gTxCheckMs = ms;
+  if (!gTxAuto) {
+    if (gTxLow) { WiFi.setTxPower(WIFI_POWER_19_5dBm); gTxLow = false; }
+    return;
+  }
+  const int rssi = gcsRssi();
+  // Lower only after 5 s of a strong signal; back to full power at once
+  // when it weakens (a plane flying away loses ~6 dB per doubling of range).
+  if (rssi > -50) {
+    if (!gTxStrongSinceMs) gTxStrongSinceMs = ms;
+    if (!gTxLow && ms - gTxStrongSinceMs > 5000) { WiFi.setTxPower(WIFI_POWER_11dBm); gTxLow = true; }
+  } else {
+    gTxStrongSinceMs = 0;
+    if (gTxLow && rssi < -60) { WiFi.setTxPower(WIFI_POWER_19_5dBm); gTxLow = false; }
+  }
+}
+#endif
+
+void sendTelemetryFrame(const char* buf, size_t len, bool important) {
+  if (len == 0) return;
+#if TELEM_UART == 2
+  // Batched (see gUdpBatch); broadcast until the ground station has been
+  // heard, then straight to it.
+  if (WiFi.getMode() == WIFI_STA && WiFi.status() != WL_CONNECTED) return;
+  const IPAddress dest = gcsDest();
+  if (gUdpBatchLen && gUdpBatchLen + len > kUdpBatchMax) flushUdpBatch(dest);
+  if (len > kUdpBatchMax) return;  // cannot happen (frames are < 200 bytes)
+  if (gUdpBatchLen == 0) gUdpBatchStartMs = millis();
+  memcpy(gUdpBatch + gUdpBatchLen, buf, len);
+  gUdpBatchLen += len;
+  if (important) flushUdpBatch(dest);
 #else
   // Never block the control loop on a slow port. availableForWrite() == 0
   // can also mean "not implemented" on some cores, so only trust non-zero.
@@ -599,6 +688,9 @@ void sendTelemetryFrame(const char* buf, size_t len, bool important) {
 
 void pollTelemetry() {
   if (!telemetryActive()) return;
+#if TELEM_UART == 2
+  serviceUdp();
+#endif
   const uint32_t ms = millis();
   const int id = gTlmSched.due(ms);
   if (id < 0) return;
@@ -906,7 +998,7 @@ void handleCommand(char* line) {
                          : F("compass motor test stopped"));
 #endif
 #if TELEM_UART == 2
-  } else if (!strcmp(cmd, "wifi") && a1 && armed) {
+  } else if (!strcmp(cmd, "wifi") && a1 && armed && strcmp(a1, "txauto") != 0) {
     Serial.println(F("refused while armed (it would restart Wi-Fi and cut the link)"));
   } else if (!strcmp(cmd, "wifi")) {
     if (a1 && !strcmp(a1, "ap")) {
@@ -915,6 +1007,11 @@ void handleCommand(char* line) {
       if (gWifiPass[0] && strlen(gWifiPass) < 8) { Serial.println(F("password needs 8+ characters")); return; }
       hal::saveWifi(gWifiSsid, gWifiPass);
       wifiStart();
+    } else if (a1 && !strcmp(a1, "txauto")) {
+      gTxAuto = a2 && !strcmp(a2, "on");
+      Serial.println(gTxAuto ? F("transmit power: 11 dBm while the ground station is close (RSSI > -50 dBm)")
+                             : F("transmit power: always 19.5 dBm"));
+      return;
     } else if (a1 && !strcmp(a1, "join") && a2) {
       char* pass = strtok(nullptr, " ");
       strncpy(gWifiSsid, a2, sizeof(gWifiSsid) - 1);

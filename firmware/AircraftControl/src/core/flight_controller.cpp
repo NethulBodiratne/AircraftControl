@@ -618,14 +618,33 @@ void FlightController::updateHealth(const FcSensorFrame& s) {
   }
   baroHealthy_ = baroNow;
 
-  if (s.range_ok && s.range_new) lastRangeMs_ = nowMs_;
-  const bool rangeNow = s.range_ok && lastRangeMs_ != 0 &&
-                        (nowMs_ - lastRangeMs_) < kRangeTimeoutMs;
-  if (rangeHealthy_ && !rangeNow) {
-    emit(EV_RANGE_FAIL);
-    faults_ |= FC_FAULT_RANGE;
+  if (s.range_paused) {
+    // Stopped on purpose high in cruise (saves power; it sees nothing up
+    // there): no height from it, and not a failure.
+    rangeHealthy_ = false;
+    lastRangeMs_ = 0;
+    rangeResumeMs_ = 0;
+    rangeWasPaused_ = true;
+  } else {
+    if (rangeWasPaused_) {  // first cycle after the restart
+      rangeWasPaused_ = false;
+      rangeResumeMs_ = nowMs_ ? nowMs_ : 1;
+    }
+    if (s.range_ok && s.range_new) {
+      lastRangeMs_ = nowMs_;
+      rangeResumeMs_ = 0;
+    }
+    const bool rangeNow = s.range_ok && lastRangeMs_ != 0 &&
+                          (nowMs_ - lastRangeMs_) < kRangeTimeoutMs;
+    // Restarted after a pause but nothing came within the timeout: failed.
+    const bool noRestart = rangeResumeMs_ != 0 && nowMs_ - rangeResumeMs_ > 2 * kRangeTimeoutMs;
+    if ((rangeHealthy_ && !rangeNow) || noRestart) {
+      emit(EV_RANGE_FAIL);
+      faults_ |= FC_FAULT_RANGE;
+      rangeResumeMs_ = 0;
+    }
+    rangeHealthy_ = rangeNow;
   }
-  rangeHealthy_ = rangeNow;
 
   if (s.airspeed_ok && s.airspeed_new) lastAirspeedMs_ = nowMs_;
   const bool aspdNow = s.airspeed_ok && lastAirspeedMs_ != 0 &&

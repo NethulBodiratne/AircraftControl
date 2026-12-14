@@ -58,6 +58,7 @@ typedef struct FcSensorFrame {
   uint8_t range_ok;       // device healthy
   uint8_t range_new;
   uint8_t range_in_limits;// reading inside the sensor's valid min..max
+  uint8_t range_paused;   // 1 = ranging stopped on purpose (high in cruise): not a failure
 
   // Pitot / differential pressure airspeed (optional)
   float diff_pressure_pa;

@@ -40,6 +40,7 @@ class SensorFrame(ctypes.Structure):
         ("range_ok", ctypes.c_uint8),
         ("range_new", ctypes.c_uint8),
         ("range_in_limits", ctypes.c_uint8),
+        ("range_paused", ctypes.c_uint8),
         ("diff_pressure_pa", ctypes.c_float),
         ("airspeed_ok", ctypes.c_uint8),
         ("airspeed_new", ctypes.c_uint8),

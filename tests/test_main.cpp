@@ -1108,6 +1108,46 @@ static void testNavCovarianceLongFlight() {
   }
 }
 
+// The rangefinder paused on purpose (high in cruise) is not a failure; a
+// rangefinder that does not come back after the pause is.
+static void testRangePause() {
+  printf("Rangefinder pause: no fault while paused, fault if it does not restart\n");
+  FlightController fc;
+  fc.begin();
+  FcSensorFrame f;
+  memset(&f, 0, sizeof(f));
+  f.imu_ok = f.imu_new = 1;
+  f.accel[2] = -9.81f;
+  f.baro_ok = 1;
+  f.baro_pressure_pa = 101325.0f;
+  f.range_ok = 1;
+  f.range_in_limits = 1;
+  f.range_m = 0.2f;
+  f.battery_ok = 1;
+  f.battery_v = 12.0f;
+  for (int i = 0; i < FC_RC_CHANNELS; ++i) f.rc_us[i] = 1500;
+  FcOutputs out;
+  uint32_t t = 0;
+  auto run = [&](int ms, bool paused, bool samples) {
+    for (int k = 0; k < ms / 5; ++k) {
+      t += 5000;
+      f.baro_new = 1;
+      f.range_paused = paused ? 1 : 0;
+      f.range_new = samples && (k % 8 == 0) ? 1 : 0;
+      fc.update(f, t, out);
+    }
+  };
+  run(2000, false, true);
+  CHECK(!(fc.status().faults & FC_FAULT_RANGE));
+  run(3000, true, false);  // paused 3 s: no samples, no fault
+  CHECK(!(fc.status().faults & FC_FAULT_RANGE));
+  run(2000, false, true);  // back, samples flow: still fine
+  CHECK(!(fc.status().faults & FC_FAULT_RANGE));
+  run(1000, true, false);
+  run(1500, false, false); // restarted but silent: failed
+  CHECK(fc.status().faults & FC_FAULT_RANGE);
+}
+
 static void testLogLine() {
   printf("Flight log line: integer formatting matches printf\n");
   FcStatus s;
@@ -1217,6 +1257,7 @@ int main() {
   testNavFilter();
   testNavCovarianceLongFlight();
   testLogLine();
+  testRangePause();
   testPiState();
   printf("\n%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;

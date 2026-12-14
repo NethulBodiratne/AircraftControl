@@ -118,8 +118,25 @@ bool RangefinderVl53l1x::begin(uint8_t addr) {
   good &= setFrameRate(25);
   good &= wr8(REG_INTERRUPT_CLEAR, 0x01) && wr8(REG_MODE_START, 0x40);
   ok_ = good;
+  pol_ = pol;  // the interrupt polarity does not change: read it once, here
+  paused_ = false;
   lastNewMs_ = millis();
   return ok_;
+}
+
+bool RangefinderVl53l1x::pause() {
+  if (paused_) return true;
+  if (!wr8(REG_MODE_START, 0x00)) return false;
+  paused_ = true;
+  return true;
+}
+
+bool RangefinderVl53l1x::resume() {
+  if (!paused_) return true;
+  if (!(wr8(REG_INTERRUPT_CLEAR, 0x01) && wr8(REG_MODE_START, 0x40))) return false;
+  paused_ = false;
+  lastNewMs_ = millis();  // the first sample is one period away
+  return true;
 }
 
 bool RangefinderVl53l1x::setFrameRate(uint16_t hz) {
@@ -153,15 +170,17 @@ bool RangefinderVl53l1x::setFrameRate(uint16_t hz) {
 // goes false, so the flight core never flies on a frozen height.
 bool RangefinderVl53l1x::read(float* distanceM, bool* inLimits) {
   const uint32_t now = millis();
+  if (paused_) return false;
+  lastPollMs_ = now;
   const uint32_t staleMs = 3u * periodMs_ + 20u;
-  uint8_t mux = 0, s = 0;
-  if (!rd(REG_GPIO_HV_MUX_CTRL, &mux, 1) || !rd(REG_GPIO_TIO_HV_STATUS, &s, 1)) {
+  uint8_t s = 0;
+  // One status read per poll (the polarity was read at start-up).
+  if (!rd(REG_GPIO_TIO_HV_STATUS, &s, 1)) {
     if (++errors_ > 20) ok_ = false;
     return false;
   }
   errors_ = 0;
-  const uint8_t pol = !((mux & 0x10) >> 4);
-  if ((s & 1) != pol) {  // nothing new yet
+  if ((s & 1) != pol_) {  // nothing new yet
     if (now - lastNewMs_ > staleMs) ok_ = false;
     return false;
   }
