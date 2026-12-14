@@ -474,6 +474,10 @@ class GroundStation:
         self.link_status = "not connected"
         self.clients = set()
         self.latest = {}          # TYPE -> data
+        # TYPE -> every frame since the last browser update. The browser's
+        # graphs take all of them: sending only the latest value 20 times a
+        # second dropped samples of the faster messages (ATT at 25 Hz).
+        self.recent = {}
         self.rx_time = {}         # TYPE -> monotonic time
         self.rx_count = {}        # TYPE -> total
         self.rates = {}           # TYPE -> Hz (measured)
@@ -525,6 +529,7 @@ class GroundStation:
         await link.start()
         self.link = link
         self.latest.clear()
+        self.recent = {}
         self.rx_time.clear()
         self.rx_count.clear()
         self.bad_frames = 0
@@ -562,6 +567,10 @@ class GroundStation:
                 self.broadcast({"type": "console", "text": line.rstrip()})
             return
         self.latest[mtype] = data
+        if mtype not in ("EVT", "ACK"):
+            r = self.recent.setdefault(mtype, [])
+            if len(r) < 64:  # no browser for a while: keep only the first second or so
+                r.append(data)
         self.rx_time[mtype] = self.last_rx
         self.rx_count[mtype] = self.rx_count.get(mtype, 0) + 1
         self._rate_count[mtype] = self._rate_count.get(mtype, 0) + 1
@@ -645,14 +654,17 @@ class GroundStation:
                 self._rate_count = {}
                 self._rate_t = now
             if not self.clients:
+                self.recent = {}
                 continue
             self.broadcast(self.snapshot(now))
+            self.recent = {}
 
     def snapshot(self, now=None):
         now = now or time.monotonic()
         return {
             "type": "state",
             "msgs": self.latest,
+            "recent": self.recent,
             "age": {k: round(now - t, 2) for k, t in self.rx_time.items()},
             "link": {
                 "connected": self.link is not None,

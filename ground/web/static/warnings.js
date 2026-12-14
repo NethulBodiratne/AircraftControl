@@ -196,7 +196,7 @@ function collectAlerts() {
     if (airborne && W.prev.g > ws("g_limit"))
       add("glimit", "warning", `G LIMIT ${W.prev.g.toFixed(1)} g (limit ${ws("g_limit")})`, { say: "Over G", every: 3, pfd: "G LIMIT" });
     // vibration: spread of the vertical accelerometer over ~1 s
-    const az = (H.az || []).slice(-25).map((x) => x[1]);
+    const az = H.az ? H.az.tail(25) : [];
     if (az.length > 10) {
       const m = az.reduce((s, x) => s + x, 0) / az.length;
       const sd = Math.sqrt(az.reduce((s, x) => s + (x - m) * (x - m), 0) / az.length);
@@ -223,6 +223,15 @@ function collectAlerts() {
     W.prev.motT = dead ? (W.prev.motT || tNow) : 0;
     if (dead && tNow - W.prev.motT > (esc ? 0.5 : 3)) add("motor", "warning", esc ? "MOTOR FAILURE — no RPM at high throttle" : "CHECK MOTOR — high throttle but sinking", { say: "Motor failure", every: 8, pfd: "MOTOR" });
   } else W.prev.motT = 0;
+  // ---- vision computer (Pi) ----
+  const pi = fresh("PI", 5) ? msg("PI") : null;
+  if (pi && pi.alive) {
+    const th = typeof pi.throttled === "string" ? parseInt(pi.throttled, 16) : pi.throttled || 0;
+    if (th & 1) add("piuv", "caution", "Pi UNDER-VOLTAGE — check the Pi's 5 V supply (buck B) and wiring", { say: "Pi under voltage", every: 30 });
+    else if (th & 0x10) add("piuv_was", "info", "Pi had an under-voltage since power-on — check its supply");
+    if (th & 0xC) add("pithrot", "caution", `Pi THROTTLED (${pi.temp_c} °C) — VIO may lag`, { say: "Pi throttled", every: 30 });
+    if ((pi.mode || 0) & 0x10) add("pihot", "caution", `Pi hot (${pi.temp_c} °C): VIO stepped down to light, 15 fps`, { say: "Pi hot", every: 60 });
+  }
   if (num(sys.cpu_pct) && sys.cpu_pct > 80) add("cpu", "caution", `Flight computer busy: ${sys.cpu_pct.toFixed(0)} % of the control period`, { say: "Computer busy", every: 30 });
 
   // ---- flight-controller faults and phases ----

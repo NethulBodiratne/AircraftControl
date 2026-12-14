@@ -40,9 +40,13 @@ class FrameWriter {
   void addHex(uint32_t v);
   void addStr(const char* s);                // ',' and '*' are replaced
   size_t finish();                           // appends *HH\r\n, returns length
+  // Plain CSV (flight log): no '$' type, no checksum, no line end.
+  void beginPlain();
+  size_t finishPlain();                      // NUL-terminates, returns length
   bool ok() const { return ok_; }
 
  private:
+  friend size_t encodeLogEvent(char*, size_t, uint32_t, const char*, const char*, float);
   void put(char c);
   void sep();
   char* buf_;
@@ -59,6 +63,13 @@ struct LinkInfo {
   float cpu_pct;       // control-loop work time / period (NaN = unknown)
   uint8_t power_save;  // 1 = power-saving rates in use
 };
+
+// One flight-log CSV line (header: kLogHeader). Integer formatting only: no
+// printf("%f"), which goes through software double maths on the ESP32.
+extern const char kLogHeader[];
+size_t encodeLogLine(char* buf, size_t cap, const FcStatus& s, const FcOutputs& out);
+// "#EVENT,t_ms,text value" (value with 3 decimals, or a word such as a phase name)
+size_t encodeLogEvent(char* buf, size_t cap, uint32_t t_ms, const char* text, const char* word, float value);
 
 // One encoder per message type. Each returns the frame length (0 = error).
 size_t encodeAtt(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f);

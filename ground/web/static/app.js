@@ -91,7 +91,25 @@ const S = {
   backend: false, demo: false, ws: null, lastT: {}, events: [], params: {},
   flightStart: null, flightTime: 0, wasArmed: false, mode: "simple", muted: false,
 };
-const H = {};  // history: key -> [[t, v], ...]
+// History: key -> Ring of (t, v), oldest first. A fixed ring instead of
+// push + shift, which copied the whole array (up to 3,000 points) per sample.
+class Ring {
+  constructor(cap = 4096) { this.ts = new Float64Array(cap); this.vs = new Float64Array(cap); this.cap = cap; this.start = 0; this.length = 0; }
+  t(i) { return this.ts[(this.start + i) % this.cap]; }
+  v(i) { return this.vs[(this.start + i) % this.cap]; }
+  push(t, v) {
+    if (this.length === this.cap) { this.start = (this.start + 1) % this.cap; this.length--; }
+    const j = (this.start + this.length) % this.cap; this.ts[j] = t; this.vs[j] = v; this.length++;
+  }
+  dropBefore(t0) { while (this.length && this.ts[this.start] < t0) { this.start = (this.start + 1) % this.cap; this.length--; } }
+  last() { return this.length ? this.v(this.length - 1) : NaN; }
+  // the newest n values, oldest first
+  tail(n) { const k = Math.min(n, this.length), out = new Array(k); for (let i = 0; i < k; i++) out[i] = this.v(this.length - k + i); return out; }
+  // first index with t >= t0
+  from(t0) { let lo = 0, hi = this.length; while (lo < hi) { const m = (lo + hi) >> 1; if (this.t(m) < t0) lo = m + 1; else hi = m; } return lo; }
+}
+const NO_DATA = new Ring(1);
+const H = {};
 
 function store(k, v) { try { localStorage.setItem("acgcs." + k, JSON.stringify(v)); } catch (e) { /* no storage */ } }
 function load(k, d) { try { const v = localStorage.getItem("acgcs." + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }
@@ -108,9 +126,9 @@ function fresh(t, maxAge = 2.5) { return S.msgs[t] && (S.age[t] ?? 99) < maxAge;
 
 function pushH(key, v, t) {
   if (!num(v)) return;
-  const a = H[key] || (H[key] = []);
-  a.push([t, v]);
-  while (a.length && a[0][0] < t - HISTORY_S) a.shift();
+  const a = H[key] || (H[key] = new Ring());
+  a.push(t, v);
+  a.dropBefore(t - HISTORY_S);
 }
 
 // ===========================================================================
@@ -169,34 +187,45 @@ function onState(st) {
   S.camera = st.camera || {};
   const t = now();
   const m = S.msgs;
-  // History: only when a message is new (t_ms changed).
-  const isNew = (k) => m[k] && m[k].t_ms !== S.lastT[k] && (S.lastT[k] = m[k].t_ms, true);
-  if (isNew("ATT")) {
-    const a = m.ATT;
-    for (const k of ["roll", "pitch", "yaw", "roll_sp", "pitch_sp", "p_dps", "q_dps", "r_dps"]) pushH(k, a[k], t);
+  // History. With "recent" every frame received since the last update goes
+  // in, placed in time by the aircraft's own t_ms; otherwise (demo) only the
+  // latest frame of each type, when it is new.
+  const frames = (k) => {
+    const r = st.recent && st.recent[k];
+    if (r && r.length) {
+      // t_ms going far backwards = the aircraft restarted: take it as new.
+      const prev = S.lastT[k];
+      const fresh = r.filter((f) => f.t_ms == null || prev == null || f.t_ms > prev || f.t_ms < prev - 5000);
+      if (!fresh.length) return [];
+      const lastMs = fresh[fresh.length - 1].t_ms;
+      S.lastT[k] = lastMs;
+      return fresh.map((f) => [f, num(f.t_ms) && num(lastMs) ? t - (lastMs - f.t_ms) / 1000 : t]);
+    }
+    if (st.recent) return [];  // nothing new of this type
+    return m[k] && m[k].t_ms !== S.lastT[k] && (S.lastT[k] = m[k].t_ms, true) ? [[m[k], t]] : [];
+  };
+  for (const [a, ft] of frames("ATT"))
+    for (const k of ["roll", "pitch", "yaw", "roll_sp", "pitch_sp", "p_dps", "q_dps", "r_dps"]) pushH(k, a[k], ft);
+  for (const [a, ft] of frames("IMU")) for (const k of ["ax", "ay", "az", "gx", "gy", "gz"]) pushH(k, a[k], ft);
+  for (const [a, ft] of frames("ALT")) {
+    for (const k of ["alt", "alt_sp", "agl", "vz"]) pushH(k, a[k], ft);
+    if (a.airspeed >= 0) pushH("airspeed", a.airspeed, ft);
+    if (a.range_valid) pushH("range_m", a.range_m, ft);
   }
-  if (isNew("IMU")) for (const k of ["ax", "ay", "az", "gx", "gy", "gz"]) pushH(k, m.IMU[k], t);
-  if (isNew("ALT")) {
-    const a = m.ALT;
-    for (const k of ["alt", "alt_sp", "agl", "vz"]) pushH(k, a[k], t);
-    if (a.airspeed >= 0) pushH("airspeed", a.airspeed, t);
-    if (a.range_valid) pushH("range_m", a.range_m, t);
+  for (const [a, ft] of frames("SEN")) pushH("baro_pa", a.baro_pa, ft);
+  for (const [a, ft] of frames("RED")) {
+    pushH("gyro_diff", a.gyro_diff, ft);
+    if (a.mag1_ok && a.mag2_ok) pushH("hdg_diff", a.hdg_diff, ft);
+    if (a.mag_act) pushH("mag_hdg", (a.mag_hdg + 360) % 360, ft);
   }
-  if (isNew("SEN")) pushH("baro_pa", m.SEN.baro_pa, t);
-  if (isNew("RED")) {
-    pushH("gyro_diff", m.RED.gyro_diff, t);
-    if (m.RED.mag1_ok && m.RED.mag2_ok) pushH("hdg_diff", m.RED.hdg_diff, t);
-    if (m.RED.mag_act) pushH("mag_hdg", (m.RED.mag_hdg + 360) % 360, t);
+  const outs = frames("OUT");
+  for (const [o, ft] of outs) {
+    pushH("thr_pct", o.throttle * 100, ft);
+    for (const k of ["ail_l", "ail_r", "elev", "rud"]) pushH(k, o[k], ft);
   }
-  if (isNew("OUT")) {
-    const o = m.OUT;
-    pushH("thr_pct", o.throttle * 100, t);
-    for (const k of ["ail_l", "ail_r", "elev", "rud"]) pushH(k, o[k], t);
-    const mi = motorInfo();
-    pushH("rpm", mi.rpm, t); pushH("thrust_g", mi.thrustG, t);
-  }
-  if (isNew("SYS")) { pushH("batt_v", m.SYS.batt_v, t); pushH("loop_ms", m.SYS.loop_ms, t); }
-  if (isNew("GPS")) { pushH("gs", m.GPS.gs, t); }
+  if (outs.length) { const mi = motorInfo(); pushH("rpm", mi.rpm, t); pushH("thrust_g", mi.thrustG, t); }
+  for (const [a, ft] of frames("SYS")) { pushH("batt_v", a.batt_v, ft); pushH("loop_ms", a.loop_ms, ft); }
+  for (const [a, ft] of frames("GPS")) pushH("gs", a.gs, ft);
 
   // Flight timer
   const armed = !!(m.SYS && m.SYS.armed);
@@ -337,7 +366,7 @@ function maybeCommandReply(text) {
 // stand-in plane, spoken to through the telemetry protocol (sim/*.js).
 // ===========================================================================
 let sim = null, simTimer = null;
-const local = { latest: {}, rxT: {}, cnt: {}, rateCnt: {}, rateT: 0, rates: {}, lines: 0, bad: 0, tx: 0, hb: 0, lastRx: 0 };
+const local = { latest: {}, recent: {}, rxT: {}, cnt: {}, rateCnt: {}, rateT: 0, rates: {}, lines: 0, bad: 0, tx: 0, hb: 0, lastRx: 0 };
 function simLine(line) {
   local.lines++;
   local.lastRx = now();
@@ -346,6 +375,7 @@ function simLine(line) {
   catch (e) { local.bad++; consoleLine("damaged frame: " + e.message, "bad"); return; }
   if (type === "console") { const t = data.trim(); if (t) { consoleLine(t); maybeCommandReply(t); } return; }
   local.latest[type] = data;
+  if (type !== "EVT" && type !== "ACK") { const r = local.recent[type] || (local.recent[type] = []); if (r.length < 64) r.push(data); }
   local.rxT[type] = local.lastRx;
   local.rateCnt[type] = (local.rateCnt[type] || 0) + 1;
   if (type === "EVT") onEvent(data);
@@ -388,7 +418,8 @@ async function startSim() {
     }
     const age = {};
     for (const k in local.rxT) age[k] = t - local.rxT[k];
-    onState({ msgs: local.latest, age, camera: { status: "streaming", fps: 15, recording: S.simRec ? { seconds: t - S.simRec, frames: 0 } : null, photos: S.simPhotos || 0 },
+    const recent = local.recent; local.recent = {};
+    onState({ msgs: local.latest, recent, age, camera: { status: "streaming", fps: 15, recording: S.simRec ? { seconds: t - S.simRec, frames: 0 } : null, photos: S.simPhotos || 0 },
       link: { connected: true, kind: "sim", description: "Simulator (browser)", status: "simulator", last_rx_age: local.lastRx ? t - local.lastRx : null,
         rates: local.rates, bad_frames: local.bad, lines: local.lines, tx: local.tx, log: null } });
   }, 20);
@@ -451,10 +482,11 @@ function chartHook(el) {
 }
 // value of a series at time t (linear between samples; none across gaps > 1.5 s)
 function seriesAt(data, t) {
-  let lo = 0, hi = data.length - 1;
-  if (hi < 0 || t < data[0][0] - 0.5 || t > data[hi][0] + 0.5) return null;
-  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (data[m][0] <= t) lo = m; else hi = m; }
-  const [ta, va] = data[lo], [tb, vb] = data[hi];
+  const n = data.length;
+  if (!n || t < data.t(0) - 0.5 || t > data.t(n - 1) + 0.5) return null;
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (data.t(m) <= t) lo = m; else hi = m; }
+  const ta = data.t(lo), va = data.v(lo), tb = data.t(hi), vb = data.v(hi);
   if (tb - ta > 1.5) return Math.abs(t - ta) < Math.abs(t - tb) ? va : vb;
   return tb === ta ? va : va + (vb - va) * (t - ta) / (tb - ta);
 }
@@ -469,7 +501,10 @@ function drawChart(el, def) {
   const t1 = CHART_UI.frozenAt != null ? CHART_UI.frozenAt : now(), win = 30, t0 = t1 - win;
   const L = 52, R = 10, T = 22, B = 20, pw = w - L - R, ph = h - T - B;
   let lo = Infinity, hi = -Infinity, any = false;
-  for (const [k] of def.s) for (const [t, v] of H[k] || []) if (t >= t0) { lo = Math.min(lo, v); hi = Math.max(hi, v); any = true; }
+  for (const [k] of def.s) {
+    const d = H[k] || NO_DATA;
+    for (let i = d.from(t0); i < d.length; i++) { const v = d.v(i); if (v < lo) lo = v; if (v > hi) hi = v; any = true; }
+  }
   const lines = def.lines ? def.lines() : [];
   for (const [v] of lines) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
   if (def.zero) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
@@ -501,17 +536,17 @@ function drawChart(el, def) {
   let lx = L + 4;
   ctx.textAlign = "left"; ctx.font = "12px " + cssVar("--sans");
   for (const [k, label, col, dash] of def.s) {
-    const data = H[k] || [];
+    const data = H[k] || NO_DATA;
     ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.setLineDash(dash ? [5, 4] : []);
     ctx.beginPath(); let started = false, prev = null;
-    for (const [t, v] of data) {
-      if (t < t0) continue;
+    for (let i = data.from(t0); i < data.length; i++) {
+      const t = data.t(i), v = data.v(i);
       const x = X(t), y = Y(clamp(v, lo - (hi - lo), hi + (hi - lo)));
       if (!started || (prev != null && t - prev > 1.5)) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
       prev = t;
     }
     ctx.stroke(); ctx.setLineDash([]);
-    const last = data.length ? data[data.length - 1][1] : NaN;
+    const last = data.last();
     const lab = `${label} ${num(last) ? (+last.toFixed(Math.abs(last) >= 100 ? 0 : 2)) + (def.unit === "°" ? "°" : " " + (def.unit || "")) : "—"}`;
     ctx.fillStyle = col; ctx.fillRect(lx, 6, 10, 3);
     ctx.fillStyle = fg; ctx.fillText(lab, lx + 14, 12);
@@ -526,7 +561,7 @@ function drawChart(el, def) {
   const u = def.unit === "°" ? "°" : " " + (def.unit || "");
   let rows = `<b>${(t1 - tc).toFixed(1)} s ago</b>`;
   for (const [k, label, col] of def.s) {
-    const v = seriesAt(H[k] || [], tc);
+    const v = seriesAt(H[k] || NO_DATA, tc);
     if (v != null) { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(CHART_UI.x, Y(clamp(v, lo, hi)), 3.5, 0, 7); ctx.fill(); }
     rows += `<br><span class="sw" style="background:${col}"></span>${label}: ${v == null ? "—" : fmtV(v) + u}`;
   }
@@ -1753,5 +1788,12 @@ function frame() {
 
 setupUI();
 connectBackend();
-setInterval(frame, 100);
+// Redraw at 10 Hz in step with the screen; nothing is drawn while the tab
+// is hidden (requestAnimationFrame pauses), unlike a plain interval.
+let lastFrame = 0;
+function frameLoop(ts) {
+  if (ts - lastFrame >= 95) { lastFrame = ts; frame(); }
+  requestAnimationFrame(frameLoop);
+}
+requestAnimationFrame(frameLoop);
 setInterval(manualTick, 50);

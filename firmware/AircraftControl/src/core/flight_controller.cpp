@@ -2258,9 +2258,17 @@ void FlightController::runNav(float dt) {
   const bool alive = piAlive();
   if (alive != piWasAlive_) {
     piWasAlive_ = alive;
-    if (alive) emit(EV_PI_READY, piHealth_.mode);
+    if (alive) emit(EV_PI_READY, piHealth_.mode & 0x0F);
     else emit(EV_PI_LOST);
   }
+  // Under-voltage (Pi firmware flag bit 0) and thermal step-down (mode bit 4):
+  // once each time they start.
+  const bool uv = alive && (piHealth_.throttled & 0x01);
+  const bool hot = alive && (piHealth_.mode & pilink::HEALTH_MODE_HOT);
+  if (uv && !piWasUv_) emit(EV_PI_UNDERVOLT);
+  if (hot && !piWasHot_) emit(EV_PI_HOT, piHealth_.temp_c);
+  piWasUv_ = uv;
+  piWasHot_ = hot;
   // 50 Hz is plenty for navigation and costs a quarter of the CPU time.
   if (navStepMs_ != 0 && nowMs_ - navStepMs_ < 20) return;
   navStepMs_ = nowMs_ ? nowMs_ : 1;

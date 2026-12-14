@@ -122,8 +122,9 @@ struct Health {
   uint8_t blade_pct;    // share of the image masked as propeller blades
   uint8_t recording;    // 1 = dataset/video recording on
   uint8_t throttled;    // Pi firmware throttle flags (under-voltage etc.)
-  uint8_t mode;         // 0 light, 1 medium
+  uint8_t mode;         // bits 0-3: 0 light, 1 medium; HEALTH_MODE_HOT: thermal step-down
 };
+const uint8_t HEALTH_MODE_HOT = 0x10;  // Pi too hot: forced light, 15 fps
 
 // ---- encoding (returns the frame length, 0 if buf is too small) ----
 size_t encodeImu(const ImuSample& m, uint8_t* buf, size_t cap);

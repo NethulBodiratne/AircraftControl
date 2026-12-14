@@ -103,7 +103,9 @@
   X(EV_NAV_LOST, 2, "navigation: position uncertain, sd m")                        \
   X(EV_VIO_NOT_READY, 1, "arming refused: VIO required (vio_enable 2) and not ready") \
   X(EV_TO_NO_HEIGHT, 2, "take-off aborted: no barometer and no VIO height")         \
-  X(EV_VIO_HEIGHT, 1, "no barometer: flying on VIO height, m")
+  X(EV_VIO_HEIGHT, 1, "no barometer: flying on VIO height, m")                    \
+  X(EV_PI_UNDERVOLT, 1, "Pi under-voltage: check its 5 V supply")                  \
+  X(EV_PI_HOT, 1, "Pi hot: VIO stepped down to light, 15 fps, deg C")
 
 namespace fc {
 

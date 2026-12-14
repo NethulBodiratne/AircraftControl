@@ -18,6 +18,9 @@ const float kQWind = 0.08f;    // wind changes, m/s
 const float kQAngle = 0.0006f; // VIO heading drift, rad (about 2 deg/min)
 const float kQScale = 0.0015f; // VIO scale drift
 const float kQPos = 0.3f;      // sideslip, heading error, m/s
+// Smallest variance each state may have (keeps P positive definite in
+// float over a long flight): 1 cm, 1 cm/s, 1 cm/s, 0.01 deg, 1e-5 scale.
+const float kPFloor[NavFilter::N] = {1e-4f, 1e-4f, 1e-4f, 1e-4f, 1e-4f, 3e-8f, 1e-10f};
 const uint32_t kNever = 0xFFFFFFFFu;
 
 inline int32_t tdiff(uint32_t a, uint32_t b) { return static_cast<int32_t>(a - b); }
@@ -117,6 +120,28 @@ void NavFilter::predict(const NavInputs& in, float dt) {
   P_[WE][WE] += sqf(kQWind) * dt;
   P_[A][A] += sqf(kQAngle) * dt;
   P_[S][S] += sqf(kQScale) * dt;
+  conditionP();
+}
+
+// Float rounding slowly breaks the covariance's symmetry and can push a
+// variance to zero or a correlation past 1 over a long flight. Restore all
+// three after every predict and update: P = (P + P^T) / 2, a floor under
+// each variance, and |Pij| <= 0.999 sqrt(Pii Pjj).
+void NavFilter::conditionP() {
+  float sd[N];
+  for (int i = 0; i < N; ++i) {
+    if (!(P_[i][i] >= kPFloor[i])) P_[i][i] = kPFloor[i];  // also catches NaN
+    sd[i] = sqrtf(P_[i][i]);
+  }
+  for (int i = 0; i < N; ++i)
+    for (int j = i + 1; j < N; ++j) {
+      float v = 0.5f * (P_[i][j] + P_[j][i]);
+      const float lim = 0.999f * sd[i] * sd[j];
+      if (v > lim) v = lim;
+      else if (v < -lim) v = -lim;
+      else if (v != v) v = 0.0f;
+      P_[i][j] = P_[j][i] = v;
+    }
 }
 
 bool NavFilter::histAt(uint32_t t, Hist* h) const {
@@ -190,12 +215,8 @@ bool NavFilter::update(int m, const float* z, const float* hx, const float (*H)[
       Pn[i][j] = P_[i][j] - acc;
     }
   for (int i = 0; i < N; ++i)
-    for (int j = i; j < N; ++j) {
-      const float v = 0.5f * (Pn[i][j] + Pn[j][i]);
-      P_[i][j] = P_[j][i] = v;
-    }
-  for (int i = 0; i < N; ++i)
-    if (P_[i][i] < 1e-9f) P_[i][i] = 1e-9f;
+    for (int j = 0; j < N; ++j) P_[i][j] = Pn[i][j];
+  conditionP();
   return true;
 }
 
@@ -369,7 +390,7 @@ void NavFilter::step(const NavInputs& in) {
     // scale as it is rather than let the estimate wander.
     if (!in.airspeedOk && !in.baroOk) {
       for (int i = 0; i < N; ++i) P_[S][i] = P_[i][S] = 0.0f;
-      P_[S][S] = 1e-9f;
+      P_[S][S] = kPFloor[S];
     }
   }
 

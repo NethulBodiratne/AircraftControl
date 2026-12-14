@@ -28,9 +28,14 @@ class FlightLog {
   void startFlight();
   void endFlight();
   // Queue one text line (newline added). Never blocks; drops if full.
+  // Lines stay in RAM until endFlight(): flash is never written while armed.
   void line(const char* text);
   bool active() const { return active_; }
   uint32_t dropped() const { return dropped_; }
+  size_t pending() const;   // bytes in RAM not yet written to flash
+  size_t capacity() const;  // RAM buffer size
+  bool inPsram() const;
+  bool busy() const;        // still writing to flash (after disarm)
 
   // Console helpers
   void list(Print& out);

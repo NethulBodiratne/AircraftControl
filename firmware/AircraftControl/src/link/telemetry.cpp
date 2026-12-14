@@ -152,6 +152,18 @@ void FrameWriter::addStr(const char* s) {
   }
 }
 
+void FrameWriter::beginPlain() {
+  len_ = 0;
+  ok_ = cap_ > 8;
+  first_ = true;
+}
+
+size_t FrameWriter::finishPlain() {
+  if (!ok_) return 0;
+  buf_[len_] = '\0';
+  return len_;
+}
+
 size_t FrameWriter::finish() {
   if (!ok_) return 0;
   const uint8_t cs = checksum(buf_ + 1, len_ - 1);
@@ -163,6 +175,55 @@ size_t FrameWriter::finish() {
   buf_[len_++] = '\n';
   buf_[len_] = '\0';
   return len_;
+}
+
+// ---------------------------------------------------------------------------
+// Flight log
+// ---------------------------------------------------------------------------
+const char kLogHeader[] =
+    "t_ms,phase,armed,roll,pitch,yaw,roll_sp,pitch_sp,alt,alt_sp,agl,vz,"
+    "airspeed,batt_v,throttle,us_ail_l,us_ail_r,us_elev,us_rud,us_esc,"
+    "faults_hex,loop_ms";
+
+size_t encodeLogLine(char* buf, size_t cap, const FcStatus& s, const FcOutputs& out) {
+  FrameWriter w(buf, cap);
+  w.beginPlain();
+  w.addUInt(s.time_ms);
+  w.addStr(fc::phaseName(s.phase));
+  w.addUInt(out.armed);
+  w.addFloat(s.roll_deg, 1);
+  w.addFloat(s.pitch_deg, 1);
+  w.addFloat(s.yaw_deg, 1);
+  w.addFloat(s.roll_sp_deg, 1);
+  w.addFloat(s.pitch_sp_deg, 1);
+  w.addFloat(s.altitude_m, 2);
+  w.addFloat(s.altitude_sp_m, 1);
+  w.addFloat(s.agl_m, 2);
+  w.addFloat(s.climb_rate_mps, 2);
+  w.addFloat(s.airspeed_mps, 1);
+  w.addFloat(s.battery_v, 2);
+  w.addFloat(s.throttle, 2);
+  for (int i = 0; i < 5; ++i) w.addUInt(out.servo_us[i]);
+  w.addHex(s.faults);
+  w.addFloat(s.loop_dt_ms, 2);
+  return w.finishPlain();
+}
+
+size_t encodeLogEvent(char* buf, size_t cap, uint32_t t_ms, const char* text, const char* word, float value) {
+  FrameWriter w(buf, cap);
+  w.beginPlain();
+  w.addStr("#EVENT");
+  w.addUInt(t_ms);
+  // "text value" in one field, as before: the text, a space, then the value.
+  w.addStr(text);
+  w.first_ = true;
+  w.put(' ');
+  if (word) {
+    for (const char* p = word; *p; ++p) w.put(*p == ',' ? ';' : *p);
+  } else {
+    w.addFloat(value, 3);
+  }
+  return w.finishPlain();
 }
 
 // ---------------------------------------------------------------------------

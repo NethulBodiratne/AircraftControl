@@ -272,16 +272,8 @@ void onEvent(void*, uint32_t timeMs, fc::EventId id, float value) {
 #if HAS_FLASH_LOG
   if (gLog.active()) {
     char line[112];
-    if (id == fc::EV_PHASE) {
-      snprintf(line, sizeof(line), "#EVENT,%lu,%s %s",
-               static_cast<unsigned long>(timeMs), text,
-               fc::phaseName(static_cast<uint8_t>(value)));
-    } else {
-      snprintf(line, sizeof(line), "#EVENT,%lu,%s %.3f",
-               static_cast<unsigned long>(timeMs), text,
-               static_cast<double>(value));
-    }
-    gLog.line(line);
+    const char* word = id == fc::EV_PHASE ? fc::phaseName(static_cast<uint8_t>(value)) : nullptr;
+    if (tlm::encodeLogEvent(line, sizeof(line), timeMs, text, word, value)) gLog.line(line);
   }
 #endif
 }
@@ -541,25 +533,12 @@ void runServoTest() {
 // Telemetry
 // --------------------------------------------------------------------------
 void telemetryLine(char* buf, size_t len) {
-  const FcStatus& s = gFc.status();
-  snprintf(buf, len,
-           "%lu,%s,%u,%.1f,%.1f,%.1f,%.1f,%.1f,%.2f,%.1f,%.2f,%.2f,%.1f,%.2f,"
-           "%.2f,%u,%u,%u,%u,%u,%lx,%.2f",
-           static_cast<unsigned long>(s.time_ms), fc::phaseName(s.phase),
-           gOut.armed, (double)s.roll_deg, (double)s.pitch_deg,
-           (double)s.yaw_deg, (double)s.roll_sp_deg, (double)s.pitch_sp_deg,
-           (double)s.altitude_m, (double)s.altitude_sp_m, (double)s.agl_m,
-           (double)s.climb_rate_mps, (double)s.airspeed_mps,
-           (double)s.battery_v, (double)s.throttle, gOut.servo_us[0],
-           gOut.servo_us[1], gOut.servo_us[2], gOut.servo_us[3],
-           gOut.servo_us[4], static_cast<unsigned long>(s.faults),
-           (double)s.loop_dt_ms);
+  // Integer formatting (link/telemetry.cpp): printf("%f") would run software
+  // double maths on the ESP32 every 40 ms.
+  if (!tlm::encodeLogLine(buf, len, gFc.status(), gOut) && len) buf[0] = '\0';
 }
 
-const char kTelemetryHeader[] =
-    "t_ms,phase,armed,roll,pitch,yaw,roll_sp,pitch_sp,alt,alt_sp,agl,vz,"
-    "airspeed,batt_v,throttle,us_ail_l,us_ail_r,us_elev,us_rud,us_esc,"
-    "faults_hex,loop_ms";
+const char* const kTelemetryHeader = tlm::kLogHeader;
 
 #if defined(ARDUINO_ARCH_AVR)
 // AVR printf has no %f: print the essentials with Serial.print instead.
@@ -1212,7 +1191,18 @@ void setup() {
   }
 #endif
   gStoredMission = hal::loadMission(FC_MISSION_NONE);
+#if HAS_FLASH_LOG
+  if (gLog.begin()) {
+    Serial.print(F("flight log: "));
+    Serial.print(static_cast<unsigned long>(gLog.capacity() / 1024));
+    Serial.println(gLog.inPsram() ? F(" KB buffer in PSRAM, written to flash after disarm")
+                                  : F(" KB buffer (no PSRAM: about 13 s per flight), written after disarm"));
+  } else {
+    Serial.println(F("flight log: no filesystem"));
+  }
+#else
   gLog.begin();
+#endif
 
   memset(&gFrame, 0, sizeof(gFrame));
   for (uint8_t i = 0; i < FC_RC_CHANNELS; ++i) gFrame.rc_us[i] = 1500;

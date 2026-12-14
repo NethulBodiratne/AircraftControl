@@ -310,6 +310,8 @@ class FlightController {
   pilink::Health piHealth_;
   uint32_t piHealthMs_ = 0;
   bool piWasAlive_ = false;
+  bool piWasUv_ = false;
+  bool piWasHot_ = false;
   uint8_t vioResetSeq_ = 0;
   bool vioMedium_ = false;    // auto quality: medium settings in use
   bool noBaroVioAlt_ = false; // flying on VIO height (no barometer)

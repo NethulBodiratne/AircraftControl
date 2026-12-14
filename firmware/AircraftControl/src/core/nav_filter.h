@@ -125,6 +125,7 @@ class NavFilter {
   };
   void startAir(const NavInputs& in);
   void predict(const NavInputs& in, float dt);
+  void conditionP();
   void groundVel(float heading, float pitch, float* vN, float* vE) const;
   bool histAt(uint32_t t, Hist* h) const;
   // Generic EKF update for 1 or 2 measurements. H is m x N, R diagonal.

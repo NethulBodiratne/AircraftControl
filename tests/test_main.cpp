@@ -1065,6 +1065,100 @@ static void testNavFilter() {
   }
 }
 
+// Covariance stays a valid covariance over a long flight in float.
+static bool choleskyOk(const NavFilter& nf) {
+  const int N = NavFilter::N;
+  double L[N][N] = {{0}};
+  for (int i = 0; i < N; ++i)
+    for (int j = 0; j <= i; ++j) {
+      double acc = nf.cov(i, j);
+      for (int k = 0; k < j; ++k) acc -= L[i][k] * L[j][k];
+      if (i == j) {
+        if (!(acc > 0.0)) return false;
+        L[i][i] = sqrt(acc);
+      } else {
+        L[i][j] = acc / L[j][j];
+      }
+    }
+  return true;
+}
+
+static void testNavCovarianceLongFlight() {
+  printf("Navigation filter: covariance over a one-hour flight\n");
+  for (int cfg = 0; cfg < 2; ++cfg) {
+    NavFilter nf;
+    nf.reset();
+    NavSim sim;
+    int mode = 0;
+    // cfg 0: VIO + pitot + barometer; cfg 1: VIO only (scale frozen).
+    const float maxErr = runCircuit(sim, nf, 3600.0f, true, cfg == 0, cfg == 0, 0.0f, &mode);
+    bool sym = true, finite = true;
+    for (int i = 0; i < NavFilter::N; ++i)
+      for (int j = 0; j < NavFilter::N; ++j) {
+        if (nf.cov(i, j) != nf.cov(j, i)) sym = false;
+        if (!isfinite(nf.cov(i, j))) finite = false;
+      }
+    CHECK(sym);
+    CHECK(finite);
+    CHECK(choleskyOk(nf));
+    CHECK(mode == NAV_VIO || mode == NAV_LOST);  // sd passes 30 m after ~40 min: by design
+    CHECK(maxErr < 40.0f);
+    printf("  %s: max position error %.1f m over 1 h, sd %.1f m\n", cfg ? "VIO only" : "VIO + pitot + baro",
+           static_cast<double>(maxErr), static_cast<double>(nf.out().posSd));
+  }
+}
+
+static void testLogLine() {
+  printf("Flight log line: integer formatting matches printf\n");
+  FcStatus s;
+  memset(&s, 0, sizeof(s));
+  FcOutputs o;
+  memset(&o, 0, sizeof(o));
+  s.time_ms = 123456;
+  s.phase = FC_PHASE_CRUISE;
+  o.armed = 1;
+  s.roll_deg = -12.34f;
+  s.pitch_deg = 3.07f;
+  s.yaw_deg = 271.96f;
+  s.roll_sp_deg = -15.0f;
+  s.pitch_sp_deg = 0.04f;
+  s.altitude_m = 25.678f;
+  s.altitude_sp_m = 30.0f;
+  s.agl_m = -0.004f;
+  s.climb_rate_mps = -1.236f;
+  s.airspeed_mps = 13.47f;
+  s.battery_v = 11.104f;
+  s.throttle = 0.555f;
+  for (int i = 0; i < 5; ++i) o.servo_us[i] = static_cast<uint16_t>(1000 + 111 * i);
+  s.faults = 0x1A2Bu;
+  s.loop_dt_ms = 5.004f;
+  char a[220], b[220];
+  CHECK(tlm::encodeLogLine(a, sizeof(a), s, o) > 0);
+  snprintf(b, sizeof(b),
+           "%lu,%s,%u,%.1f,%.1f,%.1f,%.1f,%.1f,%.2f,%.1f,%.2f,%.2f,%.1f,%.2f,%.2f,%u,%u,%u,%u,%u,%lX,%.2f",
+           static_cast<unsigned long>(s.time_ms), fc::phaseName(s.phase), o.armed, (double)s.roll_deg,
+           (double)s.pitch_deg, (double)s.yaw_deg, (double)s.roll_sp_deg, (double)s.pitch_sp_deg,
+           (double)s.altitude_m, (double)s.altitude_sp_m, (double)s.agl_m, (double)s.climb_rate_mps,
+           (double)s.airspeed_mps, (double)s.battery_v, (double)s.throttle, o.servo_us[0], o.servo_us[1],
+           o.servo_us[2], o.servo_us[3], o.servo_us[4], static_cast<unsigned long>(s.faults),
+           (double)s.loop_dt_ms);
+  // printf prints -0.00 for -0.004; the frame writer prints 0.00 (same value).
+  char* neg0 = strstr(b, ",-0.00,");
+  if (neg0) memmove(neg0 + 1, neg0 + 2, strlen(neg0 + 2) + 1);
+  CHECK(strcmp(a, b) == 0);
+  if (strcmp(a, b) != 0) printf("  got  %s\n  want %s\n", a, b);
+  CHECK(tlm::encodeLogEvent(a, sizeof(a), 5000, "BATTERY LOW", nullptr, 10.5f) > 0);
+  CHECK(strcmp(a, "#EVENT,5000,BATTERY LOW 10.500") == 0);
+  CHECK(tlm::encodeLogEvent(a, sizeof(a), 7, "PHASE", "CRUISE", 0.0f) > 0);
+  CHECK(strcmp(a, "#EVENT,7,PHASE CRUISE") == 0);
+  // Header and line have the same number of columns.
+  int cols = 1, colsH = 1;
+  tlm::encodeLogLine(a, sizeof(a), s, o);
+  for (const char* p = a; *p; ++p) cols += *p == ',';
+  for (const char* p = tlm::kLogHeader; *p; ++p) colsH += *p == ',';
+  CHECK(cols == colsH);
+}
+
 static void testPiState() {
   printf("Pi state: camera on only from arming to disarm; NAV/PI frames fit\n");
   {
@@ -1121,6 +1215,8 @@ int main() {
   testTelemetryEncoders();
   testPiLink();
   testNavFilter();
+  testNavCovarianceLongFlight();
+  testLogLine();
   testPiState();
   printf("\n%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;

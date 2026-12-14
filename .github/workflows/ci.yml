@@ -20,6 +20,8 @@ jobs:
         run: ctest --test-dir build --output-on-failure
       - name: Telemetry protocol (firmware C++ vs ground station Python)
         run: python3 tests/test_protocol.py
+      - name: Ground station hands every frame to the browser
+        run: python3 tests/test_gcs_server.py
       - name: Flight regression (fixed scenarios + 20 random)
         run: python3 sim/regression.py --monte-carlo 20
       - name: Ground-station link against the simulator
@@ -69,6 +71,15 @@ jobs:
       # (NANO_ESP32_V1: Wi-Fi, Pi switch on D2, gear, boom compass on Wire1).
       - name: Compile (default; on the Nano ESP32 the v1 aircraft profile)
         run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} firmware/AircraftControl
+      # The ESP32 has no double-precision hardware: list any float silently
+      # widened to double in our own code (core/ and link/ are already
+      # checked with -Wdouble-promotion in the host build).
+      - name: Double-promotion check (Nano ESP32)
+        if: matrix.fqbn == 'esp32:esp32:nano_nora'
+        run: |
+          arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-Wdouble-promotion" firmware/AircraftControl 2>&1 | tee build.log
+          grep -E "sketch/.*Wdouble-promotion" build.log | sed -E 's#.*sketch/##' | sort -u > promo.txt || true
+          echo "double promotions in firmware sources: $(wc -l < promo.txt)"; cat promo.txt
       - name: Compile the bare bench board (no v1 profile)
         if: matrix.fqbn == 'esp32:esp32:nano_nora'
         run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DNANO_ESP32_V1=0" firmware/AircraftControl
