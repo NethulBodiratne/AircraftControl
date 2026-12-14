@@ -37,6 +37,7 @@ class App {
   bool running() const { return running_; }
   const ClockSync& clock() const { return clock_; }
   uint8_t sessionSeq() const { return seq_; }
+  void testTemperature(int c) { sys_.overrideTemperature(c); }
 
  private:
   void onUart(int64_t readNs, const uint8_t* data, long n);
@@ -76,7 +77,10 @@ class App {
   pilink::State state_{};
   int64_t stateNs_ = 0;
   uint8_t fcResetSeq_ = 0;
-  int quality_ = 0;
+  int quality_ = 0;           // what the flight computer asks for
+  bool hot_ = false;          // thermal step-down: light, thermal_fps
+  int effectiveQuality() const { return hot_ ? 0 : quality_; }
+  void setHot(bool hot, int tempC);
   uint8_t seq_ = 0;           // our VIO session number (V frame), sent in Vio
   uint8_t status_ = pilink::VIO_ST_OFF;
 

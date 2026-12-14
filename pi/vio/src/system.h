@@ -11,6 +11,7 @@ class System {
  public:
   int cpuPercent();             // since the last call, whole CPU
   int temperatureC() const;
+  void overrideTemperature(int c) { tempOverride_ = c; }  // tests
   int freqMhz() const;
   uint32_t throttled() const;   // firmware flags: bit0 under-voltage now, bit2 throttled now ...
   bool setMaxFreqMhz(int mhz);  // also picks an on-demand governor
@@ -18,6 +19,7 @@ class System {
 
  private:
   uint64_t lastTotal_ = 0, lastIdle_ = 0;
+  int tempOverride_ = -1000;
 };
 
 int64_t monotonicNs();

@@ -40,7 +40,7 @@ class BladeMask {
 
  private:
   BladeMaskConfig c_;
-  std::vector<uint8_t> bg_, mask_, rowHit_;
+  std::vector<uint8_t> bg_, mask_, rowHit_, zeroRow_;
   int w_ = 0, h_ = 0;
 };
 

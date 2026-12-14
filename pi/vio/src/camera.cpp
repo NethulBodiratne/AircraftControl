@@ -1,6 +1,7 @@
 #include "camera.h"
 
 #ifdef WITH_LIBCAMERA
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -35,6 +36,12 @@ struct Camera::Impl {
   int expUs = 1000;
   float gain = 1.0f;
   bool expDirty = true;
+  int fps = 20;
+  bool fpsDirty = false;
+  void applyFps(ControlList& c) {
+    const int64_t period = 1000000LL / std::max(1, fps);
+    c.set(controls::FrameDurationLimits, Span<const int64_t, 2>({period, period}));
+  }
 
   void onComplete(Request* r) {
     if (r->status() == Request::RequestCancelled) return;
@@ -75,9 +82,16 @@ void Camera::setExposure(int us, float gain) {
   d_->expDirty = true;
 }
 
+void Camera::setFrameRate(int fps) {
+  if (fps == d_->fps) return;
+  d_->fps = fps;
+  d_->fpsDirty = true;
+}
+
 bool Camera::open(const Config& cfg, std::string* err) {
   close();
   d_->cfg = cfg;
+  d_->fps = cfg.fps;
   // IMX708 HDR is a sensor setting, outside libcamera; it caps the mode at
   // 2304 x 1296, 30 fps (off by default).
   // The sensor's sub-device number differs between kernels: try each.
@@ -154,8 +168,8 @@ bool Camera::open(const Config& cfg, std::string* err) {
 bool Camera::start(std::string* err) {
   if (!d_->cam || d_->running) return d_->running;
   ControlList c(d_->cam->controls());
-  const int64_t period = 1000000LL / std::max(1, d_->cfg.fps);
-  c.set(controls::FrameDurationLimits, Span<const int64_t, 2>({period, period}));
+  d_->applyFps(c);
+  d_->fpsDirty = false;
   c.set(controls::AeEnable, false);
   c.set(controls::ExposureTime, d_->expUs);
   c.set(controls::AnalogueGain, d_->gain);
@@ -209,6 +223,10 @@ void Camera::release(void* token) {
     r->controls().set(controls::ExposureTime, d_->expUs);
     r->controls().set(controls::AnalogueGain, d_->gain);
     d_->expDirty = false;
+  }
+  if (d_->fpsDirty) {
+    d_->applyFps(r->controls());
+    d_->fpsDirty = false;
   }
   d_->cam->queueRequest(r);
 }
@@ -280,5 +298,6 @@ int Camera::eventFd() const { return -1; }
 void Camera::dispatch(const std::function<bool(const CameraFrame&)>&) {}
 void Camera::release(void*) {}
 void Camera::setExposure(int, float) {}
+void Camera::setFrameRate(int) {}
 }  // namespace vio
 #endif

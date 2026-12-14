@@ -46,6 +46,7 @@ class Camera {
   void release(void* token);
   // Applied from the next frame on.
   void setExposure(int us, float gain);
+  void setFrameRate(int fps);
 
  private:
   struct Impl;

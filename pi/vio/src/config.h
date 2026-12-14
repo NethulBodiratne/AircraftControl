@@ -35,6 +35,18 @@ struct Config {
   int standbyMaxMhz = 600;           // camera off: lowest clock
   int runMaxMhz = 1000;              // VIO running (lower it if Basalt keeps up)
   bool wifiOffInFlight = false;      // switch the Pi's Wi-Fi off while VIO runs
+  // Heat: at thermal_step_c VIO drops to light and the camera to
+  // thermal_fps, before the Pi's firmware halves the clock at 80 C; back
+  // above thermal_resume_c.
+  int thermalStepC = 75;
+  int thermalResumeC = 70;
+  int thermalFps = 15;
+  // Threads: main loop + recorder on core 0 (with the UART and camera
+  // interrupts), Basalt tracking on core 1, estimator and its workers on 2-3.
+  bool pinThreads = true;
+  // Basalt: estimate on every n-th tracked frame (1 = every frame). Test
+  // 2 on replayed flights before flying it: tracking in hard turns.
+  int vioSkipFrames = 1;
   // Blade mask and exposure
   BladeMaskConfig blade;
   ExposureConfig exposure;

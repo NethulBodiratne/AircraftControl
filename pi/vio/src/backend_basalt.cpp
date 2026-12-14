@@ -24,11 +24,25 @@
 #include <basalt/vi_estimator/vio_estimator.h>
 #include <tbb/concurrent_queue.h>
 #include <tbb/global_control.h>
+#include <tbb/task_scheduler_observer.h>
 
+#include "affinity.h"
+#include "pool.h"
 #include "vio_backend.h"
 
 namespace vio {
 namespace {
+
+// TBB's worker threads (Basalt's parallel loops) go to cores 2-3 with the
+// estimator, away from the tracking thread (core 1) and the main loop (0).
+class WorkerPinner : public tbb::task_scheduler_observer {
+ public:
+  WorkerPinner() { observe(true); }
+  ~WorkerPinner() override { observe(false); }
+  void on_scheduler_entry(bool worker) override {
+    if (worker) pinThisThread({2, 3});
+  }
+};
 
 class BasaltBackend : public VioBackend {
  public:
@@ -66,14 +80,22 @@ class BasaltBackend : public VioBackend {
       vc.vio_debug = false;
     }
     vc.vio_enforce_realtime = true;  // live camera: drop work rather than lag
+    if (cfg_.vioSkipFrames > 1) vc.optical_flow_skip_frames = cfg_.vioSkipFrames;
     tbb_.reset(new tbb::global_control(tbb::global_control::max_allowed_parallelism, cfg_.threads));
+    const bool pin = cfg_.pinThreads && onlineCores() >= 4;
+    if (pin && !pinner_) pinner_.reset(new WorkerPinner());
+    // Each Basalt thread starts inside its constructor or initialize() and
+    // takes the cores of the thread that started it: pin around those calls.
+    if (pin) pinThisThread({1});
     flow_ = basalt::OpticalFlowFactory::getOpticalFlow(vc, calib_);
+    if (pin) pinThisThread({2, 3});
     est_ = basalt::VioEstimatorFactory::getVioEstimator(vc, calib_, basalt::constants::g, true,
                                                         /*use_double=*/false);
     // Single precision (Basalt's own default): the Cortex-A53 does four
     // floats per NEON instruction against two doubles, so the estimator runs
     // markedly faster for the same accuracy at these distances.
     est_->initialize(Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero());
+    if (pin) pinThisThread({0});  // back to the main loop's core (the two helper threads below stay here)
     // Optical flow -> our tap (counts features) -> estimator.
     flow_->output_queue = &flowOut_;
     est_->out_state_queue = &stateOut_;
@@ -137,7 +159,8 @@ class BasaltBackend : public VioBackend {
 
   void imu(int64_t tNs, const float g[3], const float a[3]) override {
     if (!running_) return;
-    basalt::ImuData<double>::Ptr d(new basalt::ImuData<double>);
+    // Basalt's IMU queue takes ImuData<double>: the type is fixed by Basalt.
+    basalt::ImuData<double>::Ptr d = imuPool_.get([] { return new basalt::ImuData<double>; }, 512);
     d->t_ns = tNs;
     d->gyro = Eigen::Vector3d(g[0], g[1], g[2]);
     d->accel = Eigen::Vector3d(a[0], a[1], a[2]);
@@ -149,7 +172,12 @@ class BasaltBackend : public VioBackend {
     basalt::OpticalFlowInput::Ptr in(new basalt::OpticalFlowInput);
     in->t_ns = tNs;
     in->img_data.resize(1);
-    in->img_data[0].img.reset(new basalt::ManagedImage<uint16_t>(w, h));
+    auto make = [w, h] { return new basalt::ManagedImage<uint16_t>(w, h); };
+    in->img_data[0].img = imgPool_.get(make, 8);
+    if (static_cast<int>(in->img_data[0].img->w) != w || static_cast<int>(in->img_data[0].img->h) != h) {
+      imgPool_.clear();  // image size changed: start the pool again
+      in->img_data[0].img = imgPool_.get(make, 8);
+    }
     basalt::ManagedImage<uint16_t>& m = *in->img_data[0].img;
     for (int y = 0; y < h; ++y) {
       const uint8_t* s = img + y * stride;
@@ -196,6 +224,9 @@ class BasaltBackend : public VioBackend {
   tbb::concurrent_bounded_queue<basalt::OpticalFlowResult::Ptr> flowOut_;
   tbb::concurrent_bounded_queue<basalt::PoseVelBiasState<double>::Ptr> stateOut_;
   std::thread tap_, out_;
+  std::unique_ptr<WorkerPinner> pinner_;
+  Pool<basalt::ManagedImage<uint16_t>> imgPool_;
+  Pool<basalt::ImuData<double>> imuPool_;
   std::mutex m_;
   std::deque<basalt::PoseVelBiasState<double>::Ptr> results_;
   int efd_ = -1;

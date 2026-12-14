@@ -63,6 +63,11 @@ bool Config::load(const std::string& path, std::string* err) {
     else if (k == "standby_max_mhz") standbyMaxMhz = i;
     else if (k == "run_max_mhz") runMaxMhz = i;
     else if (k == "wifi_off_in_flight") wifiOffInFlight = asBool(v);
+    else if (k == "thermal_step_c") thermalStepC = i;
+    else if (k == "thermal_resume_c") thermalResumeC = i;
+    else if (k == "thermal_fps") thermalFps = i;
+    else if (k == "pin_threads") pinThreads = asBool(v);
+    else if (k == "vio_skip_frames") vioSkipFrames = i;
     else if (k == "blade_mask") blade.enabled = asBool(v);
     else if (k == "blade_dark_level") blade.darkLevel = i;
     else if (k == "blade_darker_by") blade.darkerBy = i;

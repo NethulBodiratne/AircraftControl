@@ -59,6 +59,7 @@ int System::cpuPercent() {
 }
 
 int System::temperatureC() const {
+  if (tempOverride_ > -1000) return tempOverride_;
   return static_cast<int>(readLong("/sys/class/thermal/thermal_zone0/temp") / 1000);
 }
 

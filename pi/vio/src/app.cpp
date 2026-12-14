@@ -9,6 +9,7 @@
 #include <poll.h>
 #include <unistd.h>
 
+#include "affinity.h"
 #include "frames.h"
 
 namespace vio {
@@ -38,6 +39,9 @@ void App::log(const char* fmt, ...) {
 }
 
 bool App::open(std::string* err) {
+  // Main loop (and the recorder and camera threads started from it) on
+  // core 0, beside the UART and camera interrupts; Basalt gets cores 1-3.
+  if (cfg_.pinThreads && onlineCores() >= 4) pinThisThread({0});
   if (!uart_.open(cfg_.uart, cfg_.baud, err)) return false;
   std::string cerr;
   cameraOk_ = camera_.open(cfg_, &cerr);
@@ -142,8 +146,9 @@ void App::onState(const pilink::State& s) {
       fcResetSeq_ = s.reset_seq;
       restartVio("flight computer asked for a restart");
     } else if (s.quality != quality_) {
+      const int before = effectiveQuality();
       quality_ = s.quality;
-      restartVio(quality_ ? "switching to medium" : "switching to light");
+      if (effectiveQuality() != before) restartVio(quality_ ? "switching to medium" : "switching to light");
     }
   }
   if (running_ && rec_.active() && (prev.phase != s.phase || prev.armed != s.armed || first)) {
@@ -291,12 +296,15 @@ void App::sendHealth(int64_t now) {
   h.freq_mhz = static_cast<uint16_t>(sys_.freqMhz());
   h.lag_ms = static_cast<uint16_t>(std::min(lagMaxMs_, 65535));
   // Frames the camera should have given but VIO did not get.
-  const int expected = running_ && cameraOk_ ? cfg_.fps : 0;
+  const int expected = running_ && cameraOk_ ? (hot_ ? cfg_.thermalFps : cfg_.fps) : 0;
   h.dropped = static_cast<uint16_t>(std::max(0, expected - framesSec_) + dropped_);
   h.blade_pct = static_cast<uint8_t>(std::min(100.0f, bladeMax_ * 100.0f));
   h.recording = rec_.active() ? 1 : 0;
   h.throttled = static_cast<uint8_t>((sys_.throttled() & 0xF) | ((sys_.throttled() >> 12) & 0xF0));
-  h.mode = static_cast<uint8_t>(quality_);
+  // Heat: step down before the Pi's firmware throttles at 80 C.
+  if (!hot_ && h.temp_c >= cfg_.thermalStepC) setHot(true, h.temp_c);
+  else if (hot_ && h.temp_c < cfg_.thermalResumeC) setHot(false, h.temp_c);
+  h.mode = static_cast<uint8_t>(effectiveQuality() | (hot_ ? pilink::HEALTH_MODE_HOT : 0));
   uint8_t buf[pilink::kMaxFrame];
   send(buf, pilink::encodeHealth(h, buf, sizeof(buf)));
   lagMaxMs_ = 0;
@@ -305,8 +313,17 @@ void App::sendHealth(int64_t now) {
   framesSec_ = 0;
 }
 
+void App::setHot(bool hot, int tempC) {
+  const int before = effectiveQuality();
+  hot_ = hot;
+  if (hot) log("Pi at %d C: VIO light, %d fps", tempC, cfg_.thermalFps);
+  else log("Pi back to %d C: normal settings", tempC);
+  camera_.setFrameRate(hot ? cfg_.thermalFps : cfg_.fps);
+  if (running_ && effectiveQuality() != before) restartVio(hot ? "Pi hot" : "Pi cooled");
+}
+
 void App::startRun() {
-  log("RUN: start (quality %s)", quality_ ? "medium" : "light");
+  log("RUN: start (quality %s%s)", effectiveQuality() ? "medium" : "light", hot_ ? ", Pi hot" : "");
   sys_.setMaxFreqMhz(cfg_.runMaxMhz);
   if (cfg_.wifiOffInFlight) sys_.setWifi(false);
   std::string err;
@@ -336,7 +353,7 @@ void App::startRun() {
   haveResult_ = false;
   pathM_ = 0;
   lastFrameFedNs_ = lastResultNs_ = 0;
-  if (!backend_->start(quality_, &err)) log("VIO: %s", err.c_str());
+  if (!backend_->start(effectiveQuality(), &err)) log("VIO: %s", err.c_str());
   sendVioStatus(runStartNs_, pilink::VIO_ST_INIT);
 }
 
@@ -368,7 +385,7 @@ void App::restartVio(const char* why) {
   lastFrameFedNs_ = lastResultNs_ = 0;
   blade_.reset();
   std::string err;
-  if (!backend_->start(quality_, &err)) log("VIO: %s", err.c_str());
+  if (!backend_->start(effectiveQuality(), &err)) log("VIO: %s", err.c_str());
 }
 
 }  // namespace vio

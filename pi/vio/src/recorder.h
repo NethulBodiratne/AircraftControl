@@ -36,6 +36,7 @@ class Recorder {
   void line(const char* file, const std::string& text);  // vio.csv, state.csv
   void video(const uint8_t* data, size_t n);
   size_t backlog() const;
+  uint32_t framesDropped() const { return framesDropped_; }
 
  private:
   void post(std::function<void()> job, size_t bytes);
@@ -52,7 +53,16 @@ class Recorder {
   size_t queued_ = 0;
   bool quit_ = false;
   std::vector<std::pair<std::string, FILE*>> files_;
-  std::string imuBatch_;  // IMU lines go to the writer in ~4 KB batches, not one by one
+  std::string imuBatch_;
+  // Frames: a fixed ring of image slots, filled by frame() and emptied by the
+  // writer; no allocation per frame. A full ring (slow card) drops frames.
+  struct FrameJob { int slot; int64_t tNs; int w, h; };
+  static const int kSlots = 8;
+  std::vector<uint8_t> slotMem_[kSlots];
+  bool slotBusy_[kSlots] = {};
+  std::deque<FrameJob> fq_;
+  void writeFrame(const FrameJob& j);
+  uint32_t framesDropped_ = 0;  // IMU lines go to the writer in ~4 KB batches, not one by one
 };
 
 }  // namespace vio

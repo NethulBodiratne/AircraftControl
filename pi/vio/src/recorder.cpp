@@ -32,6 +32,9 @@ bool Recorder::start(const std::string& baseDir, bool frames, std::string* err) 
     return false;
   }
   quit_ = false;
+  framesDropped_ = 0;
+  for (bool& b : slotBusy_) b = false;
+  fq_.clear();
   running_ = true;
   thread_ = std::thread(&Recorder::worker, this);
   post([this] {
@@ -97,15 +100,39 @@ size_t Recorder::backlog() const {
 void Recorder::worker() {
   for (;;) {
     std::function<void()> job;
+    FrameJob fj{-1, 0, 0, 0};
     {
       std::unique_lock<std::mutex> l(m_);
-      cv_.wait(l, [this] { return quit_ || !q_.empty(); });
-      if (q_.empty()) return;  // quit with nothing left
-      job = std::move(q_.front());
-      q_.pop_front();
+      cv_.wait(l, [this] { return quit_ || !q_.empty() || !fq_.empty(); });
+      if (q_.empty() && fq_.empty()) return;  // quit with nothing left
+      if (!fq_.empty()) {
+        fj = fq_.front();
+        fq_.pop_front();
+      } else {
+        job = std::move(q_.front());
+        q_.pop_front();
+      }
     }
-    job();
+    if (fj.slot >= 0) {
+      writeFrame(fj);
+      std::lock_guard<std::mutex> l(m_);
+      slotBusy_[fj.slot] = false;
+    } else {
+      job();
+    }
   }
+}
+
+void Recorder::writeFrame(const FrameJob& j) {
+  char name[64];
+  std::snprintf(name, sizeof(name), "%" PRId64 ".pgm", j.tNs);
+  FILE* f = std::fopen((dir_ + "/mav0/cam0/data/" + name).c_str(), "wb");
+  if (f) {
+    std::fprintf(f, "P5\n%d %d\n255\n", j.w, j.h);
+    std::fwrite(slotMem_[j.slot].data(), 1, static_cast<size_t>(j.w) * j.h, f);
+    std::fclose(f);
+  }
+  if (FILE* d = file("mav0/cam0/data.csv")) std::fprintf(d, "%" PRId64 ",%s\n", j.tNs, name);
 }
 
 void Recorder::imu(int64_t tNs, const float g[3], const float a[3]) {
@@ -124,21 +151,31 @@ void Recorder::imu(int64_t tNs, const float g[3], const float a[3]) {
 }
 
 void Recorder::frame(int64_t tNs, const uint8_t* img, int w, int h, int stride) {
-  if (!frames_) return;
-  std::vector<uint8_t> copy(static_cast<size_t>(w) * h);
-  for (int y = 0; y < h; ++y) std::memcpy(&copy[static_cast<size_t>(y) * w], img + y * stride, w);
-  const size_t bytes = copy.size();
-  post([this, tNs, w, h, c = std::move(copy)] {
-    char name[64];
-    std::snprintf(name, sizeof(name), "%" PRId64 ".pgm", tNs);
-    FILE* f = std::fopen((dir_ + "/mav0/cam0/data/" + name).c_str(), "wb");
-    if (f) {
-      std::fprintf(f, "P5\n%d %d\n255\n", w, h);
-      std::fwrite(c.data(), 1, c.size(), f);
-      std::fclose(f);
-    }
-    if (FILE* d = file("mav0/cam0/data.csv")) std::fprintf(d, "%" PRId64 ",%s\n", tNs, name);
-  }, bytes);
+  if (!frames_ || !running_) return;
+  const size_t bytes = static_cast<size_t>(w) * h;
+  int slot = -1;
+  {
+    std::lock_guard<std::mutex> l(m_);
+    for (int i = 0; i < kSlots; ++i)
+      if (!slotBusy_[i]) {
+        slot = i;
+        slotBusy_[i] = true;
+        break;
+      }
+  }
+  if (slot < 0) {
+    ++framesDropped_;  // the card is behind by kSlots frames
+    return;
+  }
+  // Only this thread fills a slot it has just claimed: no lock needed.
+  std::vector<uint8_t>& mem = slotMem_[slot];
+  if (mem.size() < bytes) mem.resize(bytes);  // once, at the first frame
+  for (int y = 0; y < h; ++y) std::memcpy(&mem[static_cast<size_t>(y) * w], img + y * stride, w);
+  {
+    std::lock_guard<std::mutex> l(m_);
+    fq_.push_back(FrameJob{slot, tNs, w, h});
+  }
+  cv_.notify_one();
 }
 
 void Recorder::line(const char* name, const std::string& text) {
