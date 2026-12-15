@@ -59,13 +59,15 @@ void App::send(const uint8_t* buf, size_t n) {
 void App::loop() {
   uint8_t buf[4096];
   while (!quit_) {
-    pollfd fds[4];
+    pollfd fds[5];
     int nf = 0;
     fds[nf++] = {uart_.fd(), POLLIN, 0};
     const int camIdx = running_ && cameraOk_ ? nf : -1;
     if (camIdx >= 0) fds[nf++] = {camera_.eventFd(), POLLIN, 0};
     const int encIdx = running_ && enc_.isOpen() ? nf : -1;
     if (encIdx >= 0) fds[nf++] = {enc_.fd(), POLLIN | POLLOUT, 0};
+    const int jencIdx = running_ && jenc_.isOpen() ? nf : -1;
+    if (jencIdx >= 0) fds[nf++] = {jenc_.fd(), POLLIN, 0};
     const int resIdx = running_ && backend_->resultFd() >= 0 ? nf : -1;
     if (resIdx >= 0) fds[nf++] = {backend_->resultFd(), POLLIN, 0};
     // Every source wakes the loop by itself (UART, camera, encoder, VIO
@@ -83,7 +85,9 @@ void App::loop() {
     }
     if (camIdx >= 0 && (fds[camIdx].revents & POLLIN))
       camera_.dispatch([this](const CameraFrame& f) { return onFrame(f); });
-    if (encIdx >= 0 && (fds[encIdx].revents & (POLLIN | POLLOUT))) serviceEncoder();
+    if ((encIdx >= 0 && (fds[encIdx].revents & (POLLIN | POLLOUT))) ||
+        (jencIdx >= 0 && (fds[jencIdx].revents & POLLIN)))
+      serviceEncoder();
     if (running_) pollVio(now);
 
     // Link watchdog: if the flight computer goes quiet, stop the heavy work.
@@ -175,16 +179,32 @@ bool App::onFrame(const CameraFrame& f) {
   if (ae_.update(f.grey, f.width, f.height, f.stride)) camera_.setExposure(ae_.exposureUs(), ae_.gain());
   if (rec_.active()) rec_.frame(f.tNs, f.grey, f.width, f.height, f.stride);
   bool held = false;
-  if (f.video && rec_.active() && !encTried_) {
+  // H.264 for the recording and, if chosen, the live video (one encoder,
+  // one bitstream for both).
+  const int keyFrames = liveH264() ? std::max(1, static_cast<int>(cfg_.liveKeyS * cfg_.fps + 0.5f)) : 0;
+  if (f.video && (rec_.active() || liveH264()) && !encTried_) {
     encTried_ = true;
     std::string err;
     // Zero copy first (the encoder reads the camera's buffer); a copy if the
     // kernel refuses to import it.
     if (!enc_.open(cfg_.videoWidth, cfg_.videoHeight, f.videoStride, f.videoBytes, cfg_.fps, cfg_.videoKbps,
-                   f.videoFd >= 0, &err) &&
+                   f.videoFd >= 0, &err, VideoCodec::H264, 0, keyFrames) &&
         !enc_.open(cfg_.videoWidth, cfg_.videoHeight, f.videoStride, f.videoBytes, cfg_.fps, cfg_.videoKbps, false,
-                   &err))
+                   &err, VideoCodec::H264, 0, keyFrames))
       log("video off: %s", err.c_str());
+  }
+  // Live MJPEG: every n-th frame copied into the JPEG encoder (the H.264
+  // encoder may still hold the camera buffer itself).
+  if (f.video && liveJpeg() && !jencTried_) {
+    jencTried_ = true;
+    std::string err;
+    if (!jenc_.open(cfg_.videoWidth, cfg_.videoHeight, f.videoStride, f.videoBytes, cfg_.fps, 0, false, &err,
+                    VideoCodec::JPEG, cfg_.liveJpegQuality))
+      log("live MJPEG off: %s", err.c_str());
+  }
+  if (f.video && jenc_.isOpen() && ++liveCount_ >= liveEvery_) {
+    liveCount_ = 0;
+    if (!jenc_.encode(f.video, f.videoBytes, f.tNs)) ++dropped_;
   }
   if (f.video && enc_.isOpen()) {
     if (enc_.dmabuf()) {
@@ -197,7 +217,7 @@ bool App::onFrame(const CameraFrame& f) {
           log("video: zero-copy refused, copying frames instead");
           enc_.close([this](void* t) { camera_.release(t); });
           if (!enc_.open(cfg_.videoWidth, cfg_.videoHeight, f.videoStride, f.videoBytes, cfg_.fps, cfg_.videoKbps,
-                         false, &err))
+                         false, &err, VideoCodec::H264, 0, keyFrames))
             log("video off: %s", err.c_str());
         }
       } else {
@@ -220,7 +240,13 @@ bool App::onFrame(const CameraFrame& f) {
 
 void App::serviceEncoder() {
   enc_.reclaim([this](void* token) { camera_.release(token); });
-  enc_.drain([this](const uint8_t* d, size_t n) { rec_.video(d, n); });
+  const int64_t t = monotonicNs();
+  enc_.drain([this, t](const uint8_t* d, size_t n) {
+    if (rec_.active()) rec_.video(d, n);
+    if (liveH264()) live_.send(LiveCodec::H264, d, n, t);
+  });
+  jenc_.reclaim(nullptr);
+  jenc_.drain([this, t](const uint8_t* d, size_t n) { live_.send(LiveCodec::JPEG, d, n, t); });
 }
 
 void App::pollVio(int64_t now) {
@@ -344,6 +370,16 @@ void App::startRun() {
     camera_.setExposure(ae_.exposureUs(), ae_.gain());
     encTried_ = false;  // the encoder opens on the first frame (needs the real stride)
     encFails_ = 0;
+    jencTried_ = false;
+    liveCount_ = 0;
+    liveEvery_ = std::max(1, cfg_.fps / std::max(1, cfg_.liveFps));
+    if (cfg_.live) {
+      if (!cfg_.video) log("live video needs video = 1");
+      if (cfg_.wifiOffInFlight) log("live video: wifi_off_in_flight switches Wi-Fi off, nothing will arrive");
+      if (!live_.open(cfg_.liveTransport, cfg_.liveHost, cfg_.livePort, &err)) log("live video: %s", err.c_str());
+      else log("live video: %s over %s to %s:%d", cfg_.liveCodec.c_str(), cfg_.liveTransport.c_str(),
+               cfg_.liveHost.c_str(), cfg_.livePort);
+    }
     if (!camera_.start(&err)) log("camera: %s", err.c_str());
   }
   running_ = true;
@@ -364,6 +400,11 @@ void App::stopRun() {
   camera_.stop();
   serviceEncoder();
   enc_.close();  // buffers still with the encoder go back at the next camera start
+  jenc_.close();
+  if (live_.isOpen())
+    log("live video: %u frames sent, %u dropped, %.1f MB", live_.stats().frames, live_.stats().dropped,
+        live_.stats().bytes / 1e6);
+  live_.close();
   rec_.stop();
   // The flight computer may cut the Pi's power after pi_off_s of ground
   // idle: get the recording onto the card now.

@@ -21,6 +21,17 @@ struct Config {
   // Flight video (H.264, hardware encoder). Costs about 0.2 W.
   bool video = true;
   int videoWidth = 1280, videoHeight = 720, videoKbps = 4000;
+  // Live video to the ground station (src/live.h). Off by default: it
+  // costs Wi-Fi airtime and power. live_codec h264 shares the recording's
+  // encoder (same size and bitrate); mjpeg adds the hardware JPEG encoder.
+  bool live = false;
+  std::string liveCodec = "h264";      // h264 | mjpeg
+  std::string liveTransport = "udp";   // udp | tcp
+  std::string liveHost = "192.168.4.2";
+  int livePort = 5600;
+  int liveFps = 15;                    // mjpeg: frames sent per second (every n-th camera frame)
+  int liveJpegQuality = 50;
+  float liveKeyS = 1.0f;               // h264: key frame interval, s (a lost frame breaks the picture until the next)
   // Recording for replay (EuRoC layout: grey frames + IMU + VIO output).
   bool record = true;
   bool recordFrames = true;

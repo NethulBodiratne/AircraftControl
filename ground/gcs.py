@@ -60,6 +60,12 @@ DEFAULT_SETTINGS = {
     "motor_kv": 1000,          # for the estimated RPM/thrust (no RPM sensor yet)
     "prop_diameter_in": 9.0,
     "prop_pitch_in": 4.5,
+    # Camera source: "url" = an MJPEG stream over HTTP (camera_stream_url:
+    # ESP32-CAM, picamera2's mjpeg_server); "pi" = the Pi program's live
+    # video (pi/vio, live = 1), pushed here over UDP or TCP on
+    # camera_video_port, H.264 or MJPEG (see VideoReceiver).
+    "camera_source": "url",
+    "camera_video_port": 5600,
     "camera_stream_url": "",   # e.g. http://192.168.4.1:81/stream (ESP32-CAM)
     "camera_snapshot_url": "", # e.g. http://192.168.4.1/capture
     "speech": True,
@@ -317,6 +323,142 @@ def export_csv(path):
 # Camera: one connection to the camera, shared by every browser and the
 # recorder (the stock ESP32-CAM web server only allows one stream client).
 # ===========================================================================
+# ---------------------------------------------------------------------------
+# Live video from the Pi program (pi/vio/src/live.h has the sender): every
+# frame starts with a 16-byte header (little-endian)
+#   'A' 'V', u8 version 1, u8 codec (1 = H.264 access unit, 2 = JPEG),
+#   u32 frame number, u16 chunk, u16 chunks, u32 Pi time in ms.
+# UDP: one datagram per chunk; a frame with a missing chunk is dropped.
+# TCP: header (chunk 0 of 1) + u32 length + the whole frame.
+# ---------------------------------------------------------------------------
+VIDEO_HEADER = 16
+CODEC_H264, CODEC_JPEG = 1, 2
+
+
+def parse_video_header(b):
+    """(codec, frame, chunk, chunks, t_ms) or None."""
+    if len(b) < VIDEO_HEADER or b[0:2] != b"AV" or b[2] != 1 or b[3] not in (1, 2):
+        return None
+    frame = int.from_bytes(b[4:8], "little")
+    chunk = int.from_bytes(b[8:10], "little")
+    chunks = int.from_bytes(b[10:12], "little")
+    t_ms = int.from_bytes(b[12:16], "little")
+    if chunks == 0 or chunk >= chunks:
+        return None
+    return b[3], frame, chunk, chunks, t_ms
+
+
+def h264_nal_types(au):
+    """NAL unit types in an Annex-B access unit."""
+    out, i, n = [], 0, len(au)
+    while True:
+        j = au.find(b"\x00\x00\x01", i)
+        if j < 0 or j + 3 >= n:
+            return out
+        out.append(au[j + 3] & 0x1F)
+        i = j + 3
+
+
+class FrameAssembler:
+    """UDP chunks -> whole frames. Keeps the few newest frames being
+    assembled; an older one still incomplete when a newer frame finishes
+    is counted as lost."""
+
+    def __init__(self, keep=4):
+        self.keep = keep
+        self.parts = {}     # frame -> (codec, t_ms, chunks, {chunk: bytes})
+        self.last_done = None
+        self.lost = 0
+
+    def add(self, datagram):
+        h = parse_video_header(datagram)
+        if h is None:
+            return None
+        codec, frame, chunk, chunks, t_ms = h
+        if self.last_done is not None and ((frame - self.last_done) & 0xFFFFFFFF) > 0x7FFFFFFF:
+            return None     # older than a frame already shown: too late
+        entry = self.parts.setdefault(frame, (codec, t_ms, chunks, {}))
+        entry[3][chunk] = datagram[VIDEO_HEADER:]
+        if len(entry[3]) < chunks:
+            if len(self.parts) > self.keep:  # give up on the oldest (counted below, as a gap)
+                del self.parts[max(self.parts, key=lambda f: (frame - f) & 0xFFFFFFFF)]
+            return None
+        del self.parts[frame]
+        # Frames between the last one shown and this one never completed
+        # (every chunk lost, or some): lost. Half-built older ones are dropped.
+        if self.last_done is not None:
+            gap = ((frame - self.last_done) & 0xFFFFFFFF) - 1
+            self.lost += gap
+            for f in [f for f in self.parts if ((frame - f) & 0xFFFFFFFF) < 0x7FFFFFFF]:
+                del self.parts[f]
+        self.last_done = frame
+        return codec, frame, t_ms, b"".join(entry[3][i] for i in range(chunks))
+
+
+class VideoStats:
+    """What the camera source comparison shows: frames per second, bit
+    rate, frames lost, and how unevenly frames arrive (jitter: arrival
+    spacing against the Pi's capture spacing, worst in the last second)."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.fps = self.kbps = 0.0
+        self.lost = 0
+        self.jitter_ms = 0.0
+        self.codec = None
+        self.transport = None
+        self._n = self._bytes = 0
+        self._t = time.monotonic()
+        self._prev = None
+        self._jit = 0.0
+
+    def frame(self, nbytes, t_ms):
+        now = time.monotonic()
+        if self._prev is not None:
+            dt_rx = (now - self._prev[0]) * 1000.0
+            dt_tx = (t_ms - self._prev[1]) & 0xFFFFFFFF
+            if dt_tx < 5000:
+                self._jit = max(self._jit, abs(dt_rx - dt_tx))
+        self._prev = (now, t_ms)
+        self._n += 1
+        self._bytes += nbytes
+        if now - self._t >= 1.0:
+            span = now - self._t
+            self.fps = self._n / span
+            self.kbps = self._bytes * 8 / 1000.0 / span
+            self.jitter_ms = self._jit
+            self._n = self._bytes = 0
+            self._jit = 0.0
+            self._t = now
+
+    def info(self):
+        return {"codec": self.codec, "transport": self.transport,
+                "kbps": round(self.kbps), "lost": self.lost,
+                "jitter_ms": round(self.jitter_ms)}
+
+
+class _VideoUdp(asyncio.DatagramProtocol):
+    def __init__(self, cam):
+        self.cam = cam
+        self.asm = FrameAssembler()
+
+    def datagram_received(self, data, addr):
+        before = self.asm.lost
+        out = self.asm.add(data)
+        if self.asm.lost != before:
+            # H.264: the frames after a lost one refer to it, so they would
+            # show a smeared picture; viewers wait for the next key frame.
+            for q in self.cam.h264_clients:
+                q.wants_key = True
+        self.cam.vstats.lost = self.asm.lost + self.cam.lost_tcp
+        if out:
+            codec, _frame, t_ms, payload = out
+            self.cam.vstats.transport = "udp"
+            asyncio.ensure_future(self.cam._video_frame(codec, t_ms, payload))
+
+
 class Camera:
     def __init__(self, gcs):
         self.gcs = gcs
@@ -324,12 +466,20 @@ class Camera:
         self.frame_id = 0
         self.fps = 0.0
         self.status = "off"
-        self.recording = None   # dict(path, file, frames, t0)
+        self.recording = None   # dict(path, file, frames, t0, kind)
         self.photos = 0
         self._task = None
         self._cond = asyncio.Condition()
         self._fps_t = time.monotonic()
         self._fps_n = 0
+        # live video from the Pi program
+        self.codec = "jpeg"        # what is arriving: "jpeg" or "h264"
+        self.vstats = VideoStats()
+        self.lost_tcp = 0
+        self._udp = None
+        self._tcp = None
+        self.h264_clients = set()  # asyncio.Queue per browser
+        self._gop = []             # H.264 since the last key frame (for new viewers and photos)
 
     def info(self):
         rec = None
@@ -337,19 +487,96 @@ class Camera:
             rec = {"file": os.path.basename(self.recording["path"]),
                    "seconds": time.monotonic() - self.recording["t0"],
                    "frames": self.recording["frames"]}
+        live = None
+        if self.gcs.settings.get("camera_source") == "pi":
+            live = self.vstats.info()
         return {"status": self.status, "fps": round(self.fps, 1),
                 "frame_id": self.frame_id, "recording": rec,
-                "photos": self.photos,
-                "ffmpeg": shutil.which("ffmpeg") is not None}
+                "photos": self.photos, "codec": self.codec, "source": self.gcs.settings.get("camera_source", "url"),
+                "live": live, "ffmpeg": shutil.which("ffmpeg") is not None}
 
     async def start(self):
         await self.stop()
+        if self.gcs.settings.get("camera_source") == "pi":
+            await self._start_pi()
+            return
         url = self.gcs.settings.get("camera_stream_url", "")
         if not url:
             self.status = "no stream URL set (Settings)"
             return
+        self.codec = "jpeg"
         self.status = "connecting"
         self._task = asyncio.create_task(self._run(url))
+
+    async def _start_pi(self):
+        port = int(self.gcs.settings.get("camera_video_port", 5600))
+        loop = asyncio.get_running_loop()
+        self.vstats.reset()
+        self.lost_tcp = 0
+        try:
+            # Both transports on the same port number: whatever the Pi is set
+            # to (live_transport udp or tcp) arrives.
+            self._udp, _ = await loop.create_datagram_endpoint(
+                lambda: _VideoUdp(self), local_addr=("0.0.0.0", port))
+            self._tcp = await asyncio.start_server(self._tcp_client, "0.0.0.0", port)
+        except OSError as exc:
+            await self.stop()
+            self.status = f"cannot listen on port {port}: {exc.strerror}"
+            return
+        self.status = f"waiting for the Pi on port {port} (UDP or TCP)"
+
+    async def _tcp_client(self, reader, writer):
+        self.vstats.transport = "tcp"
+        try:
+            while True:
+                head = await reader.readexactly(VIDEO_HEADER + 4)
+                h = parse_video_header(head[:VIDEO_HEADER])
+                n = int.from_bytes(head[VIDEO_HEADER:], "little")
+                if h is None or n > 8_000_000:
+                    break       # out of step: drop the connection, the Pi reconnects
+                payload = await reader.readexactly(n)
+                await self._video_frame(h[0], h[4], payload)
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        finally:
+            writer.close()
+
+    async def _video_frame(self, codec, t_ms, payload):
+        self.vstats.frame(len(payload), t_ms)
+        self.status = "streaming"
+        if codec == CODEC_JPEG:
+            self.vstats.codec = self.codec = "jpeg"
+            await self._new_frame(payload)
+            return
+        self.vstats.codec = self.codec = "h264"
+        key = 5 in h264_nal_types(payload) or 7 in h264_nal_types(payload)
+        if key:
+            self._gop = []
+        if key or self._gop:
+            self._gop.append(payload)
+            if len(self._gop) > 600:
+                self._gop = self._gop[-600:]
+        for q in list(self.h264_clients):
+            if q.qsize() > 30:      # a browser that cannot keep up: start it again at a key frame
+                while not q.empty():
+                    q.get_nowait()
+                q.wants_key = True
+            if getattr(q, "wants_key", True):
+                if not key:
+                    continue
+                q.wants_key = False
+            q.put_nowait(payload)
+        # count frames and wake the status/fps logic like an MJPEG frame
+        self.frame_id += 1
+        self._fps_n += 1
+        now = time.monotonic()
+        if now - self._fps_t >= 1.0:
+            self.fps = self._fps_n / (now - self._fps_t)
+            self._fps_n, self._fps_t = 0, now
+        if self.recording and self.recording.get("kind") == "h264":
+            if self.recording["frames"] or key:   # the file starts at a key frame
+                self.recording["file"].write(payload)
+                self.recording["frames"] += 1
 
     async def stop(self):
         if self._task:
@@ -359,6 +586,13 @@ class Camera:
             except (asyncio.CancelledError, Exception):
                 pass
             self._task = None
+        if self._udp:
+            self._udp.close()
+            self._udp = None
+        if self._tcp:
+            self._tcp.close()
+            self._tcp = None
+        self._gop = []
         self.status = "off"
 
     async def _run(self, url):
@@ -396,7 +630,7 @@ class Camera:
         if now - self._fps_t >= 1.0:
             self.fps = self._fps_n / (now - self._fps_t)
             self._fps_n, self._fps_t = 0, now
-        if self.recording:
+        if self.recording and self.recording.get("kind", "mjpeg") == "mjpeg":
             self.recording["file"].write(jpeg)
             self.recording["frames"] += 1
         async with self._cond:
@@ -421,7 +655,9 @@ class Camera:
                             data = await r.read()
             except Exception:
                 data = None
-        if data is None:
+        if data is None and self.codec == "h264":
+            data = await self._h264_still()
+        if data is None and self.codec == "jpeg":
             data = self.frame
         if not data:
             return None, "no camera image available"
@@ -430,15 +666,40 @@ class Camera:
         self.photos += 1
         return path, None
 
+    async def _h264_still(self):
+        """The newest H.264 picture as a JPEG (decoded by ffmpeg from the
+        last key frame on)."""
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg or not self._gop:
+            return None
+        os.makedirs(MEDIA_DIR, exist_ok=True)
+        src = os.path.join(MEDIA_DIR, ".still.h264")
+        dst = os.path.join(MEDIA_DIR, ".still.jpg")
+        with open(src, "wb") as f:
+            f.write(b"".join(self._gop))
+        proc = await asyncio.create_subprocess_exec(
+            ffmpeg, "-y", "-loglevel", "error", "-f", "h264", "-i", src,
+            "-update", "1", "-q:v", "2", dst)
+        await proc.wait()
+        data = None
+        if proc.returncode == 0 and os.path.exists(dst):
+            with open(dst, "rb") as f:
+                data = f.read()
+        for p in (src, dst):
+            if os.path.exists(p):
+                os.remove(p)
+        return data
+
     def start_recording(self):
         if self.recording:
             return None, "already recording"
         if self.status != "streaming":
             return None, "camera is not streaming"
         os.makedirs(MEDIA_DIR, exist_ok=True)
-        path = os.path.join(MEDIA_DIR, f"video_{now_stamp()}.mjpeg")
+        kind = "h264" if self.codec == "h264" else "mjpeg"
+        path = os.path.join(MEDIA_DIR, f"video_{now_stamp()}.{kind}")
         self.recording = {"path": path, "file": open(path, "wb"), "frames": 0,
-                          "t0": time.monotonic()}
+                          "t0": time.monotonic(), "kind": kind}
         return path, None
 
     async def stop_recording(self):
@@ -450,12 +711,16 @@ class Camera:
         fps = max(1.0, min(60.0, rec["frames"] / secs))
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg or rec["frames"] == 0:
-            return rec["path"], None  # VLC plays .mjpeg directly
-        mp4 = rec["path"][:-6] + ".mp4"
-        proc = await asyncio.create_subprocess_exec(
-            ffmpeg, "-y", "-loglevel", "error", "-f", "mjpeg",
-            "-framerate", f"{fps:.2f}", "-i", rec["path"], "-c:v", "libx264",
-            "-preset", "veryfast", "-pix_fmt", "yuv420p", mp4)
+            return rec["path"], None  # VLC plays .mjpeg and .h264 directly
+        mp4 = os.path.splitext(rec["path"])[0] + ".mp4"
+        if rec.get("kind") == "h264":   # already H.264: only put it in an MP4 box
+            cmd = [ffmpeg, "-y", "-loglevel", "error", "-f", "h264", "-framerate", f"{fps:.2f}",
+                   "-i", rec["path"], "-c:v", "copy", mp4]
+        else:
+            cmd = [ffmpeg, "-y", "-loglevel", "error", "-f", "mjpeg",
+                   "-framerate", f"{fps:.2f}", "-i", rec["path"], "-c:v", "libx264",
+                   "-preset", "veryfast", "-pix_fmt", "yuv420p", mp4]
+        proc = await asyncio.create_subprocess_exec(*cmd)
         await proc.wait()
         if proc.returncode == 0:
             os.remove(rec["path"])
@@ -855,7 +1120,33 @@ def make_app(gcs):
     app.router.add_get("/", index)
     app.router.add_get("/ws", ws_handler)
     app.router.add_get("/api/ports", ports)
+    async def camera_h264(req):
+        """H.264 access units to a browser (WebCodecs decodes them): one
+        binary WebSocket message per frame, starting at a key frame."""
+        ws = web.WebSocketResponse(heartbeat=10)
+        await ws.prepare(req)
+        q = asyncio.Queue()
+        q.wants_key = True
+        gcs.camera.h264_clients.add(q)
+        # Start at once from the last key frame (a short catch-up burst) if
+        # it is recent; otherwise wait for the next one.
+        gop = gcs.camera._gop
+        if gop and len(gop) <= 60:
+            q.wants_key = False
+            for au in gop:
+                q.put_nowait(au)
+        try:
+            while not ws.closed:
+                au = await q.get()
+                await ws.send_bytes(au)
+        except (ConnectionResetError, asyncio.CancelledError):
+            pass
+        finally:
+            gcs.camera.h264_clients.discard(q)
+        return ws
+
     app.router.add_get("/camera/stream", camera_stream)
+    app.router.add_get("/camera/h264", camera_h264)
     app.router.add_static("/static/", os.path.join(WEB_DIR, "static"))
     return app
 

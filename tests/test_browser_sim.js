@@ -89,6 +89,50 @@ async function fly(mission, cal, opts, seconds) {
 
 const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
 (async () => {
+  {
+    // Left or right: the planner's choice against both turns flown for real.
+    // A tree just right of the climb-out (turning left is better) and its
+    // mirror image just left of it (right is better), plus a tree inside and
+    // one outside the right-hand crosswind turn.
+    const rnd = Math.random;
+    const runCase = async (trees, force, at) => {
+      let s = 1; Math.random = () => { s = (s * 1103515245 + 12345) % 2147483648; return s / 2147483648; };
+      let sys, alt, att, obs = [], crash = null, gap = 1e9, pick = null, sent = false;
+      const sim = await BrowserSim.create((l) => { const [t, d] = Protocol.parseLine(l);
+        if (t === "SYS") sys = d; if (t === "ALT") alt = d; if (t === "ATT") att = d; if (t === "OBS") obs.push(d); }, (e) => { crash = e.text; });
+      sim.setOptions({ obstacles: "path" }); sim.obstacles = () => trees;
+      let hb = 0;
+      for (let i = 0; i < 20 * 40 && !crash; i++) {
+        sim.advance(0.05);
+        if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++));
+        if (i === 80) sim.rx(Protocol.command("mission 3"));
+        if (i === 90) sim.rx(Protocol.command("arm yes"));
+        if (obs.length) { const nw = Math.max(...obs.map((o) => o.t_ms)); obs = obs.filter((o) => o.t_ms >= nw - 250); }
+        if (force && sim.t >= at && sim.t <= at + 12) {
+          const tr = sim.truth();
+          for (const o of trees) if (-tr.pos[2] < o.h + 2) gap = Math.min(gap, Math.hypot(tr.pos[0] - o.n, tr.pos[1] - o.e) - o.r);
+        }
+        if (force && !sent && sim.t >= at) { sent = true; sim.rx(Protocol.command("avoid " + force)); }
+        if (!force && !pick && sys && sys.airborne && alt && i % 2 === 0) {
+          const st = { speed: alt.airspeed > 0 ? alt.airspeed : 12, agl: alt.agl, roll: att ? att.roll : 0, routeRoll: att ? att.roll_sp : 0 };
+          const p = obs.map((d) => planAvoidance(d, st, planCaps(), obs)).filter((q) => q.onCourse && q.best).sort((a, b) => a.tHit - b.tHit)[0];
+          if (p && p.best.margin < 2) pick = { kind: p.best.kind, t: sim.t };
+        }
+      }
+      Math.random = rnd;
+      return { pick, gap: crash ? -1 : gap };
+    };
+    const tree = (n, e) => [{ n, e, h: 17, r: 4, cls: "tree" }];
+    for (const [name, trees] of [["tree right of the climb-out", tree(105, 4)], ["tree left of the climb-out", tree(105, -8)],
+      ["tree inside the crosswind turn", tree(144, 15)], ["tree outside the crosswind turn", tree(154, -6)]]) {
+      const a = await runCase(trees, null);
+      if (!a.pick) { check(false, name + ": no avoidance planned"); continue; }
+      const L = await runCase(trees, "left", a.pick.t), R = await runCase(trees, "right", a.pick.t);
+      const better = L.gap > R.gap ? "left" : "right", picked = a.pick.kind === "left" ? L : R;
+      check(a.pick.kind === better || picked.gap > Math.max(L.gap, R.gap) - 1.5,
+        `${name}: planner turns ${a.pick.kind}; flown, left clears by ${L.gap.toFixed(1)} m and right by ${R.gap.toFixed(1)} m`);
+    }
+  }
   const c = await fly(3, 0, {}, 200);
   check(!c.crash && c.phases.includes("CRUISE") && c.phases.includes("ROLLOUT") && !c.last.SYS.armed,
     "circuit: " + c.phases.join(">") + (c.crash ? " crash " + c.crash : ""));

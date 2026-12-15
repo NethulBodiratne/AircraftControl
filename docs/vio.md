@@ -83,6 +83,10 @@ Everything else that saves power:
   activity LED and unused services off; the journal in RAM; optional
   `--no-wifi` (or `wifi_off_in_flight 1` to switch Wi-Fi off only from arming
   to disarm, keeping SSH on the ground).
+* **Live video** (`live 1`) is off by default: sending costs Wi-Fi airtime
+  and power (roughly 0.1–0.3 W more while the radio transmits, an
+  estimate); `live_codec h264` adds no encoding work, `mjpeg` adds the JPEG
+  encoder.
 * **Optional savings** at the cost of features: `video 0` (no flight video,
   ~0.15–0.25 W), `record_frames 0` (no replay data), `fps 15` (less CPU; VIO
   is less robust in fast turns).
@@ -136,13 +140,14 @@ pi/vio/
   src/clock_sync.h     Nano time → Pi time from the IMU frames (minimum one-way delay, 2 s window)
   src/backend_basalt.cpp   Basalt light/medium; backend_null.cpp when built without Basalt
   src/recorder.cpp     one folder per flight: EuRoC layout (replay in Basalt), vio.csv, state.csv, video.h264
-  src/encoder.cpp      Pi hardware H.264 encoder (/dev/video11)
+  src/encoder.cpp      Pi hardware encoders: H.264 (/dev/video11), JPEG (/dev/video31) for live MJPEG
+  src/live.cpp         live video to the ground station over UDP or TCP (live = 1; docs/ground-station.md, Camera)
   src/system.cpp       CPU %, temperature, clock, throttle flags; clock cap; Wi-Fi rfkill
   config/aircraft-vio.conf   every setting with its default
   scripts/setup-pi.sh  low-power OS set-up + service install
   scripts/build-pi.sh  build for the Pi in an arm64 container on a PC (Basalt is too big to compile on 512 MB)
   systemd/aircraft-vio.service
-  tests/test_pi.cpp    clock sync, blade mask, exposure, frames, config, recorder, link over a pty
+  tests/test_pi.cpp    clock sync, blade mask, exposure, frames, config, recorder, link over a pty, live video packets (UDP, TCP)
 ```
 
 Build and test on a PC (no Basalt, camera code compiled):

@@ -18,6 +18,7 @@
 #include "core/pilink.h"
 #include "encoder.h"
 #include "exposure.h"
+#include "live.h"
 #include "recorder.h"
 #include "system.h"
 #include "uart.h"
@@ -62,6 +63,12 @@ class App {
   int encFails_ = 0;
   int64_t cameraTriedNs_ = 0;
   H264Encoder enc_;
+  H264Encoder jenc_;          // live MJPEG (hardware JPEG encoder)
+  bool jencTried_ = false;
+  LiveSender live_;
+  int liveEvery_ = 1, liveCount_ = 0;
+  bool liveH264() const { return cfg_.live && cfg_.liveCodec == "h264"; }
+  bool liveJpeg() const { return cfg_.live && cfg_.liveCodec == "mjpeg"; }
   std::unique_ptr<VioBackend> backend_;
   Recorder rec_;
   System sys_;

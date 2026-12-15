@@ -1,6 +1,7 @@
-// encoder.h - Flight video through the Pi's hardware H.264 encoder
-// (V4L2 memory-to-memory device /dev/video11). The CPU only copies each
-// frame into the encoder's buffer; the encoding is done by the VideoCore.
+// encoder.h - Flight video through the Pi's hardware encoders (V4L2
+// memory-to-memory devices): H.264 on /dev/video11, JPEG on /dev/video31.
+// The CPU only copies each frame into the encoder's buffer (or passes the
+// camera's own buffer); the encoding is done by the VideoCore.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -10,11 +11,16 @@
 
 namespace vio {
 
+enum class VideoCodec { H264, JPEG };
+
 class H264Encoder {
  public:
   ~H264Encoder() { close(); }
   // dmabuf = true: frames are passed as the camera's own buffers (no copy).
-  bool open(int width, int height, int stride, size_t frameBytes, int fps, int kbps, bool dmabuf, std::string* err);
+  // JPEG: kbps is ignored and jpegQuality (1-100) sets the size.
+  bool open(int width, int height, int stride, size_t frameBytes, int fps, int kbps, bool dmabuf, std::string* err,
+            VideoCodec codec = VideoCodec::H264, int jpegQuality = 60, int keyIntervalFrames = 0);
+  VideoCodec codec() const { return codec_; }
   // Camera buffers still with the encoder are handed to release (if given).
   void close(const std::function<void(void*)>& release = nullptr);
   bool isOpen() const { return fd_ >= 0; }
@@ -37,6 +43,7 @@ class H264Encoder {
   std::vector<Buf> in_, out_;
   size_t frameBytes_ = 0;
   bool dmabuf_ = false;
+  VideoCodec codec_ = VideoCodec::H264;
 };
 
 }  // namespace vio

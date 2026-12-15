@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <algorithm>
 #include <cstring>
 #include <fcntl.h>
 #include <termios.h>
@@ -11,6 +12,9 @@
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <vector>
 
 #include "app.h"
@@ -20,6 +24,7 @@
 #include "core/pilink.h"
 #include "exposure.h"
 #include "frames.h"
+#include "live.h"
 #include "recorder.h"
 #include "pool.h"
 #include "system.h"
@@ -190,6 +195,23 @@ static void testConfig() {
   CHECK(shipped.width == def.width && shipped.fps == def.fps && shipped.runMaxMhz == def.runMaxMhz &&
         shipped.lightGrid == def.lightGrid && shipped.blade.darkLevel == def.blade.darkLevel &&
         shipped.exposure.maxExposureUs == def.exposure.maxExposureUs && shipped.baud == def.baud);
+  CHECK(shipped.live == def.live && shipped.liveCodec == def.liveCodec && shipped.liveTransport == def.liveTransport &&
+        shipped.livePort == def.livePort && shipped.liveHost == def.liveHost);
+  {
+    std::ofstream f(path);
+    f << "live = 1\nlive_codec = mjpeg\nlive_transport = tcp\nlive_host = 10.0.0.5\nlive_port = 6000\n"
+         "live_fps = 10\nlive_jpeg_quality = 40\nlive_key_s = 0.5\n";
+  }
+  Config l;
+  CHECK(l.load(path, &err) && l.live && l.liveCodec == "mjpeg" && l.liveTransport == "tcp" &&
+        l.liveHost == "10.0.0.5" && l.livePort == 6000 && l.liveFps == 10 && l.liveJpegQuality == 40 &&
+        l.liveKeyS == 0.5f);
+  {
+    std::ofstream f(path);
+    f << "live_codec = vp9\n";
+  }
+  Config bad;
+  CHECK(!bad.load(path, &err) && err.find("live_codec") != std::string::npos);
 }
 
 static void testRecorder() {
@@ -375,6 +397,72 @@ static void testRecorderFrames() {
   CHECK(files >= 50);
 }
 
+// Live video: packets as the ground station (ground/gcs.py) expects them,
+// and a real UDP round trip on the loopback.
+static void testLive() {
+  std::vector<uint8_t> frame(3000);
+  for (size_t i = 0; i < frame.size(); ++i) frame[i] = static_cast<uint8_t>(i * 7);
+  auto pk = vio::live::packetize(vio::LiveCodec::JPEG, 42, 1234, frame.data(), frame.size());
+  CHECK(pk.size() == 3);
+  CHECK(pk[0][0] == 'A' && pk[0][1] == 'V' && pk[0][2] == 1 && pk[0][3] == 2);
+  CHECK(pk[2][8] == 2 && pk[2][10] == 3 && pk[0][4] == 42);
+  CHECK(pk[0].size() == vio::live::kHeader + vio::live::kChunk && pk[2].size() == vio::live::kHeader + 200);
+  std::vector<uint8_t> back;
+  for (auto& p : pk) back.insert(back.end(), p.begin() + vio::live::kHeader, p.end());
+  CHECK(back == frame);
+  CHECK(vio::live::packetize(vio::LiveCodec::H264, 0, 0, nullptr, 0).size() == 1);  // empty frame: header only
+
+  int rx = socket(AF_INET, SOCK_DGRAM, 0);
+  sockaddr_in a{};
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  bind(rx, reinterpret_cast<sockaddr*>(&a), sizeof(a));
+  socklen_t al = sizeof(a);
+  getsockname(rx, reinterpret_cast<sockaddr*>(&a), &al);
+  vio::LiveSender tx;
+  std::string err;
+  CHECK(tx.open("udp", "127.0.0.1", ntohs(a.sin_port), &err));
+  tx.send(vio::LiveCodec::H264, frame.data(), frame.size(), 5000000000LL);
+  size_t got = 0;
+  uint8_t buf[2000];
+  for (int i = 0; i < 3; ++i) {
+    const ssize_t n = recv(rx, buf, sizeof(buf), MSG_DONTWAIT);
+    if (n > 0) got += static_cast<size_t>(n) - vio::live::kHeader;
+  }
+  CHECK(got == frame.size() && tx.stats().frames == 1 && tx.stats().bytes == frame.size());
+  close(rx);
+  CHECK(!tx.open("carrier pigeon", "127.0.0.1", 1, &err));
+
+  // TCP: header + length + the whole frame, after the connection is made.
+  int ls = socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in la{};
+  la.sin_family = AF_INET;
+  la.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  bind(ls, reinterpret_cast<sockaddr*>(&la), sizeof(la));
+  listen(ls, 1);
+  socklen_t ll = sizeof(la);
+  getsockname(ls, reinterpret_cast<sockaddr*>(&la), &ll);
+  vio::LiveSender tt;
+  CHECK(tt.open("tcp", "127.0.0.1", ntohs(la.sin_port), &err));
+  for (int i = 0; i < 5 && tt.stats().frames == 0; ++i) {
+    tt.send(vio::LiveCodec::JPEG, frame.data(), frame.size(), 1000000LL);
+    usleep(20000);
+  }
+  int cs = accept(ls, nullptr, nullptr);
+  std::vector<uint8_t> in;
+  for (int i = 0; i < 50 && in.size() < vio::live::kHeader + 4 + frame.size(); ++i) {
+    uint8_t b[4096];
+    const ssize_t n = recv(cs, b, sizeof(b), MSG_DONTWAIT);
+    if (n > 0) in.insert(in.end(), b, b + n);
+    else usleep(5000);
+  }
+  CHECK(tt.stats().frames == 1 && in.size() == vio::live::kHeader + 4 + frame.size());
+  CHECK(in.size() >= 20 && in[3] == 2 && in[16] == (frame.size() & 0xff) && in[17] == (frame.size() >> 8));
+  CHECK(in.size() >= 20 && std::equal(frame.begin(), frame.end(), in.begin() + 20));
+  close(cs);
+  close(ls);
+}
+
 int main() {
   testClockSync();
   testBladeMask();
@@ -385,6 +473,7 @@ int main() {
   testRecorderFrames();
   testPool();
   testLink();
+  testLive();
   std::printf("%d checks, %d failures\n", gChecks, gFails);
   return gFails ? 1 : 0;
 }

@@ -229,9 +229,9 @@ station has been heard.
 4.6 kB per second (37 kbit/s); the busiest are IMU and ATT at 50 Hz. Even a
 weak Wi-Fi link moves over 1 Mbit/s, so telemetry uses only a few percent of
 it. Video is what fills the link: 640×360 MJPEG at 30 fps is roughly
-4–8 Mbit/s. When the signal gets weak, video frames arrive late or are
-dropped first; to keep the telemetry fresh, the camera should use its own
-link or a lower frame rate. Telemetry is sent as UDP, so a lost packet is
+4–8 Mbit/s, H.264 about a third to a fifth of that (see Camera). When the
+signal gets weak, video frames arrive late or are dropped first; to keep the
+telemetry fresh, the camera should use its own link or a lower frame rate. Telemetry is sent as UDP, so a lost packet is
 simply replaced by the next one 20–100 ms later (no stale data piles up).
 Commands are different: each carries an id (`#17 arm yes`) and the ground
 station re-sends it every 0.8 s until the aircraft's `ACK` arrives (4 tries,
@@ -253,32 +253,60 @@ hands back to the autopilot.
 ## Camera
 
 The v1 camera is a **Raspberry Pi Camera Module 3 Wide** on a **Pi Zero 2 W**,
-powered through the flight controller's Pi switch (D2) but with no data wire
-to it: a camera or Pi crash cannot affect flying. The ground station reads
-any **MJPEG stream over HTTP**; on the Pi, the `mjpeg_server` example that
-ships with the `picamera2` library serves one (`http://<pi-ip>:8000/stream.mjpg`).
-No Pi-side script is in this repository yet. Set a fixed exposure of
-4–5 ms with the ND16 filter so the propeller blurs into an even haze (the
-build plan explains why).
+powered through the flight controller's Pi switch (D2). The Pi program
+(`pi/vio`, [vio.md](vio.md)) owns the camera: it runs VIO on a small grey
+image and records the flight video through the Pi's hardware H.264 encoder.
+Only one program can use the camera, so the live picture comes from the
+same program, not from a second camera server on the Pi.
+
+**Live video from the Pi program.** With `live = 1` in
+`/etc/aircraft-vio.conf` the Pi pushes its video to `live_host:live_port`
+(this computer, port 5600) while the camera runs (from arming to disarm).
+Two choices on the Pi, so they can be compared in the field:
+
+| `live_codec` / `live_transport` | Bandwidth (640×360, 15–20 fps) | On a weak link | Pi cost |
+|---|---|---|---|
+| `h264` / `udp` (default) | ~0.8–1.5 Mbit/s | frames drop, delay stays low; after a lost frame the picture waits for the next key frame (`live_key_s`, 1 s) | none extra: the recording's own encoder output |
+| `h264` / `tcp` | same | nothing lost, but frames queue and the picture lags; the Pi drops whole frames when its send queue (256 kB) is full | same |
+| `mjpeg` / `udp` | ~2–8 Mbit/s (`live_jpeg_quality`, `live_fps`) | each lost frame costs only itself | the hardware JPEG encoder, a copy of each sent frame |
+| `mjpeg` / `tcp` | same | as H.264/TCP | same |
+
+H.264 shares the recording's size and bit rate (`video_width`,
+`video_height`, `video_kbps`): for a live link, 640×360 at about 1500 kbit/s
+is a good start, at the cost of a smaller recording. The ground station
+listens for both transports on the same port and shows under the picture
+what is arriving: codec, transport, kbit/s, frames per second, frames lost
+and jitter (how unevenly frames arrive compared with when the Pi took them).
+H.264 is decoded in the browser (WebCodecs: Chrome, Edge, Safari 16.4+).
+The packet format is in `pi/vio/src/live.h`.
 
 1. Put the Pi on its **own** network or a phone hotspot, not on the plane's
    access point: with the plane as the access point, every video frame would
    be relayed through the ESP32 and crowd out telemetry and manual control.
-2. In **Developer → Settings**, enter the stream URL and optionally a photo
-   URL.
-3. **Developer → Camera → Start camera.**
+2. On the Pi, set `live = 1`, `live_host` to this computer's address and the
+   codec and transport to try. On this computer, allow UDP and TCP port 5600
+   through the firewall.
+3. In **Developer → Settings**, set *Camera source* to *Pi program live
+   video* (and the port if you changed it).
+4. **Developer → Camera → Start camera.** The picture appears once the Pi
+   is armed (an H.264 picture at the next key frame).
+
+**MJPEG from a URL.** An ESP32-CAM or XIAO ESP32-S3 Sense running the
+Arduino *CameraWebServer* example (stream at
+`http://<camera-ip>:81/stream`), or `picamera2`'s `mjpeg_server` on a Pi
+that is not running the Pi program: set *Camera source* to *MJPEG stream from
+a URL* and enter the stream URL (and optionally a photo URL).
 
 The ground station holds the only connection to the camera and shares it with
 every screen and the recorder:
 
-* **Photo** saves the camera's full-resolution still to `ground/media/`, or
-  the current video frame if there is no photo URL.
-* **Record** saves the stream. When ffmpeg is installed, the video is
-  converted to MP4 when you stop. Otherwise it stays as `.mjpeg`, which VLC
-  plays.
-
-An ESP32-CAM or XIAO ESP32-S3 Sense running the Arduino *CameraWebServer*
-example also works (stream at `http://<camera-ip>:81/stream`).
+* **Photo** saves the camera's full-resolution still to `ground/media/` (the
+  photo URL), or the current video frame (from H.264 it is decoded by
+  ffmpeg).
+* **Record** saves the stream as it arrives (`.mjpeg` or `.h264`). When
+  ffmpeg is installed it becomes an MP4 when you stop: H.264 is only
+  re-boxed (no re-encoding), MJPEG is converted. Without ffmpeg VLC plays
+  both files.
 
 ### Camera requirements for vision
 
@@ -336,7 +364,22 @@ shown under **Camera → Obstacles & avoidance**:
   maximum bank, climb rate (settings *plan_\**). An escape is only offered
   if it clears this obstacle *and every other one detected*; the time margin
   says how many seconds are left before that escape stops working;
+* what happens **after** each turn: the firmware flies an avoidance for
+  `avoid_time_s` and then goes back to its route, so the planner rolls the
+  plane back to the autopilot's own bank (its roll setpoint, `ATT.roll_sp`,
+  as it was before the command) and checks that the route does not carry it
+  straight back into the obstacle. An escape that only postpones the hit
+  ranks below one that does not, whatever its margin now;
 * a top view and a side view of the obstacle, the plane and the escapes.
+
+Choosing between two turns that are about as good (within 0.3 s): a plane
+already banked keeps turning the same way (no roll reversal); a level plane
+turns away from the side the obstacle is on. The callout then holds its
+direction: it changes only when the other turn becomes clearly better, so it
+does not flip between "left" and "right" every few tenths of a second. While
+an avoidance sent from this screen is being flown, the callout names that
+turn as long as it still clears, instead of telling the pilot to reverse
+halfway through it.
 
 With **Auto** ticked, the ground station sends the best escape by itself when
 its margin falls below 2 s; otherwise the pilot clicks *Climb* / *Left* /
@@ -350,7 +393,10 @@ climb/turn" is spoken when an escape is needed soon or none is left.
 The browser simulator places trees and buildings around the field (shown in
 the simulated camera and on the truth map) and has a scenario *tree on the
 climb-out*: without avoidance the plane hits it, with Auto it climbs or turns
-round it (this is checked in `tests/test_browser_sim.js`).
+round it (this is checked in `tests/test_browser_sim.js`). The same test
+flies both turns for real for four trees — just right and just left of the
+climb-out, inside and outside the right-hand crosswind turn — and checks the
+planner picks the turn that clears by more (or one within 1.5 m of it).
 
 Because the decision is made on the ground, it stops working when the link
 drops; the flight controller's own failsafes stay in charge. Distance sensors

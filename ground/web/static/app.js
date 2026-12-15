@@ -48,7 +48,7 @@ const FAULTS = [
 const DEFAULT_SETTINGS = {
   battery_cells: 3, battery_mah: 1000, warn_cell_v: 3.5, crit_cell_v: 3.3,
   motor_kv: 1000, prop_diameter_in: 9.0, prop_pitch_in: 4.5,
-  camera_stream_url: "", camera_snapshot_url: "", speech: true,
+  camera_source: "url", camera_video_port: 5600, camera_stream_url: "", camera_snapshot_url: "", speech: true,
   stall_speed: 8.2, vne: 25, bank_limit: 45, g_limit: 3.0, max_alt_m: 120, sink_limit: 3.0, callouts: true,
   camera_hfov: 90, plan_latency_s: 0.35, plan_climb_rate: 2.4, plan_margin_h: 6, plan_margin_v: 4,
 };
@@ -60,6 +60,8 @@ const SETTING_INFO = {
   motor_kv: ["Motor Kv (RPM per volt)", "for the estimated RPM / thrust"],
   prop_diameter_in: ["Propeller diameter (inch)", ""],
   prop_pitch_in: ["Propeller pitch (inch)", ""],
+  camera_source: ["Camera source", "the Pi program pushes its video here; a URL is pulled from the camera"],
+  camera_video_port: ["Live video port (Pi program)", "UDP and TCP; the Pi's live_port"],
   camera_stream_url: ["Camera stream URL", "ESP32-CAM: http://<camera-ip>:81/stream"],
   camera_snapshot_url: ["Camera photo URL (optional)", "ESP32-CAM: http://<camera-ip>/capture"],
   speech: ["Spoken alarms", "reads warnings aloud"],
@@ -75,6 +77,9 @@ const SETTING_INFO = {
   plan_climb_rate: ["Avoidance climb rate (m/s)", "what the plane achieves; measure it with 'avoid climb' in the simulator or in flight"],
   plan_margin_h: ["Side clearance (m)", "how far beside an obstacle counts as clear"],
   plan_margin_v: ["Top clearance (m)", "how far above an obstacle counts as clear"],
+};
+const SETTING_CHOICES = {
+  camera_source: [["url", "MJPEG stream from a URL (ESP32-CAM, picamera2)"], ["pi", "Pi program live video (H.264 or MJPEG, UDP or TCP)"]],
 };
 // Resting LiPo voltage per cell vs. charge (%), approximate.
 const LIPO = [[3.27, 0], [3.61, 5], [3.69, 10], [3.71, 15], [3.73, 20], [3.75, 25], [3.77, 30],
@@ -1288,6 +1293,10 @@ function renderCamera() {
       let cv = box.querySelector("canvas.demo");
       if (!cv) { box.innerHTML = ""; cv = document.createElement("canvas"); cv.className = "demo"; cv.width = 640; cv.height = 360; box.appendChild(cv); }
       drawDemoCamera(cv);
+    } else if (S.backend && streaming && cam.codec === "h264") {
+      if (!box.querySelector("canvas.h264"))
+        box.innerHTML = `<canvas class="h264" width="640" height="360"></canvas><canvas class="overlay" width="640" height="360"></canvas>`;
+      H264VIEW.attach(box.querySelector("canvas.h264"));   // (re)connects if the stream dropped
     } else if (S.backend && streaming) {
       if (!box.querySelector("img")) box.innerHTML = `<img src="camera/stream" alt="camera"><canvas class="overlay" width="640" height="360"></canvas>`;
     } else {
@@ -1300,12 +1309,70 @@ function renderCamera() {
     const ov = box.querySelector("canvas.overlay");
     if (ov) drawDetections(ov.getContext("2d"), ov.width, ov.height);
   }
-  const tag = S.demo ? "demo picture" : cam.status === "streaming" ? `${fmt(cam.fps, 0)} fps` : cam.status || "off";
+  if (!(S.backend && streaming && cam.codec === "h264")) H264VIEW.stop();
+  const tag = S.demo ? "demo picture" : cam.status === "streaming" ? `${fmt(cam.fps, 0)} fps${cam.live ? " " + (cam.live.codec === "h264" ? "H.264" : "MJPEG") + "/" + (cam.live.transport || "").toUpperCase() : ""}` : cam.status || "off";
   setTag("cam-tag", tag, streaming ? "ok" : ""); setTag("cam-tag-s", tag, streaming ? "ok" : "");
   const rec = !!cam.recording;
   for (const id of ["btn-rec", "btn-rec2"]) { const b = document.getElementById(id); if (b) { b.textContent = rec ? "⏹ Stop recording" : "⏺ Record"; b.className = rec ? "danger" : ""; } }
-  setText("cam-info", S.demo ? "Demo: synthetic picture drawn from the simulated attitude." : `Status: ${esc(cam.status || "off")} · photos this session: ${cam.photos ?? 0}${cam.ffmpeg === false ? " · ffmpeg not found: videos stay as .mjpeg (VLC plays them)" : ""}`);
+  const lv = cam.live && cam.status === "streaming" ? cam.live : null;
+  const liveTxt = lv ? ` · ${lv.codec === "h264" ? "H.264" : "MJPEG"} over ${(lv.transport || "?").toUpperCase()}: ${fmt(lv.kbps, 0)} kbit/s, ${fmt(cam.fps, 0)} fps, ${lv.lost} frames lost, jitter ${fmt(lv.jitter_ms, 0)} ms${H264VIEW.note ? " · " + esc(H264VIEW.note) : ""}` : "";
+  setText("cam-info", S.demo ? "Demo: synthetic picture drawn from the simulated attitude." : `Status: ${esc(cam.status || "off")}${liveTxt} · photos this session: ${cam.photos ?? 0}${cam.ffmpeg === false ? " · ffmpeg not found: videos stay as .mjpeg / .h264 (VLC plays them)" : ""}`);
 }
+
+// H.264 live video (Pi program, live_codec h264): the ground station sends
+// one access unit per WebSocket message, starting at a key frame; the
+// browser's own decoder (WebCodecs, hardware where it has one) turns them
+// into pictures. One decoder feeds every H.264 canvas on the page.
+const H264VIEW = {
+  ws: null, dec: null, canvases: new Set(), note: "", waitKey: true, ts: 0,
+  attach(cv) {
+    this.canvases.add(cv);
+    if (this.ws) return;
+    if (typeof VideoDecoder === "undefined") { this.note = "this browser cannot decode H.264 (no WebCodecs): use Chrome, Edge or Safari 16.4+, or live_codec mjpeg"; return; }
+    this.note = "";
+    this.ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/camera/h264");
+    this.ws.binaryType = "arraybuffer";
+    this.ws.onmessage = (e) => this.feed(new Uint8Array(e.data));
+    this.ws.onclose = () => { this.ws = null; if (this.dec && this.dec.state !== "closed") this.dec.close(); this.dec = null; };
+  },
+  stop() {
+    this.canvases.clear();
+    if (this.ws) this.ws.close();
+  },
+  // NAL unit types and the SPS (for the codec string) of an Annex-B access unit
+  scan(au) {
+    const types = []; let sps = null;
+    for (let i = 0; i + 3 < au.length; i++) {
+      if (au[i] === 0 && au[i + 1] === 0 && au[i + 2] === 1) {
+        const t = au[i + 3] & 31; types.push(t);
+        if (t === 7 && i + 6 < au.length) sps = au.subarray(i + 4, i + 7);
+        i += 2;
+      }
+    }
+    return { types, sps };
+  },
+  feed(au) {
+    const { types, sps } = this.scan(au), key = types.includes(5);
+    if (!this.dec || this.dec.state === "closed") {
+      if (!sps) return;     // wait for a key frame with its SPS
+      const hex = (b) => b.toString(16).padStart(2, "0");
+      const codec = `avc1.${hex(sps[0])}${hex(sps[1])}${hex(sps[2])}`;
+      this.dec = new VideoDecoder({
+        output: (frame) => { for (const cv of this.canvases) { if (cv.width !== frame.displayWidth) { cv.width = frame.displayWidth; cv.height = frame.displayHeight; } cv.getContext("2d").drawImage(frame, 0, 0); } frame.close(); },
+        error: (e) => { this.note = "H.264 decoder: " + e.message; this.waitKey = true; },
+      });
+      // No description: the decoder expects Annex B (start codes), as sent.
+      this.dec.configure({ codec, optimizeForLatency: true });
+      this.waitKey = true;
+    }
+    if (this.waitKey && !key) return;
+    this.waitKey = false;
+    if (this.dec.decodeQueueSize > 10) { this.waitKey = true; return; }   // falling behind: skip to the next key frame
+    this.ts += 50000;
+    try { this.dec.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: this.ts, data: au })); }
+    catch (e) { this.note = "H.264 decoder: " + e.message; this.waitKey = true; }
+  },
+};
 // Detection box on the picture: bearing / angles -> pixels, accounting for
 // the plane's bank and pitch (camera fixed along the nose, wide angle).
 function projectAngles(bearingDeg, elevDeg, rollDeg, pitchDeg, w, h, hfov) {
@@ -1623,15 +1690,18 @@ function buildSettings() {
   const f = $("#settings-form"); if (!f) return;
   f.innerHTML = Object.entries(SETTING_INFO).map(([k, [label, hint]]) => {
     const v = S.settings[k];
-    const input = typeof DEFAULT_SETTINGS[k] === "boolean" ? `<input type="checkbox" data-set="${k}" ${v ? "checked" : ""}>`
+    const input = SETTING_CHOICES[k] ? `<select data-set="${k}">${SETTING_CHOICES[k].map(([o, t]) => `<option value="${o}" ${o === v ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`
+      : typeof DEFAULT_SETTINGS[k] === "boolean" ? `<input type="checkbox" data-set="${k}" ${v ? "checked" : ""}>`
       : typeof DEFAULT_SETTINGS[k] === "number" ? `<input type="number" step="any" data-set="${k}" value="${v}">`
         : `<input type="text" data-set="${k}" value="${esc(v)}" style="width:100%">`;
     return `<div class="field"><label>${label}</label><div>${input} <span class="muted" style="font-size:12px">${hint}</span></div></div>`;
-  }).join("") + `<p class="note">Camera: an ESP32-CAM (or XIAO ESP32-S3 Sense) running the standard <b>CameraWebServer</b> example joins your Wi-Fi or makes its own; enter its stream address above. The ground station keeps the only connection to the camera and shares it with every screen and the recorder.</p>`;
+  }).join("") + `<p class="note">Camera: the Pi program (pi/vio) pushes live video to this computer when its config has <code>live = 1</code> and <code>live_host</code> set to this computer's address: choose "Pi program" above. <code>live_codec</code> (h264 or mjpeg) and <code>live_transport</code> (udp or tcp) are set on the Pi; this screen takes whichever arrives and shows its bit rate, lost frames and jitter under the picture, so the four combinations can be compared in the field. H.264 needs a browser with WebCodecs (Chrome, Edge, Safari 16.4+). An ESP32-CAM running the <b>CameraWebServer</b> example works with "MJPEG stream from a URL". The ground station keeps the only connection to the camera and shares it with every screen and the recorder.</p>`;
 }
 function saveSettings() {
   const vals = {};
   $$("[data-set]").forEach((el) => { const k = el.dataset.set; vals[k] = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value; });
+  if (vals.camera_source && vals.camera_source !== S.settings.camera_source && S.camera && S.camera.status && S.camera.status !== "off")
+    setTimeout(() => cameraAction("start"), 300);   // restart the camera on the new source
   S.settings = { ...S.settings, ...vals };
   store("settings", S.settings);
   if (!wsSend({ type: "settings", values: vals })) $("#set-msg").textContent = "saved in this browser";
@@ -1712,9 +1782,9 @@ function setupUI() {
   $("#btn-photo").onclick = $("#btn-photo2").onclick = () => cameraAction("photo");
   $("#btn-rec").onclick = $("#btn-rec2").onclick = () => cameraAction(S.camera && S.camera.recording ? "rec_stop" : "rec_start");
   $("#btn-cam-start").onclick = () => cameraAction("start");
-  $("#av-climb").onclick = () => sendCmd("avoid climb");
-  $("#av-left").onclick = () => sendCmd("avoid left");
-  $("#av-right").onclick = () => sendCmd("avoid right");
+  $("#av-climb").onclick = () => { noteAvoid("climb"); sendCmd("avoid climb"); };
+  $("#av-left").onclick = () => { noteAvoid("left"); sendCmd("avoid left"); };
+  $("#av-right").onclick = () => { noteAvoid("right"); sendCmd("avoid right"); };
   $("#av-auto").onchange = (e) => { AUTO.on = e.target.checked; toast(AUTO.on ? "Automatic avoidance ON: the ground station sends avoid commands" : "Automatic avoidance off"); };
   $("#btn-cam-stop").onclick = () => cameraAction("stop");
   // console

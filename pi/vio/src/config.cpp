@@ -52,6 +52,14 @@ bool Config::load(const std::string& path, std::string* err) {
     else if (k == "video_width") videoWidth = i;
     else if (k == "video_height") videoHeight = i;
     else if (k == "video_kbps") videoKbps = i;
+    else if (k == "live") live = asBool(v);
+    else if (k == "live_codec") liveCodec = v;
+    else if (k == "live_transport") liveTransport = v;
+    else if (k == "live_host") liveHost = v;
+    else if (k == "live_port") livePort = i;
+    else if (k == "live_fps") liveFps = i;
+    else if (k == "live_jpeg_quality") liveJpegQuality = i;
+    else if (k == "live_key_s") liveKeyS = x;
     else if (k == "record") record = asBool(v);
     else if (k == "record_frames") recordFrames = asBool(v);
     else if (k == "record_dir") recordDir = v;
@@ -81,6 +89,14 @@ bool Config::load(const std::string& path, std::string* err) {
       if (err) *err = path + ":" + std::to_string(n) + ": unknown key '" + k + "'";
       return false;
     }
+  }
+  if (liveCodec != "h264" && liveCodec != "mjpeg") {
+    if (err) *err = path + ": live_codec must be h264 or mjpeg";
+    return false;
+  }
+  if (liveTransport != "udp" && liveTransport != "tcp") {
+    if (err) *err = path + ": live_transport must be udp or tcp";
+    return false;
   }
   return true;
 }

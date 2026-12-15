@@ -1,6 +1,7 @@
 #include "encoder.h"
 
 #ifdef __linux__
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -21,25 +22,36 @@ int xioctl(int fd, unsigned long req, void* arg) {
 }  // namespace
 
 bool H264Encoder::open(int w, int h, int stride, size_t frameBytes, int fps, int kbps, bool dmabuf,
-                       std::string* err) {
+                       std::string* err, VideoCodec codec, int jpegQuality, int keyIntervalFrames) {
   close();
   dmabuf_ = dmabuf;
-  fd_ = ::open("/dev/video11", O_RDWR | O_NONBLOCK | O_CLOEXEC);
+  codec_ = codec;
+  const bool jpeg = codec == VideoCodec::JPEG;
+  const char* dev = jpeg ? "/dev/video31" : "/dev/video11";
+  fd_ = ::open(dev, O_RDWR | O_NONBLOCK | O_CLOEXEC);
   if (fd_ < 0) {
-    if (err) *err = std::string("/dev/video11: ") + std::strerror(errno);
+    if (err) *err = std::string(dev) + ": " + std::strerror(errno);
     return false;
   }
   frameBytes_ = frameBytes;
   v4l2_control c;
-  c.id = V4L2_CID_MPEG_VIDEO_BITRATE;
-  c.value = kbps * 1000;
-  xioctl(fd_, VIDIOC_S_CTRL, &c);
-  c.id = V4L2_CID_MPEG_VIDEO_H264_I_PERIOD;
-  c.value = fps * 2;
-  xioctl(fd_, VIDIOC_S_CTRL, &c);
-  c.id = V4L2_CID_MPEG_VIDEO_REPEAT_SEQ_HEADER;
-  c.value = 1;  // every key frame playable on its own (a crash cuts the file)
-  xioctl(fd_, VIDIOC_S_CTRL, &c);
+  if (jpeg) {
+    c.id = V4L2_CID_JPEG_COMPRESSION_QUALITY;
+    c.value = jpegQuality;
+    xioctl(fd_, VIDIOC_S_CTRL, &c);
+  } else {
+    c.id = V4L2_CID_MPEG_VIDEO_BITRATE;
+    c.value = kbps * 1000;
+    xioctl(fd_, VIDIOC_S_CTRL, &c);
+    // A key frame every 2 s by default; live video wants them more often,
+    // because after a lost frame the picture stays broken until the next one.
+    c.id = V4L2_CID_MPEG_VIDEO_H264_I_PERIOD;
+    c.value = keyIntervalFrames > 0 ? keyIntervalFrames : fps * 2;
+    xioctl(fd_, VIDIOC_S_CTRL, &c);
+    c.id = V4L2_CID_MPEG_VIDEO_REPEAT_SEQ_HEADER;
+    c.value = 1;  // every key frame playable on its own (a crash cuts the file; live joins mid-stream)
+    xioctl(fd_, VIDIOC_S_CTRL, &c);
+  }
 
   v4l2_format f;
   std::memset(&f, 0, sizeof(f));
@@ -61,12 +73,12 @@ bool H264Encoder::open(int w, int h, int stride, size_t frameBytes, int fps, int
   f.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
   f.fmt.pix_mp.width = w;
   f.fmt.pix_mp.height = h;
-  f.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_H264;
+  f.fmt.pix_mp.pixelformat = jpeg ? V4L2_PIX_FMT_JPEG : V4L2_PIX_FMT_H264;
   f.fmt.pix_mp.field = V4L2_FIELD_ANY;
   f.fmt.pix_mp.num_planes = 1;
-  f.fmt.pix_mp.plane_fmt[0].sizeimage = 512 << 10;
+  f.fmt.pix_mp.plane_fmt[0].sizeimage = jpeg ? static_cast<uint32_t>(std::max<size_t>(frameBytes, 512 << 10)) : 512 << 10;
   if (xioctl(fd_, VIDIOC_S_FMT, &f) < 0) {
-    if (err) *err = "encoder: H.264 format refused";
+    if (err) *err = jpeg ? "encoder: JPEG format refused" : "encoder: H.264 format refused";
     close();
     return false;
   }
@@ -236,7 +248,7 @@ void H264Encoder::drain(const std::function<void(const uint8_t*, size_t)>& sink)
 
 #else
 namespace vio {
-bool H264Encoder::open(int, int, int, size_t, int, int, bool, std::string* err) {
+bool H264Encoder::open(int, int, int, size_t, int, int, bool, std::string* err, VideoCodec, int, int) {
   if (err) *err = "no V4L2 encoder on this system";
   return false;
 }
