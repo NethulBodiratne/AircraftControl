@@ -31,6 +31,10 @@ const SIMFIELDS = [
     ["fitEsc", "ESC telemetry (RPM)", "check"], ["detector", "Camera + obstacle detector", "check"],
     ["fitPi", "Pi + camera running VIO (camera navigation)", "check"], ["fitDongle", "Ground dongle: radio link tiers, long range, FTM ranging", "check"],
     ["rssiP0", "Dongle signal at 1 m (dBm; −30 ≈ link to 300 m, −40 ≈ 110 m)", "range", -50, -20, 1], ["ftmRange", "FTM works out to (m)", "range", 30, 300, 10],
+    ["dongleN", "Dongle really at: m north of take-off (not told to the plane)", "range", -150, 150, 5], ["dongleE", "… m east of take-off", "range", -150, 150, 5],
+    ["multipath", "Ground reflections (extra FTM m at low elevation)", "range", 0, 5, 0.5], ["ftmOutliers", "FTM sessions taken off a reflection (%)", "range", 0, 20, 1],
+    ["radioBw", "Channel width (radio_bw)", "select", [0, 1, 2], ["20 MHz only", "40 MHz when strong and FTM no worse", "40 MHz when the link allows"]],
+    ["ftm40Gain", "FTM noise at 40 MHz (× 20 MHz; >1 = worse)", "range", 0.3, 2.5, 0.1],
     ["obstacles", "Obstacles", "select", ["none", "field", "path"], ["none", "around the field", "+ a tree on the climb-out"]]]],
   ["Failures (inject now)", [
     ["fail.imu", "IMU", "check"], ["fail.baro", "Barometer", "check"], ["fail.range", "Rangefinder", "check"],

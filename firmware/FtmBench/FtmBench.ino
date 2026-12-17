@@ -7,11 +7,21 @@
 // while sending telemetry-sized UDP packets at the normal rate, and prints
 // one CSV line per FTM session:
 //
-//   ftm,dist_m,frames_req,period_ms,status,session_ms,dist_est_m,rtt_ns,entries,ping_ms_max
+//   ftm,dist_m,bw_mhz,frames_req,period_ms,status,session_ms,dist_est_m,rtt_ns,entries,ping_ms_max,airtime_pct
 //
 // and every 10 s a summary of the UDP round trip ("$PING" -> dongle -> back):
 //
-//   tlm,dist_m,frames_req,period_ms,pings,lost,rtt_ms_median,rtt_ms_max
+//   tlm,dist_m,bw_mhz,frames_req,period_ms,pings,lost,rtt_ms_median,rtt_ms_max
+//
+// Channel width (the dongle follows the same "$BW,40,seq" line the plane
+// sends in flight): "bw 40" / "bw 20" switch both ends; run the cycle at
+// each width. "bwtime" switches 20 <-> 40 ten times and prints per change
+//
+//   bw,from_mhz,to_mhz,ack_ms,stayed_joined,ping_gap_ms_max,sta_reports
+//
+// i.e. how long the dongle took to answer, whether the plane stayed joined
+// (it should: the station re-negotiates), and the longest gap in pings
+// around the change (the link blip the plane's controller must allow for).
 //
 // What it answers:
 //   * how long a session really takes for each frames x period;
@@ -20,11 +30,14 @@
 //   * the offset to calibrate (dist_est - tape distance);
 //   * whether 8 frames and burst periods below 200 ms or above 1 s are
 //     accepted by this core's ESP-IDF (status / initiateFTM refusing);
-//   * how much FTM delays telemetry (ping times with and without sessions).
+//   * how much FTM delays telemetry (ping times with and without sessions);
+//   * at 20 and at 40 MHz: offset and spread (ftm_off20_m / ftm_off40_m,
+//     ftm_sd20_m / ftm_sd40_m), valid frames, and the cost of a width change.
 // Copy the serial output into a file and keep it with the flight logs.
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <esp_idf_version.h>
+#include <esp_wifi.h>
 
 static const char* kSsid = "AircraftControl-GS";
 static const char* kPass = "flyplane1";
@@ -54,6 +67,13 @@ float gPingMs[256];
 int gPingN = 0, gPingLost = 0;
 float gPingMaxSession = 0.0f;
 uint32_t gNextSummaryMs = 0;
+// Channel width
+uint8_t gBw = 20;
+uint32_t gBwSeq = 0, gBwReqMs = 0, gBwAckMs = 0, gLastPingRxMs = 0, gBwGapMax = 0;
+uint8_t gBwFrom = 20, gBwTo = 20;
+bool gBwWaiting = false, gBwJoinedAll = true;
+int gBwTimeLeft = 0;  // "bwtime": changes still to do
+uint32_t gBwNextMs = 0;
 
 static void onFtm(arduino_event_id_t event, arduino_event_info_t info) {
   (void)event;
@@ -85,6 +105,33 @@ static void next() {
   }
 }
 
+static void requestBw(uint8_t mhz, uint32_t ms) {
+  gBwFrom = gBw;
+  gBwTo = mhz;
+  esp_wifi_set_bandwidth(WIFI_IF_STA, mhz == 40 ? WIFI_BW_HT40 : WIFI_BW_HT20);
+  char p[32];
+  const int n = snprintf(p, sizeof(p), "$BW,%u,%lu\n", mhz, static_cast<unsigned long>(++gBwSeq));
+  gUdp.beginPacket(IPAddress(192, 168, 4, 1), 14560);
+  gUdp.write(reinterpret_cast<const uint8_t*>(p), n);
+  gUdp.endPacket();
+  gBwReqMs = ms;
+  gBwWaiting = true;
+  gBwJoinedAll = true;
+  gBwGapMax = 0;
+}
+
+static void bwReport(uint32_t ms) {
+  // Reported 3 s after the request (to see the whole blip).
+  if (!gBwWaiting || ms - gBwReqMs < 3000) return;
+  gBwWaiting = false;
+  wifi_bandwidth_t now = WIFI_BW_HT20;
+  esp_wifi_get_bandwidth(WIFI_IF_STA, &now);
+  Serial.printf("bw,%u,%u,%ld,%d,%lu,%s\n", gBwFrom, gBwTo, gBwAckMs ? static_cast<long>(gBwAckMs - gBwReqMs) : -1L,
+                gBwJoinedAll ? 1 : 0, static_cast<unsigned long>(gBwGapMax), now == WIFI_BW_HT40 ? "HT40" : "HT20");
+  if (gBwAckMs) gBw = gBwTo;
+  gBwAckMs = 0;
+}
+
 static void sendTelemetry(uint32_t ms) {
   if (ms < gNextTlmMs) return;
   gNextTlmMs = ms + 100;
@@ -114,7 +161,12 @@ static void readPings(uint32_t ms) {
     if (got > 0) {
       buf[got] = '\0';
       unsigned long seq;
-      if (sscanf(buf, "$PING,%lu", &seq) == 1 && seq + 64 > gPingSeq) {
+      unsigned bw;
+      if (sscanf(buf, "$BWACK,%u,%lu", &bw, &seq) == 2) {
+        if (gBwWaiting && seq == gBwSeq && !gBwAckMs) gBwAckMs = ms;
+      } else if (sscanf(buf, "$PING,%lu", &seq) == 1 && seq + 64 > gPingSeq) {
+        if (gBwWaiting && gLastPingRxMs && ms - gLastPingRxMs > gBwGapMax) gBwGapMax = ms - gLastPingRxMs;
+        gLastPingRxMs = ms;
         const float rtt = static_cast<float>(ms - gPingSentMs[seq % 64]);
         if (gPingN < 256) gPingMs[gPingN++] = rtt;
         if (gInSession && rtt > gPingMaxSession) gPingMaxSession = rtt;
@@ -136,7 +188,7 @@ static void summary(uint32_t ms) {
       gPingMs[j] = gPingMs[j - 1];
       gPingMs[j - 1] = t;
     }
-  Serial.printf("tlm,%.1f,%u,%u,%d,%d,%.1f,%.1f\n", gDistM, frames(), periodMs(), gPingN, gPingLost < 0 ? 0 : gPingLost,
+  Serial.printf("tlm,%.1f,%u,%u,%u,%d,%d,%.1f,%.1f\n", gDistM, gBw, frames(), periodMs(), gPingN, gPingLost < 0 ? 0 : gPingLost,
                 gPingN ? gPingMs[gPingN / 2] : -1.0f, gPingN ? gPingMs[gPingN - 1] : -1.0f);
   gPingN = 0;
 }
@@ -146,11 +198,13 @@ void setup() {
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
+  esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);  // the dongle starts at 20 MHz too
   WiFi.onEvent(onFtm, ARDUINO_EVENT_WIFI_FTM_REPORT);
   WiFi.begin(kSsid, kPass, kChannel);
   gUdp.begin(14561);
-  Serial.println(F("# FTM bench: 'd METRES' sets the tape distance, 'run' starts, 'stop' stops"));
-  Serial.println(F("ftm,dist_m,frames_req,period_ms,status,session_ms,dist_est_m,rtt_ns,entries,ping_ms_max"));
+  Serial.println(F("# FTM bench: 'd METRES' sets the tape distance, 'run' starts, 'stop' stops,"));
+  Serial.println(F("# 'bw 20' / 'bw 40' sets the channel width (both ends), 'bwtime' times 10 width changes"));
+  Serial.println(F("ftm,dist_m,bw_mhz,frames_req,period_ms,status,session_ms,dist_est_m,rtt_ns,entries,ping_ms_max,airtime_pct"));
 }
 
 void loop() {
@@ -164,27 +218,42 @@ void loop() {
       if (cmd[0] == 'd' && cmd[1] == ' ') gDistM = atof(cmd + 2);
       else if (!strcmp(cmd, "run")) { gRun = true; gFi = gPi = gDone = 0; }
       else if (!strcmp(cmd, "stop")) gRun = false;
+      else if (!strcmp(cmd, "bw 40")) requestBw(40, millis());
+      else if (!strcmp(cmd, "bw 20")) requestBw(20, millis());
+      else if (!strcmp(cmd, "bwtime")) { gRun = false; gBwTimeLeft = 10; gBwNextMs = millis(); }
       n = 0;
     } else if (n < 31) {
       cmd[n++] = c;
     }
   }
-  if (WiFi.status() != WL_CONNECTED) return;
+  if (WiFi.status() != WL_CONNECTED) {
+    if (gBwWaiting) gBwJoinedAll = false;
+    bwReport(ms);
+    return;
+  }
   sendTelemetry(ms);
   readPings(ms);
+  bwReport(ms);
+  if (gBwTimeLeft > 0 && !gBwWaiting && static_cast<int32_t>(ms - gBwNextMs) >= 0) {
+    --gBwTimeLeft;
+    gBwNextMs = ms + 5000;
+    requestBw(gBw == 40 ? 20 : 40, ms);
+  }
+  if (gBwWaiting) return;  // no FTM across a change
   if (!gRun) return;
   summary(ms);
   if (gInSession) {
     if (gReport) {
       gReport = false;
       gInSession = false;
-      Serial.printf("ftm,%.1f,%u,%u,%u,%lu,%.2f,%.1f,%u,%.0f\n", gDistM, frames(), periodMs(), gStatus,
-                    static_cast<unsigned long>(gEndMs - gStartMs), gDistCm * 0.01f, gRttPs * 0.001f, gEntries,
-                    gPingMaxSession);
+      const uint32_t sms = gEndMs - gStartMs;
+      Serial.printf("ftm,%.1f,%u,%u,%u,%u,%lu,%.2f,%.1f,%u,%.0f,%.2f\n", gDistM, gBw, frames(), periodMs(), gStatus,
+                    static_cast<unsigned long>(sms), gDistCm * 0.01f, gRttPs * 0.001f, gEntries, gPingMaxSession,
+                    sms ? frames() * 0.3f / sms * 100.0f : 0.0f);
       next();
     } else if (ms - gStartMs > 20000) {
       gInSession = false;
-      Serial.printf("ftm,%.1f,%u,%u,timeout,,,,,\n", gDistM, frames(), periodMs());
+      Serial.printf("ftm,%.1f,%u,%u,%u,timeout,,,,,,\n", gDistM, gBw, frames(), periodMs());
       next();
     }
     return;
@@ -201,7 +270,7 @@ void loop() {
   if (WiFi.initiateFTM(frames(), periodMs() / 100)) {
     gInSession = true;
   } else {
-    Serial.printf("ftm,%.1f,%u,%u,refused,,,,,\n", gDistM, frames(), periodMs());
+    Serial.printf("ftm,%.1f,%u,%u,%u,refused,,,,,,\n", gDistM, gBw, frames(), periodMs());
     gDone = kSessionsEach - 1;
     next();
   }

@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "core/flight_controller.h"
+#include "link/dongle_glue.h"
 #include "link/radio_link.h"
 #include "link/telemetry.h"
 
@@ -32,7 +33,22 @@ struct RadioSim {
   bool heardEver = false;
   float ftmMaxRange = 150.0f;
   float lastValidPct = 0.0f, lastScatter = NAN;
-  uint32_t sessions = 0, sessionsOk = 0;
+  uint32_t sessions = 0, sessionsOk = 0, sessionsTainted = 0;
+  // Channel width: the plane's controller and the dongle (access point).
+  radio::BandwidthController bwc;
+  radio::AcquireTimer acq;
+  uint8_t apBw = 0;            // the dongle's width
+  bool apPending = false;      // a change is being applied on the dongle
+  uint8_t apReq = 0;
+  bool apAck = false;          // answer the plane once applied
+  uint32_t apApplyMs = 0, outageUntilMs = 0, keepMs = 0;
+  uint8_t sessBw = 0;
+  // Error model options (radio_config)
+  float mpAmp = 0.0f;          // ground reflections: extra range at low elevation, m
+  float outlierPct = 0.0f;     // sessions far too long (a reflection taken for the direct path), %
+  float ftm40Gain = 0.6f;      // FTM noise at 40 MHz relative to 20 MHz
+  float bias40 = 0.5f;         // offset at 40 MHz (uncalibrated)
+  uint32_t swMinMs = 150, swMaxMs = 900;  // dongle's width change: link blip
   float gauss() {
     float a = 0.0f;
     for (int i = 0; i < 6; ++i) {
@@ -66,10 +82,12 @@ inline int step(RadioSim& r, fc::FlightController& fc, uint32_t now_ms, float sl
     const float rssi = rssi_mean_dbm - bankLoss + 4.0f * r.gauss();
     // Packet survives: sure above -85 dBm, never below -95 (long-range mode
     // gains about 6 dB of sensitivity).
-    const float margin = rssi + (lrOn ? 6.0f : 0.0f);
+    // 40 MHz spreads the power: ~3 dB less margin.
+    const bool wide = r.apBw && r.bwc.bw() == radio::BW_40;
+    const float margin = rssi + (lrOn ? 6.0f : 0.0f) - (wide ? 3.0f : 0.0f);
     // Half the packets arrive at the sensitivity, none 5 dB below it.
     const float p = fminf(fmaxf((margin - radio::kSensNormalDbm + 5.0f) / 10.0f, 0.0f), 1.0f);
-    if (r.uni() < p) {
+    if (now_ms >= r.outageUntilMs && r.uni() < p) {
       r.lq.onRx(now_ms, static_cast<int8_t>(fmaxf(fminf(rssi, -1.0f), -127.0f)));
       r.lq.onHeartbeat(now_ms, r.hbSeq);
       r.lastHeardMs = now_ms;
@@ -102,6 +120,34 @@ inline int step(RadioSim& r, fc::FlightController& fc, uint32_t now_ms, float sl
       fc.pushRange(m);
     }
   }
+  // Channel width. The plane decides; a request reaches the dongle only
+  // while the link holds; the dongle applies it after a short blip and
+  // answers. The dongle drops back to 20 MHz on its own when it stops
+  // hearing the plane; the plane repeats its width every 3 s.
+  const bool linkUp = r.heardEver && (now_ms - r.lastHeardMs) < 500;
+  {
+    radio::BwContext bc;
+    radio::fillBwContext(bc, fc, now_ms, r.lq, r.heardEver && (now_ms - r.lastHeardMs) < 1000);
+    int req = r.bwc.update(bc, r.ftm);
+    if (req < 0 && !r.bwc.switching() && now_ms >= r.keepMs) {
+      r.keepMs = now_ms + 3000;
+      if (r.apBw != r.bwc.bw()) req = r.bwc.bw();
+    }
+    if (req >= 0 && linkUp && !r.apPending) {
+      r.apPending = true;
+      r.apReq = static_cast<uint8_t>(req);
+      r.apAck = r.bwc.switching();
+      const uint32_t d = r.swMinMs + static_cast<uint32_t>(r.uni() * (r.swMaxMs - r.swMinMs));
+      r.apApplyMs = now_ms + d;
+      if (r.apReq != r.apBw) r.outageUntilMs = now_ms + d;  // renegotiation
+    }
+    if (r.apPending && now_ms >= r.apApplyMs) {
+      r.apPending = false;
+      r.apBw = r.apReq;
+      if (r.apAck && now_ms >= r.outageUntilMs) r.bwc.onAck(now_ms, r.apBw);
+    }
+    if (r.apBw && r.heardEver && now_ms - r.lastHeardMs > 1500) r.apBw = 0;  // dongle's own fall-back
+  }
   // FTM sessions.
   r.bias += (0.0f - r.bias) * 0.002f + 0.03f * r.gauss();  // ~1 m, wandering over tens of seconds
   if (r.sess) {
@@ -112,54 +158,47 @@ inline int step(RadioSim& r, fc::FlightController& fc, uint32_t now_ms, float sl
     if (now_ms >= r.sessEnd) {
       r.sess = false;
       ++r.sessions;
-      const bool ok = r.heardEver && (now_ms - r.lastHeardMs) < 500 && r.sessTruth < r.ftmMaxRange && !r.lq.longRange();
-      uint8_t valid = 0;
-      float scatter = NAN;
-      if (ok) {
-        const float vf = fminf(fmaxf(0.84f + 0.08f * r.gauss(), 0.3f), 1.0f);
-        valid = static_cast<uint8_t>(r.ch.frames * vf);
-        scatter = 2.0f * (0.8f + 0.2f * r.uni());  // per-frame spread, m
-        const radio::FtmRange fr = radio::ftmToRange(r.sessStart, now_ms,
-                                                     (r.sessTruth + r.bias + scatter / sqrtf(fmaxf(valid, 1)) * r.gauss()) * 100.0f,
-                                                     valid, scatter);
-        fc::RangeMeas m;
-        memset(&m, 0, sizeof(m));
-        m.kind = 1;
-        m.t_us = fr.tMidMs * 1000u;
-        m.range = fr.range;
-        m.sd = fr.sd;
-        fc.pushRange(m);
-        ++r.sessionsOk;
-        r.lastValidPct = 100.0f * valid / r.ch.frames;
-        r.lastScatter = scatter;
+      // A session that overlapped a change of width is thrown away.
+      if (r.bwc.tainted(r.sessStart, now_ms)) {
+        ++r.sessionsTainted;
+      } else {
+        const bool ok = r.heardEver && (now_ms - r.lastHeardMs) < 500 && r.sessTruth < r.ftmMaxRange &&
+                        !r.lq.longRange() && r.apBw == r.sessBw;
+        uint8_t valid = 0;
+        float scatter = NAN;
+        if (ok) {
+          const bool w = r.sessBw != 0;
+          const float vf = fminf(fmaxf(0.84f + 0.08f * r.gauss(), 0.3f), 1.0f);
+          valid = static_cast<uint8_t>(r.ch.frames * vf);
+          scatter = 2.0f * (0.8f + 0.2f * r.uni()) * (w ? r.ftm40Gain : 1.0f);  // per-frame spread, m
+          // Ground reflections lengthen the measured path most at low
+          // elevation, varying with range (the bounce goes in and out of
+          // phase); 40 MHz separates them a little better.
+          const fc::Params& pp = fc.params();
+          const float dz = fc.status().altitude_m - pp.anchor_up_m;
+          const float el = asinf(fminf(fmaxf(dz / fmaxf(r.sessTruth, 1.0f), -1.0f), 1.0f)) * 57.29578f;
+          const float mp = r.mpAmp * expf(-fabsf(el) / 8.0f) * (0.6f + 0.4f * sinf(r.sessTruth / 7.0f)) * (w ? 0.7f : 1.0f);
+          float meas = r.sessTruth + r.bias + (w ? r.bias40 : 0.0f) + mp + scatter / sqrtf(fmaxf(valid, 1)) * r.gauss();
+          if (r.outlierPct > 0.0f && r.uni() * 100.0f < r.outlierPct) meas += 5.0f + 10.0f * r.uni();
+          const radio::FtmRange fr = radio::ftmToRange(r.sessStart, now_ms, meas * 100.0f, valid, scatter);
+          fc.pushRange(radio::ftmMeas(pp, fr, r.sessBw));
+          ++r.sessionsOk;
+          r.lastValidPct = 100.0f * valid / r.ch.frames;
+          r.lastScatter = scatter;
+        }
+        r.ftm.report(now_ms, ok, r.ch.frames, valid, now_ms - r.sessStart, scatter, r.sessBw);
       }
-      r.ftm.report(now_ms, ok, r.ch.frames, valid, now_ms - r.sessStart, scatter);
     }
   }
   if (!r.sess) {
-    const fc::Params& p = fc.params();
-    const fc::NavOutput& n = fc.nav();
-    const FcStatus& st = fc.status();
     radio::FtmContext c;
-    memset(&c, 0, sizeof(c));
-    c.nowMs = now_ms;
-    c.mode = static_cast<uint8_t>(p.ftm_mode + 0.5f);
-    c.fixedFrames = static_cast<uint8_t>(p.ftm_frames);
-    c.fixedPeriodMs = static_cast<uint16_t>(p.ftm_period_ms);
-    c.airtimePct = p.ftm_airtime_pct;
-    c.tier = r.lq.tier();
-    c.longRange = r.lq.longRange();
-    c.connected = r.heardEver && (now_ms - r.lastHeardMs) < 1000;
-    c.cmdPending = cmd_pending;
-    c.powerSave = p.power_save > 0.5f;
-    c.armed = st.phase >= FC_PHASE_ARMING && st.phase != FC_PHASE_LANDED;
-    c.vioOk = n.mode == fc::NAV_VIO;
-    c.posSd = n.posSd;
-    c.horiz = sqrtf((n.pN - p.anchor_n_m) * (n.pN - p.anchor_n_m) + (n.pE - p.anchor_e_m) * (n.pE - p.anchor_e_m));
-    c.height = st.altitude_m - p.anchor_up_m;
+    radio::fillFtmContext(c, fc, now_ms, r.lq.tier(), r.lq.longRange(),
+                          r.heardEver && (now_ms - r.lastHeardMs) < 1000, cmd_pending,
+                          fc.params().power_save > 0.5f, r.acq, r.bwc.pauseFtm(now_ms));
     r.ch = r.ftm.next(c);
     if (r.ch.run) {
       r.sess = true;
+      r.sessBw = r.bwc.bw();
       r.midTaken = false;
       r.sessStart = now_ms;
       const uint32_t dur = (r.ch.frames <= 24 ? 4u : 8u) * r.ch.period100ms * 100u;
@@ -186,6 +225,10 @@ inline void lnkInfo(const RadioSim& r, fc::FlightController& fc, uint32_t now, t
   li.range = n.range;
   li.rangeSrc = n.rangeSrc;
   li.rangeAgeMs = n.rangeAgeMs;
+  li.bw = r.bwc.bw() ? 40 : 20;
+  li.bwReason = r.bwc.reason();
+  li.bwSwitching = r.bwc.switching() ? 1 : 0;
+  tlm::fillDongle(li, n);
 }
 
 }  // namespace radiosim

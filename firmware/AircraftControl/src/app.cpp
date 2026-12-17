@@ -771,6 +771,12 @@ void pollTelemetry() {
       n = tlm::encodeLnk(buf, sizeof(buf), s, li);
       break;
     }
+    case tlm::MSG_DLC: {
+      tlm::DlcInfo d;
+      radio::fillDlc(d, gFc);
+      n = tlm::encodeDlc(buf, sizeof(buf), s, d);
+      break;
+    }
 #endif
     default: break;
   }
@@ -1116,6 +1122,10 @@ void handleCommand(char* line) {
 }
 
 void dispatchLine(char* line) {
+#if HAS_DONGLE_LINK
+  // The dongle's own answers ($BWACK: channel width) stop here.
+  if (dongle::handleLine(line, millis())) return;
+#endif
   if (line[0] == '$') handleGcsLine(line);  // ground-station frame
   else handleCommand(line);                 // typed console command
 }
@@ -1574,6 +1584,8 @@ void loop() {
     static uint32_t lastProfileMs = 0;
     const tlm::Profile base = (gIdle || gPowerSave) ? tlm::PROFILE_SAVE : gBaseProfile;
     const tlm::Profile want = dongle::service(millis(), gFc, base, gPowerSave || gIdle, false);
+    // A line for the dongle itself (channel width), sent straight away.
+    if (const char* ctl = dongle::takeCtl()) sendTelemetryFrame(ctl, strlen(ctl), true);
     if (millis() - lastProfileMs >= 250) {
       lastProfileMs = millis();
       gTlmSched.setProfile(want);

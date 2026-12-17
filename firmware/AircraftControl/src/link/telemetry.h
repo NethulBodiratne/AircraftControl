@@ -115,7 +115,40 @@ struct LnkInfo {
   float range;         // m, last range used by the navigation (0 = none)
   uint8_t rangeSrc;    // 0 none, 1 FTM, 2 RSSI, 3 RSSI/link-loss lower bound
   uint32_t rangeAgeMs;
+  // Channel width (radio::BandwidthController)
+  uint8_t bw;          // 20 or 40 MHz
+  uint8_t bwReason;    // radio::BwReason
+  uint8_t bwSwitching; // 1 = a change is under way (FTM paused)
+  // The ground dongle, found again every flight (nav_filter.h, DongleState)
+  uint8_t dlState;     // 0 none, 1 ground ring, 2 acquiring bearing, 3 located
+  float dlN, dlE, dlSd;// m from the take-off point; 1-sigma
+  float dlR0;          // m, ground ring radius (0 = none)
+  uint8_t dlCands, dlClusters;
+  float dlLeadPct;     // weight of the leading cluster, %
+  uint8_t dlRechecks;
 };
+// Copies the navigation's dongle fields into an LnkInfo.
+template <class Nav>
+inline void fillDongle(LnkInfo& li, const Nav& n) {
+  li.dlState = n.dlState;
+  li.dlN = n.dlN;
+  li.dlE = n.dlE;
+  li.dlSd = n.dlSd;
+  li.dlR0 = n.dlR0;
+  li.dlCands = n.dlCands;
+  li.dlClusters = n.dlClusters;
+  li.dlLeadPct = n.dlLeadW * 100.0f;
+  li.dlRechecks = n.dlRechecks;
+}
+// Candidate dongle positions while the bearing is unresolved (DLC
+// message): up to kDlcMax, strongest first.
+constexpr int kDlcMax = 12;
+struct DlcInfo {
+  uint8_t n;
+  float cN[kDlcMax], cE[kDlcMax];
+  uint8_t wPct[kDlcMax];
+};
+size_t encodeDlc(char* buf, size_t cap, const FcStatus& s, const DlcInfo& d);
 size_t encodeLnk(char* buf, size_t cap, const FcStatus& s, const LnkInfo& l);
 size_t encodeEvt(char* buf, size_t cap, uint32_t timeMs, uint8_t level,
                  const char* text);
@@ -124,7 +157,7 @@ size_t encodeAck(char* buf, size_t cap, const char* cmd, bool ok, const char* te
 // Telemetry messages in priority order (the scheduler favours earlier ones
 // when several are due at once).
 enum MsgId { MSG_SYS = 0, MSG_ATT, MSG_ALT, MSG_OUT, MSG_IMU, MSG_RC, MSG_SEN, MSG_CAL, MSG_SPD, MSG_RED, MSG_TKO,
-             MSG_NAV, MSG_PI, MSG_LNK, MSG_COUNT };
+             MSG_NAV, MSG_PI, MSG_LNK, MSG_DLC, MSG_COUNT };
 
 // Rate profiles: a 57600-baud telemetry radio carries ~5.7 kB/s, USB much
 // more. "Radio" uses about 2 kB/s so commands and events always fit.

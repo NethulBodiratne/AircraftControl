@@ -49,7 +49,14 @@ def main():
         mtype, data = protocol.parse_line(line)
         got[mtype] = data
     check(set(got) == {"ATT", "IMU", "ALT", "SEN", "OUT", "SYS", "RC", "EVT",
-                       "ACK", "CAL", "SPD", "RED", "TKO", "NAV", "PI"}, f"message set {sorted(got)}")
+                       "ACK", "CAL", "SPD", "RED", "TKO", "NAV", "PI", "LNK", "DLC"}, f"message set {sorted(got)}")
+    lk = got["LNK"]
+    check(lk["tier"] == 1 and lk["rssi"] == -78 and lk["reason"] == 12 and lk["range"] == 84.5 and lk["bw"] == 40 and
+          lk["bw_reason"] == 2 and lk["dl_st"] == 2 and lk["dl_n"] == -35.2 and lk["dl_e"] == 30.4 and
+          lk["dl_sd"] == 6.3 and lk["dl_r0"] == 46.1 and lk["dl_cands"] == 9 and lk["dl_clusters"] == 2 and
+          lk["dl_lead"] == 64 and lk["dl_rechecks"] == 1, f"LNK {lk}")
+    dl = [float(x) for x in got["DLC"]["raw"]]
+    check(dl[1] == 2 and dl[2:5] == [-35, 30, 64] and dl[5:8] == [12, -44, 33], f"DLC {dl}")
     nv = got["NAV"]
     check(nv["mode"] == 1 and nv["pn"] == -123.4 and nv["pe"] == 56.7 and nv["wn"] == 2.5 and
           nv["vio_hdg_off"] == 28.6 and nv["vio_scale"] == 1.023 and nv["pos_sd"] == 7.8 and

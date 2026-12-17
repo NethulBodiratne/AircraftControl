@@ -109,7 +109,9 @@
   X(EV_LINK_RECOVER, 2, "LINK LOST while hand-flown: climbing and heading home, waiting s") \
   X(EV_LINK_BACK, 0, "link back: still heading home; take control again, or it orbits and lands") \
   X(EV_LINK_GIVE_UP, 2, "link not back: failsafe landing") \
-  X(EV_HOME_DOUBT, 1, "flying home but the radio range grows: position doubtful, holding here")
+  X(EV_HOME_DOUBT, 1, "flying home but the radio range grows: position doubtful, holding here") \
+  X(EV_DONGLE_LOCK, 0, "ground dongle located, m from the take-off point") \
+  X(EV_DONGLE_RECHECK, 1, "ground dongle position doubted: finding it again")
 
 namespace fc {
 

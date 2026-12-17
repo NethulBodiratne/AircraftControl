@@ -130,6 +130,9 @@ const float FtmController::kExchangeMs = 0.3f;
 
 FtmController::FtmController()
     : validFrac_(0.8f), scatter_(NAN), msPerBurst_(1.0f), fails_(0), backoffUntilMs_(0), candSet_(false) {
+  validBw_[0] = validBw_[1] = 0.8f;
+  scatBw_[0] = scatBw_[1] = NAN;
+  nBw_[0] = nBw_[1] = 0;
   last_.run = false;
   last_.frames = 32;
   last_.period100ms = 2;
@@ -148,8 +151,11 @@ uint32_t FtmController::sessionMs(uint8_t frames, uint8_t period100ms) const {
 }
 
 void FtmController::report(uint32_t nowMs, bool ok, uint8_t requested, uint8_t valid, uint32_t durationMs,
-                           float scatterM) {
+                           float scatterM, uint8_t bw) {
+  const int b = bw & 1;
+  if (nBw_[b] < 65535) ++nBw_[b];
   if (!ok || valid == 0) {
+    validBw_[b] += (0.0f - validBw_[b]) * 0.3f;
     ++fails_;
     // Step down at once (the next decision uses fewer frames), and after
     // three failures in a row wait 5 s before trying again.
@@ -162,7 +168,12 @@ void FtmController::report(uint32_t nowMs, bool ok, uint8_t requested, uint8_t v
     return;
   }
   fails_ = 0;
-  if (requested > 0) validFrac_ += (static_cast<float>(valid) / requested - validFrac_) * 0.3f;
+  if (requested > 0) {
+    validFrac_ += (static_cast<float>(valid) / requested - validFrac_) * 0.3f;
+    validBw_[b] += (static_cast<float>(valid) / requested - validBw_[b]) * 0.3f;
+  }
+  if (scatterM == scatterM && scatterM >= 0.0f)
+    scatBw_[b] = (scatBw_[b] == scatBw_[b]) ? scatBw_[b] + (scatterM - scatBw_[b]) * 0.3f : scatterM;
   if (scatterM == scatterM && scatterM >= 0.0f) scatter_ = (scatter_ == scatter_) ? scatter_ + (scatterM - scatter_) * 0.3f : scatterM;
   // Learn the real session length relative to the model.
   const uint32_t model = sessionMs(last_.frames, last_.period100ms);
@@ -184,6 +195,7 @@ FtmChoice FtmController::next(const FtmContext& c) {
   if (c.mode == 0) { last_ = ch; return ch; }
   if (!c.connected || c.longRange || c.tier >= TIER_SLIM) { ch.reason = FTM_R_NOLINK; last_ = ch; return ch; }
   if (c.cmdPending) { ch.reason = FTM_R_COMMAND; last_ = ch; return ch; }
+  if (c.bwPause) { ch.reason = FTM_R_BWSWITCH; last_ = ch; return ch; }
   if (static_cast<int32_t>(c.nowMs - backoffUntilMs_) < 0) { ch.reason = FTM_R_BACKOFF; last_ = ch; return ch; }
 
   uint8_t frames;
@@ -200,9 +212,12 @@ FtmChoice FtmController::next(const FtmContext& c) {
     float budget = c.airtimePct;
     reason = FTM_R_NEED_HIGH;
     uint8_t wantPeriod = 2;  // 200 ms between bursts: freshest data
-    if (!c.armed) { budget = 0.5f; wantPeriod = 10; reason = FTM_R_GROUND; }
+    // On the ground: long sessions (64 frames, 4 s) for the ring to the
+    // dongle. Finding the dongle's bearing: short sessions, back to back.
+    if (!c.armed) { budget = 0.5f; wantPeriod = 5; reason = FTM_R_GROUND; }
+    else if (c.acquire) { wantPeriod = 2; reason = FTM_R_ACQUIRE; }
     else if (c.vioOk && c.posSd < 5.0f) { wantPeriod = 5; reason = FTM_R_NEED_LOW; }
-    if (c.armed && c.height > 3.0f && c.horiz < 0.7f * c.height) {
+    if (c.armed && c.height > 3.0f && c.horiz >= 0.0f && c.horiz < 0.7f * c.height) {
       // Nearly overhead: a range says little about horizontal position.
       wantPeriod = 10;
       reason = FTM_R_OVERHEAD;
@@ -215,7 +230,8 @@ FtmChoice FtmController::next(const FtmContext& c) {
     // are fine with fewer (less airtime, same information per second).
     int target = 2;  // 32
     if (validFrac_ < 0.6f || (scatter_ == scatter_ && scatter_ > 3.0f)) { target = 3; if (reason == FTM_R_NEED_HIGH) reason = FTM_R_QUALITY; }
-    else if (reason == FTM_R_NEED_LOW || reason == FTM_R_OVERHEAD || reason == FTM_R_GROUND) target = 0;
+    else if (reason == FTM_R_GROUND) target = 3;
+    else if (reason == FTM_R_NEED_LOW || reason == FTM_R_OVERHEAD || reason == FTM_R_ACQUIRE) target = 0;
     int k = target;
     for (; k > 0; --k) {
       const float pct = kFrames[k] * kExchangeMs / static_cast<float>(sessionMs(kFrames[k], period)) * 100.0f;
@@ -254,6 +270,115 @@ FtmChoice FtmController::next(const FtmContext& c) {
   candSet_ = false;
   last_ = ch;
   return ch;
+}
+
+// ---------------------------------------------------------------------------
+BandwidthController::BandwidthController()
+    : cur_(BW_20), target_(BW_20), state_(0), reqMs_(0), settleUntilMs_(0), lastChangeStartMs_(0),
+      lastChangeEndMs_(0), goodSinceMs_(0), upMs_(0), blockUntilMs_(0), backoffMs_(0), goodTiming_(false),
+      reason_(BW_R_WAIT), seq_(0), switches_(0), fallbacks_(0) {}
+
+int BandwidthController::request(uint32_t nowMs, Bw to) {
+  target_ = to;
+  state_ = 1;
+  reqMs_ = nowMs;
+  lastChangeStartMs_ = nowMs;
+  lastChangeEndMs_ = nowMs + th.ackTimeoutMs + th.settleMs;
+  ++seq_;
+  return to;
+}
+
+void BandwidthController::onAck(uint32_t nowMs, uint8_t bw) {
+  if (state_ != 1 || (bw & 1) != target_) return;
+  if (cur_ != target_) ++switches_;
+  cur_ = target_;
+  state_ = 2;
+  settleUntilMs_ = nowMs + th.settleMs;
+  lastChangeEndMs_ = settleUntilMs_;
+  if (cur_ == BW_40) upMs_ = nowMs;
+}
+
+bool BandwidthController::pauseFtm(uint32_t nowMs) const {
+  if (state_ == 1) return true;
+  return state_ == 2 && static_cast<int32_t>(nowMs - settleUntilMs_) < 0;
+}
+
+bool BandwidthController::tainted(uint32_t startMs, uint32_t endMs) const {
+  if (lastChangeStartMs_ == 0) return false;
+  return static_cast<int32_t>(endMs - lastChangeStartMs_) >= 0 &&
+         static_cast<int32_t>(startMs - lastChangeEndMs_) <= 0;
+}
+
+int BandwidthController::update(const BwContext& c, const FtmController& ftm) {
+  const uint32_t now = c.nowMs;
+  if (state_ == 2 && static_cast<int32_t>(now - settleUntilMs_) >= 0) state_ = 0;
+  if (state_ == 1) {
+    if (now - reqMs_ < th.ackTimeoutMs) return -1;
+    // No answer. Going up: give up and go back to 20 MHz (the dongle falls
+    // back by itself when it stops hearing us). Going down: assume done.
+    state_ = 2;
+    settleUntilMs_ = now + th.settleMs;
+    lastChangeEndMs_ = settleUntilMs_;
+    if (target_ == BW_40 || cur_ == BW_40) {
+      reason_ = BW_R_NOACK;
+      ++fallbacks_;
+      backoffMs_ = backoffMs_ ? (backoffMs_ * 2 > th.backoffMaxMs ? th.backoffMaxMs : backoffMs_ * 2) : th.backoffMs;
+      blockUntilMs_ = now + backoffMs_;
+      cur_ = BW_20;
+      target_ = BW_20;
+      return BW_20;  // say it once more; harmless if already there
+    }
+    cur_ = BW_20;
+    return -1;
+  }
+  const bool linkOk = c.connected && !c.longRange && c.tier == TIER_GOOD;
+  // FTM at 40 MHz no better than at 20 (mode 1 only): enough sessions at
+  // both widths, and more spread or many invalid frames at 40.
+  bool ftm40Poor = false;
+  if (c.mode == 1 && ftm.sessionsBw(1) >= 3) {
+    if (ftm.validFracBw(1) < 0.5f) ftm40Poor = true;
+    const float s20 = ftm.scatterBw(0), s40 = ftm.scatterBw(1);
+    if (ftm.sessionsBw(0) >= 3 && s20 == s20 && s40 == s40 && s40 > th.ftmWorse * s20) ftm40Poor = true;
+  }
+  if (cur_ == BW_40) {
+    if (state_ != 0) return -1;
+    uint8_t why = 0;
+    if (c.mode == 0) why = BW_R_OFF;
+    else if (!linkOk) why = BW_R_LINK;
+    else if (c.rssi != 127 && c.rssi < th.downDbm) why = BW_R_WEAK;
+    else if (c.loss > th.downLoss) why = BW_R_LOSS;
+    else if (ftm40Poor) why = BW_R_FTM;
+    if (!why) { reason_ = BW_R_UP; return -1; }
+    reason_ = why;
+    if (why != BW_R_OFF) {
+      ++fallbacks_;
+      // Fell back soon after going up: wait longer next time.
+      const bool soon = now - upMs_ < 60000u;
+      backoffMs_ = (soon && backoffMs_) ? (backoffMs_ * 2 > th.backoffMaxMs ? th.backoffMaxMs : backoffMs_ * 2)
+                                        : th.backoffMs;
+      blockUntilMs_ = now + (why == BW_R_FTM ? th.backoffMaxMs : backoffMs_);
+    }
+    goodTiming_ = false;
+    return request(now, BW_20);
+  }
+  // At 20 MHz: go up only on a strong, clean link held for upHoldMs.
+  if (state_ != 0) return -1;
+  if (c.mode == 0) { reason_ = BW_R_OFF; goodTiming_ = false; return -1; }
+  if (c.handFlown) { reason_ = BW_R_MANUAL; goodTiming_ = false; return -1; }
+  const bool strong = linkOk && c.rssi != 127 && c.rssi >= th.upDbm && c.loss <= th.upLoss && !ftm40Poor;
+  if (!strong) {
+    goodTiming_ = false;
+    if (reason_ == BW_R_UP || reason_ == BW_R_OFF || reason_ == BW_R_MANUAL) reason_ = BW_R_WAIT;
+    return -1;
+  }
+  if (static_cast<int32_t>(now - blockUntilMs_) < 0 && blockUntilMs_ != 0) { reason_ = BW_R_BACKOFF; return -1; }
+  if (!goodTiming_) { goodTiming_ = true; goodSinceMs_ = now; }
+  if (now - goodSinceMs_ < th.upHoldMs) { reason_ = BW_R_WAIT; return -1; }
+  goodTiming_ = false;
+  reason_ = BW_R_UP;
+  // A long, quiet stretch at 40 MHz earlier resets the back-off.
+  if (upMs_ && now - upMs_ > 300000u) backoffMs_ = 0;
+  return request(now, BW_40);
 }
 
 float lostLinkMinRange(float p0Dbm, float n, bool longRange) {

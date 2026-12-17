@@ -401,6 +401,12 @@ EXPORT int fc_tlm(int msg, float cpuPct) {
       radiosim::lnkInfo(gRadio, gFc, st.time_ms, li);
       return static_cast<int>(tlm::encodeLnk(gIo, c, st, li));
     }
+    case tlm::MSG_DLC: {
+      if (!gRadio.on) return 0;
+      tlm::DlcInfo d;
+      radio::fillDlc(d, gFc);
+      return static_cast<int>(tlm::encodeDlc(gIo, c, st, d));
+    }
     default: return 0;
   }
 }
@@ -445,7 +451,9 @@ EXPORT int fc_pi_state(int what) {
 }
 
 // Navigation output for the simulator's own checks: 0 mode, 1 pN, 2 pE,
-// 3 posSd, 4 va, 5 wN, 6 wE, 7 range, 8 rangeSrc, 9 cdAir.
+// 3 posSd, 4 va, 5 wN, 6 wE, 7 range, 8 rangeSrc, 9 cdAir, 10 dongle state,
+// 11 dongle N, 12 dongle E, 13 dongle sd, 14 ring r0, 15 candidates,
+// 16 clusters, 17 leading weight, 18 re-checks.
 EXPORT float fc_nav_at(int i) {
   const fc::NavOutput& n = gFc.nav();
   switch (i) {
@@ -459,6 +467,15 @@ EXPORT float fc_nav_at(int i) {
     case 7: return n.range;
     case 8: return static_cast<float>(n.rangeSrc);
     case 9: return n.cdAir;
+    case 10: return static_cast<float>(n.dlState);
+    case 11: return n.dlN;
+    case 12: return n.dlE;
+    case 13: return n.dlSd;
+    case 14: return n.dlR0;
+    case 15: return static_cast<float>(n.dlCands);
+    case 16: return static_cast<float>(n.dlClusters);
+    case 17: return n.dlLeadW;
+    case 18: return static_cast<float>(n.dlRechecks);
     default: return 0.0f;
   }
 }
@@ -474,6 +491,19 @@ EXPORT void fc_radio_enable(int on, float ftm_max_range_m, int seed) {
   gRadio.seed = static_cast<uint32_t>(seed) * 2654435761u + 1u;
 }
 
+// Error model and channel width (radio_sim.h): ground reflections (m),
+// outlier sessions (%), FTM noise at 40 MHz relative to 20, 40 MHz offset
+// (m), the width change's link blip (ms).
+EXPORT void fc_radio_config(float mp_amp_m, float outlier_pct, float ftm40_gain, float bias40_m, int sw_min_ms,
+                            int sw_max_ms) {
+  gRadio.mpAmp = mp_amp_m;
+  gRadio.outlierPct = outlier_pct;
+  gRadio.ftm40Gain = ftm40_gain;
+  gRadio.bias40 = bias40_m;
+  gRadio.swMinMs = static_cast<uint32_t>(sw_min_ms);
+  gRadio.swMaxMs = static_cast<uint32_t>(sw_max_ms > sw_min_ms ? sw_max_ms : sw_min_ms + 1);
+}
+
 EXPORT int fc_radio_step(uint32_t now_ms, float slant_m, float rssi_mean_dbm, float roll_rad) {
   int lr = 0;
   const int heard = radiosim::step(gRadio, gFc, now_ms, slant_m, rssi_mean_dbm, roll_rad, false, &lr);
@@ -481,7 +511,9 @@ EXPORT int fc_radio_step(uint32_t now_ms, float slant_m, float rssi_mean_dbm, fl
 }
 
 // 0 sessions, 1 sessions ok, 2 session running, 3 session start ms,
-// 4 session end ms (planned).
+// 4 session end ms (planned), 5 channel width (20/40), 6 width reason,
+// 7 width switches, 8 fall-backs, 9 sessions thrown away, 10 the dongle's
+// own width, 11 width changing, 12 session width.
 EXPORT float fc_radio_at(int i) {
   switch (i) {
     case 0: return static_cast<float>(gRadio.sessions);
@@ -489,6 +521,14 @@ EXPORT float fc_radio_at(int i) {
     case 2: return gRadio.sess ? 1.0f : 0.0f;
     case 3: return static_cast<float>(gRadio.sessStart);
     case 4: return static_cast<float>(gRadio.sessEnd);
+    case 5: return gRadio.bwc.bw() ? 40.0f : 20.0f;
+    case 6: return static_cast<float>(gRadio.bwc.reason());
+    case 7: return static_cast<float>(gRadio.bwc.switches());
+    case 8: return static_cast<float>(gRadio.bwc.fallbacks());
+    case 9: return static_cast<float>(gRadio.sessionsTainted);
+    case 10: return gRadio.apBw ? 40.0f : 20.0f;
+    case 11: return gRadio.bwc.switching() ? 1.0f : 0.0f;
+    case 12: return gRadio.sessBw ? 40.0f : 20.0f;
     default: return 0.0f;
   }
 }

@@ -492,6 +492,32 @@ size_t encodeLnk(char* buf, size_t cap, const FcStatus& s, const LnkInfo& l) {
   w.addFloat(l.range, 1);
   w.addUInt(l.rangeSrc);
   w.addUInt(l.rangeAgeMs > 99999u ? 99999u : l.rangeAgeMs);
+  w.addUInt(l.bw);
+  w.addUInt(l.bwReason);
+  w.addUInt(l.bwSwitching);
+  w.addUInt(l.dlState);
+  w.addFloat(l.dlN, 1);
+  w.addFloat(l.dlE, 1);
+  w.addFloat(l.dlSd, 1);
+  w.addFloat(l.dlR0, 1);
+  w.addUInt(l.dlCands);
+  w.addUInt(l.dlClusters);
+  w.addFloat(l.dlLeadPct, 0);
+  w.addUInt(l.dlRechecks);
+  return w.finish();
+}
+
+size_t encodeDlc(char* buf, size_t cap, const FcStatus& s, const DlcInfo& d) {
+  FrameWriter w(buf, cap);
+  w.begin("DLC");
+  w.addUInt(s.time_ms);
+  const int n = d.n > kDlcMax ? kDlcMax : d.n;
+  w.addUInt(static_cast<uint32_t>(n));
+  for (int i = 0; i < n; ++i) {
+    w.addFloat(d.cN[i], 0);
+    w.addFloat(d.cE[i], 0);
+    w.addUInt(d.wPct[i]);
+  }
   return w.finish();
 }
 
@@ -512,11 +538,11 @@ Scheduler::Scheduler() {
 
 void Scheduler::setProfile(Profile p) {
   // 0 = not sent in this profile.
-  //                              SYS  ATT  ALT  OUT  IMU   RC   SEN   CAL   SPD   RED   TKO   NAV    PI   LNK
-  static const uint16_t radio[] = {500, 100, 200, 200, 200, 500, 1000, 1000, 2000, 1000, 1000,  500, 1000, 1000};
-  static const uint16_t usb[]   = {250,  40, 100, 100,  40, 200,  500,  500, 1000,  500,  500,  200,  500,  500};
-  static const uint16_t save[]  = {1000, 250, 500, 1000, 2000, 2000, 4000, 4000, 4000, 4000, 4000, 2000, 4000, 2000};
-  static const uint16_t slim[]  = {1000, 250, 500,    0,    0,    0,    0,    0,    0,    0,    0, 2000,    0, 1000};
+  //                              SYS  ATT  ALT  OUT  IMU   RC   SEN   CAL   SPD   RED   TKO   NAV    PI   LNK   DLC
+  static const uint16_t radio[] = {500, 100, 200, 200, 200, 500, 1000, 1000, 2000, 1000, 1000,  500, 1000, 1000, 2000};
+  static const uint16_t usb[]   = {250,  40, 100, 100,  40, 200,  500,  500, 1000,  500,  500,  200,  500,  500, 1000};
+  static const uint16_t save[]  = {1000, 250, 500, 1000, 2000, 2000, 4000, 4000, 4000, 4000, 4000, 2000, 4000, 2000,    0};
+  static const uint16_t slim[]  = {1000, 250, 500,    0,    0,    0,    0,    0,    0,    0,    0, 2000,    0, 1000,    0};
   const uint16_t* t = (p == PROFILE_USB) ? usb : (p == PROFILE_SAVE) ? save : (p == PROFILE_SLIM) ? slim : radio;
   for (int i = 0; i < MSG_COUNT; ++i) interval_[i] = t[i];
 }

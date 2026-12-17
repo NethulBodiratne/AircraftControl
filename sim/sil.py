@@ -427,15 +427,20 @@ def run(args):
         pi = SimPi(random.Random(args.seed + 7), args)
     elif not args.radio and not any(s.strip().startswith("vio_enable") for s in (args.set or [])):
         core.set_param("vio_enable", 0)   # no Pi in this run (the navigation stays on with --radio)
+    dongle_ne = tuple(float(x) for x in args.dongle.split(","))
     if args.radio:
-        # Ground dongle at the take-off point, antenna 1 m up (anchor_* params).
+        # Ground dongle at --dongle N,E from the take-off point, antenna 1 m up.
+        # The flight software is not told where: it finds it every flight.
         core.radio_enable(args.ftm_range, args.seed)
+        blip = [int(x) for x in args.bw_blip.split(",")]
+        core.radio_config(args.multipath, args.ftm_outliers, args.ftm40_gain, args.bias40, blip[0], blip[-1])
         # The flight software is told the same signal model (calibrated on
         # the bench in reality: docs/radio-link.md).
         core.set_param("rssi_p0_dbm", args.rssi_p0)
     pilot = RandomPilot(random.Random(args.seed + 11)) if args.pilot == "random" else None
     radio_heard, radio_lr = False, False
-    radio_rows = {"lr_s": 0.0, "lost_s": 0.0, "min_home_after_loss": None, "max_dist": 0.0}
+    radio_rows = {"lr_s": 0.0, "lost_s": 0.0, "min_home_after_loss": None, "max_dist": 0.0,
+                  "lock_t": None, "liftoff_t": None, "baseline_set": False}
     battery = Battery(args.battery_mah)
     failures = parse_failures(args.fail)
     frame = SensorFrame()
@@ -507,7 +512,13 @@ def run(args):
             out, st = core.step(frame, int(t * 1e6) + 1000)
             if args.radio:
                 h_true = fdm["position/h-agl-ft"] * FT - ac["cg_rest_m"]
-                slant = math.sqrt(true_ne[0] ** 2 + true_ne[1] ** 2 + (h_true - 1.0) ** 2)
+                slant = math.sqrt((true_ne[0] - dongle_ne[0]) ** 2 + (true_ne[1] - dongle_ne[1]) ** 2
+                                  + (h_true - 1.0) ** 2)
+                if args.assume_dongle_home and out.armed and not radio_rows["baseline_set"]:
+                    core.nav_dongle_known(0.0, 0.0, 0.5)  # the old assumption
+                    radio_rows["baseline_set"] = True
+                if not out.armed:
+                    radio_rows["baseline_set"] = False
                 rssi_mean = args.rssi_p0 - 10.0 * 2.2 * math.log10(max(slant, 1.0))
                 radio_heard, radio_lr = core.radio_step(int(t * 1000) + 1, slant, rssi_mean,
                                                         math.radians(fdm["attitude/phi-deg"]))
@@ -594,6 +605,14 @@ def run(args):
                     "battery_v": frame.battery_v,
                     "faults": "|".join(fault_names(st.faults)),
                 })
+                if args.radio:
+                    ri = core.radio_info()
+                    rows[-1].update({k: ri[k] for k in ("dl_state", "dl_n", "dl_e", "dl_sd", "dl_r0", "dl_cands",
+                                                         "dl_clusters", "dl_lead", "dl_rechecks", "bw", "bw_reason")})
+                    if st.airborne and radio_rows["liftoff_t"] is None:
+                        radio_rows["liftoff_t"] = t
+                    if ri["dl_state"] == 3 and radio_rows["lock_t"] is None and st.airborne:
+                        radio_rows["lock_t"] = t
                 if pi or args.radio:
                     nv = core.nav()
                     rows[-1].update({"nav_mode": int(nv["mode"]), "nav_n": nv["pn"], "nav_e": nv["pe"],
@@ -703,7 +722,12 @@ def run(args):
         result.update({"radio": ri,
                        "lr_s": radio_rows["lr_s"], "link_lost_s": radio_rows["lost_s"],
                        "max_dist_m": radio_rows["max_dist"],
-                       "min_home_in_linkwait_m": radio_rows["min_home_after_loss"]})
+                       "min_home_in_linkwait_m": radio_rows["min_home_after_loss"],
+                       "dl_lock_s": (radio_rows["lock_t"] - radio_rows["liftoff_t"])
+                       if radio_rows["lock_t"] is not None and radio_rows["liftoff_t"] is not None else None,
+                       "dl_state_end": int(ri["dl_state"]), "dl_rechecks": int(ri["dl_rechecks"]),
+                       "bw_switches": int(ri["bw_switches"]), "bw_fallbacks": int(ri["bw_fallbacks"]),
+                       "ftm_tainted": int(ri["sessions_tainted"]), "dongle_true": list(dongle_ne)})
     if pi or args.radio:
         # Navigation is in the flight software's own heading frame (compass
         # or gyro). Compare it with the truth turned by the mean heading
@@ -730,6 +754,25 @@ def run(args):
             radial = [abs(math.hypot(r["nav_n"], r["nav_e"]) - math.hypot(r["north_m"], r["east_m"]))
                       - 0.25 * math.hypot(r["north_m"], r["east_m"]) for r in air_nav]
             last = air_nav[-1]
+            # Where the plane is relative to the ground station: the
+            # estimate minus the dongle's estimate, against the truth (what
+            # ranges correct once the dongle is located).
+            if args.radio:
+                dn, de = dongle_ne
+                tdn, tde = cb * dn - sb * de, sb * dn + cb * de
+                locked = [r for r in air_nav if r.get("dl_state") == 3]
+                def rel_err(r):
+                    tn = cb * r["north_m"] - sb * r["east_m"]
+                    te = sb * r["north_m"] + cb * r["east_m"]
+                    return math.hypot((r["nav_n"] - r["dl_n"]) - (tn - tdn), (r["nav_e"] - r["dl_e"]) - (te - tde))
+                rel_d = [rel_err(r) for r in locked]
+                lastl = locked[-1] if locked else None
+                result.update({
+                    "dl_err_m": math.hypot(lastl["dl_n"] - tdn, lastl["dl_e"] - tde) if lastl else None,
+                    "rel_err_max_m": max(rel_d) if rel_d else None,
+                    "rel_err_end_m": rel_d[-1] if rel_d else None,
+                    "rel_err_after_lock_med_m": sorted(rel_d)[len(rel_d) // 2] if rel_d else None,
+                })
             result.update({
                 "nav_max_err_m": max(errs), "nav_end_err_m": errs[-1], "nav_max_rel": max(rel),
                 "nav_radial_excess_m": max(0.0, max(radial)),
@@ -869,6 +912,21 @@ def build_parser():
                     help="dongle signal at 1 m, dBm (with exponent 2.2: -40 loses the normal link "
                          "around 110-150 m)")
     ap.add_argument("--ftm-range", type=float, default=150.0, help="FTM sessions fail beyond this, m")
+    ap.add_argument("--dongle", default="0,0", metavar="N,E",
+                    help="where the ground dongle really is, m north,east of the take-off point "
+                         "(the flight software is not told: it finds it every flight)")
+    ap.add_argument("--assume-dongle-home", action="store_true",
+                    help="baseline for comparison: tell the navigation the dongle is at the take-off "
+                         "point (the old assumption)")
+    ap.add_argument("--multipath", type=float, default=0.0,
+                    help="ground reflections: extra FTM range at low elevation, m (e.g. 2)")
+    ap.add_argument("--ftm-outliers", type=float, default=0.0,
+                    help="%% of FTM sessions 5-15 m too long (a reflection taken for the direct path)")
+    ap.add_argument("--ftm40-gain", type=float, default=0.6,
+                    help="FTM noise at 40 MHz relative to 20 MHz (above 1: 40 MHz is worse)")
+    ap.add_argument("--bias40", type=float, default=0.5, help="uncalibrated FTM offset at 40 MHz, m")
+    ap.add_argument("--bw-blip", default="150,900", metavar="MIN,MAX",
+                    help="link blip while the dongle changes channel width, ms")
     ap.add_argument("--pilot", choices=["neutral", "random"], default="neutral",
                     help="sticks during --manual windows: neutral (straight and level, stabilized) "
                          "or random stick pulses, climbs and dives")

@@ -1,3 +1,4 @@
+#include <stdlib.h>
 // Unit tests for the flight core. Dependency-free: build with CMake and run
 // `ctest` (or ./build/core_tests). Each CHECK prints the failing expression.
 #include <math.h>
@@ -1109,8 +1110,13 @@ float trueAccel(const AirSim& s) {
   return (thrust - qS * s.cdTrue - k * L * L / qS) / 1.1f - 9.80665f * s.climb / s.va;
 }
 // opts: 1 = VIO for the first vioUntil s, 2 = airspeed model on,
-// 4 = FTM ranges, 8 = RSSI, 16 = FTM bias +1 m
+// 4 = FTM ranges, 8 = RSSI, 16 = FTM bias +1 m, 32 = the dongle's position
+// given (otherwise it is found from the ranges, as on every real flight)
 struct AirRun { float maxErr, finalErr, maxVaErr, errAt[6]; };
+// Where the dongle really is (runAir), and extra options:
+// 64 = no turns (one long straight leg), 128 = 10 % of FTM sessions 10 m
+// too long (a reflection taken for the direct path).
+float gDlN = 0.0f, gDlE = 0.0f;
 AirRun runAir(AirSim& sim, NavFilter& nf, float seconds, int opts, float vioUntil) {
   AirRun res;
   memset(&res, 0, sizeof(res));
@@ -1128,6 +1134,7 @@ AirRun runAir(AirSim& sim, NavFilter& nf, float seconds, int opts, float vioUnti
   in.heightOk = true;
   if (opts & 2) fillModel(in);
   else { in.rssiP0 = -40.0f; in.rssiExp = 2.2f; in.anchorUp = 1.0f; }
+  if (opts & 32) nf.setDongleForTest(0.0f, 0.0f, 0.5f);
   const float dt = 0.02f;
   int k = 0;
   float maxErr = 0.0f;
@@ -1137,7 +1144,7 @@ AirRun runAir(AirSim& sim, NavFilter& nf, float seconds, int opts, float vioUnti
     // 40 s cycle: 25 s leg (climb 2 m/s for 5 s, dive 2 m/s for 5 s,
     // throttle 0.7 climbing, 0.3 diving, 0.5 level), then a 180 deg turn.
     const float ph = fmodf(sim.t, 40.0f);
-    const bool turning = ph > 25.0f && ph < 37.0f;
+    const bool turning = ph > 25.0f && ph < 37.0f && !(opts & 64);
     sim.roll = turning ? 0.36f : 0.0f;
     const float rate = turning ? 9.80665f * tanf(sim.roll) / sim.va : 0.0f;
     if (ph > 5.0f && ph < 10.0f) { sim.climb = 2.0f; sim.thr = 0.75f; }
@@ -1185,14 +1192,15 @@ AirRun runAir(AirSim& sim, NavFilter& nf, float seconds, int opts, float vioUnti
       memset(&m, 0, sizeof(m));
       m.kind = 1;
       m.t_us = static_cast<uint32_t>(q.t * 1e6f);
-      m.range = sqrtf(q.pN * q.pN + q.pE * q.pE + dz * dz) + 0.5f * sim.noise() + ((opts & 16) ? 1.0f : 0.0f);
+      m.range = sqrtf(sqf(q.pN - gDlN) + sqf(q.pE - gDlE) + dz * dz) + 0.5f * sim.noise() + ((opts & 16) ? 1.0f : 0.0f);
+      if ((opts & 128) && (k / 50) % 10 == 3) m.range += 10.0f;
       m.sd = 0.5f;
       nf.addRange(m);
     }
     if ((opts & 8) && sim.t >= nextRssi) {
       nextRssi += 0.5f;
       const float dz = sim.h - 1.0f;
-      const float r = sqrtf(sim.pN * sim.pN + sim.pE * sim.pE + dz * dz);
+      const float r = sqrtf(sqf(sim.pN - gDlN) + sqf(sim.pE - gDlE) + dz * dz);
       RangeMeas m;
       memset(&m, 0, sizeof(m));
       m.kind = 2;
@@ -1202,6 +1210,23 @@ AirRun runAir(AirSim& sim, NavFilter& nf, float seconds, int opts, float vioUnti
     }
     nf.step(in);
     ++k;
+    if (getenv("NAVDBG") && (opts & 4) && k % 500 == 0) {
+      const NavOutput& o = nf.out();
+      const DongleLocator::Summary sm = nf.locator().summary();
+      printf("DBG t=%.0f st=%d cands=%d cl=%d lead=%.2f sd=%.1f m=(%.0f,%.0f) span=%.0f nis=%.1f ftm=%d psd=%.0f w=(%.1f,%.1f)\n",
+             static_cast<double>(sim.t), o.dlState, sm.count, sm.clusters, static_cast<double>(sm.leadW),
+             static_cast<double>(sm.sd), static_cast<double>(sm.mN), static_cast<double>(sm.mE),
+             static_cast<double>(sm.spanDeg), static_cast<double>(sm.nis), sm.ftm, static_cast<double>(o.posSd),
+             static_cast<double>(sim.wN), static_cast<double>(sim.wE));
+      if (k % 5000 == 0)
+        for (int i = 0; i < nf.locator().count(); ++i) {
+          const DongleLocator::Cand& c = nf.locator().cand(i);
+          printf("   c%d a=(%.1f,%.1f) w=(%.2f,%.2f) sdA=%.1f sdW=%.2f lw=%.1f n=%d nis=%.2f\n", i, static_cast<double>(c.aN),
+                 static_cast<double>(c.aE), static_cast<double>(c.wN), static_cast<double>(c.wE),
+                 static_cast<double>(sqrtf(c.P[0][0] + c.P[1][1])), static_cast<double>(sqrtf(c.P[2][2] + c.P[3][3])),
+                 static_cast<double>(c.logw), c.n, static_cast<double>(c.nis));
+        }
+    }
     const float e = sqrtf(sqf(nf.out().pN - sim.pN) + sqf(nf.out().pE - sim.pE));
     if (sim.t > vioUntil && e > maxErr) maxErr = e;
     if (sim.t > vioUntil) res.maxVaErr = fmaxf(res.maxVaErr, fabsf(nf.out().va - sim.va));
@@ -1239,10 +1264,12 @@ static void testNavAirModelAndRanges() {
   }
   {
     // No VIO at all, 5 minutes: dead reckoning only, then with FTM ranges
-    // (1 Hz, 0.8 s late, +1 m bias), then with RSSI only.
-    float res[3];
-    const int opts[3] = {2, 2 | 4 | 16, 2 | 8};
-    for (int c = 0; c < 3; ++c) {
+    // (1 Hz, 0.8 s late, +1 m bias) finding the dongle from scratch, then
+    // with RSSI only (dongle given: RSSI alone cannot find it), then FTM
+    // with the dongle given.
+    float res[4];
+    const int opts[4] = {2, 2 | 4 | 16, 2 | 8 | 32, 2 | 4 | 16 | 32};
+    for (int c = 0; c < 4; ++c) {
       AirSim sim;
       NavFilter nf;
       const AirRun r = runAir(sim, nf, 300.0f, opts[c], 0.0f);
@@ -1251,13 +1278,17 @@ static void testNavAirModelAndRanges() {
              static_cast<double>(r.errAt[0]), static_cast<double>(r.errAt[1]), static_cast<double>(r.errAt[2]),
              static_cast<double>(r.errAt[3]), static_cast<double>(r.errAt[4]), static_cast<double>(nf.out().wN),
              static_cast<double>(nf.out().wE));
-      if (c == 1) CHECK(nf.out().rangeSrc == 1 && nf.out().rangeAgeMs < 2000u);
+      if (c == 1 || c == 3) CHECK(nf.out().rangeSrc == 1 && nf.out().rangeAgeMs < 2000u);
+      if (c == 1) CHECK(nf.out().dlState == DL_LOCKED);
       if (c == 2) CHECK(nf.out().rangeSrc == 2);
     }
     printf("  5 min without VIO, worst position error after the first minute (wind learned): dead reckoning %.0f m, "
-           "FTM %.1f m, RSSI %.0f m\n", static_cast<double>(res[0]), static_cast<double>(res[1]), static_cast<double>(res[2]));
-    CHECK(res[1] < 30.0f);
+           "FTM finding the dongle %.1f m, FTM dongle given %.1f m, RSSI (dongle given) %.0f m\n",
+           static_cast<double>(res[0]), static_cast<double>(res[1]), static_cast<double>(res[3]),
+           static_cast<double>(res[2]));
+    CHECK(res[1] < 40.0f);
     CHECK(res[1] < 0.05f * res[0]);
+    CHECK(res[3] < 30.0f);
     CHECK(res[2] < 0.15f * res[0]);
   }
   {
@@ -1265,7 +1296,7 @@ static void testNavAirModelAndRanges() {
     // rejected for ever: the position follows it.
     AirSim sim;
     NavFilter nf;
-    runAir(sim, nf, 20.0f, 2, 0.0f);
+    runAir(sim, nf, 20.0f, 2 | 32, 0.0f);
     NavInputs in;
     memset(&in, 0, sizeof(in));
     in.armed = in.airborne = true;
@@ -1292,6 +1323,167 @@ static void testNavAirModelAndRanges() {
            static_cast<unsigned>(nf.out().rangeRejects), static_cast<double>(r), static_cast<double>(truth + 120.0f));
     CHECK(fabsf(r - (truth + 120.0f)) < 40.0f);
   }
+}
+
+// The dongle is found from scratch on every flight (no saved position).
+static void testDongleColdStart() {
+  printf("Ground dongle found from scratch: ring, candidates, mirror image, link-loss bounds, re-check\n");
+  // Ground ring, then flights with VIO: the dongle 100 m from the take-off
+  // point in four directions.
+  for (int d = 0; d < 4; ++d) {
+    const float th = 0.6f + 1.5708f * d;
+    gDlN = 100.0f * cosf(th);
+    gDlE = 100.0f * sinf(th);
+    NavFilter nf;
+    NavInputs in;
+    memset(&in, 0, sizeof(in));
+    in.anchorUp = 1.0f;
+    in.heightOk = true;
+    in.still = true;
+    in.maxPosSd = 1000.0f;
+    in.timeoutMs = 500.0f;
+    // 20 s disarmed and still: ground FTM every 4 s, ground reflections
+    // making it +1.5 m long.
+    for (int i = 0; i < 1000; ++i) {
+      in.nowUs = static_cast<uint32_t>(i * 20000u);
+      if (i % 200 == 100) {
+        RangeMeas m;
+        memset(&m, 0, sizeof(m));
+        m.kind = 1;
+        m.t_us = in.nowUs - 2000000u;
+        m.range = sqrtf(100.0f * 100.0f + 1.0f) + 1.5f;
+        m.sd = 0.4f;
+        nf.addRange(m);
+      }
+      nf.step(in);
+    }
+    CHECK(nf.out().dlState == DL_GROUND && fabsf(nf.out().dlR0 - 101.5f) < 0.5f);
+    AirSim sim;
+    sim.t = 20.0f;
+    // Armed: runAir starts in the air; the ring seeds at the first step.
+    const AirRun r = runAir(sim, nf, 140.0f, 1 | 2 | 4, 1e9f);
+    const NavOutput& o = nf.out();
+    const float aErr = sqrtf(sqf(o.dlN - gDlN) + sqf(o.dlE - gDlE));
+    printf("  dongle at %3.0f deg, 100 m: %s, dongle error %.1f m, ring %.1f m, position error at the end %.1f m\n",
+           static_cast<double>(th * 57.3f), o.dlState == DL_LOCKED ? "located" : "NOT located",
+           static_cast<double>(aErr), static_cast<double>(o.dlR0), static_cast<double>(r.finalErr));
+    CHECK(o.dlState == DL_LOCKED);
+    CHECK(aErr < 6.0f);
+    CHECK(r.finalErr < 6.0f);
+  }
+  {
+    // One long straight leg: the same ranges fit a dongle on either side,
+    // so it must not lock; then the racetrack (turns) resolves it.
+    gDlN = 60.0f;
+    gDlE = 80.0f;
+    AirSim sim;
+    NavFilter nf;
+    runAir(sim, nf, 40.0f, 1 | 2 | 4 | 64, 1e9f);
+    const NavOutput& o = nf.out();
+    printf("  straight leg, 40 s: state %d, %d clusters, leading %.0f %%\n", o.dlState, o.dlClusters,
+           static_cast<double>(o.dlLeadW * 100.0f));
+    CHECK(o.dlState == DL_ACQUIRE);
+    CHECK(o.dlClusters >= 2 || o.dlLeadW < 0.97f);
+    AirSim sim2;
+    NavFilter nf2;
+    runAir(sim2, nf2, 90.0f, 1 | 2 | 4, 1e9f);
+    const float aErr = sqrtf(sqf(nf2.out().dlN - gDlN) + sqf(nf2.out().dlE - gDlE));
+    printf("  with turns, 90 s: %s, dongle error %.1f m\n", nf2.out().dlState == DL_LOCKED ? "located" : "NOT located",
+           static_cast<double>(aErr));
+    CHECK(nf2.out().dlState == DL_LOCKED && aErr < 6.0f);
+  }
+  {
+    // Link-loss lower bounds and weak RSSI before the lock: weights only,
+    // capped; they never lock and never leave a single wrong candidate.
+    gDlN = -50.0f;
+    gDlE = 30.0f;
+    AirSim sim;
+    NavFilter nf;
+    runAir(sim, nf, 10.0f, 1 | 2 | 4 | 64, 1e9f);
+    const int before = nf.out().dlCands;
+    NavInputs in;
+    memset(&in, 0, sizeof(in));
+    in.armed = in.airborne = true;
+    in.heightOk = true;
+    in.height = sim.h;
+    in.anchorUp = 1.0f;
+    in.maxPosSd = 1000.0f;
+    in.timeoutMs = 500.0f;
+    in.heading = sim.hdg;
+    in.rssiP0 = -40.0f;
+    in.rssiExp = 2.2f;
+    for (int i = 0; i < 300; ++i) {
+      in.nowUs = static_cast<uint32_t>((sim.t + 0.02f * (i + 1)) * 1e6f);
+      if (i % 25 == 0) {
+        RangeMeas m;
+        memset(&m, 0, sizeof(m));
+        m.kind = 3;  // link lost: "at least 400 m" (wrong: it is much closer)
+        m.t_us = in.nowUs;
+        m.range = 400.0f;
+        nf.addRange(m);
+      }
+      nf.step(in);
+    }
+    printf("  12 link-loss bounds before the lock: %d candidates before, %d after, state %d\n", before,
+           nf.out().dlCands, nf.out().dlState);
+    CHECK(nf.out().dlState == DL_ACQUIRE);
+    CHECK(nf.out().dlCands >= 2);
+  }
+  {
+    // Reflections: 10 % of sessions 10 m too long. Still found.
+    gDlN = 70.0f;
+    gDlE = -70.0f;
+    AirSim sim;
+    NavFilter nf;
+    runAir(sim, nf, 120.0f, 1 | 2 | 4 | 128, 1e9f);
+    const float aErr = sqrtf(sqf(nf.out().dlN - gDlN) + sqf(nf.out().dlE - gDlE));
+    printf("  10 %% of sessions 10 m long: %s, dongle error %.1f m\n",
+           nf.out().dlState == DL_LOCKED ? "located" : "NOT located", static_cast<double>(aErr));
+    CHECK(nf.out().dlState == DL_LOCKED && aErr < 8.0f);
+  }
+  {
+    // A wrong lock (the mirror image of the truth): the ranges keep
+    // disagreeing, the lock is re-opened and the dongle found again.
+    gDlN = 80.0f;
+    gDlE = 40.0f;
+    AirSim sim;
+    NavFilter nf;
+    nf.setDongleForTest(-40.0f, 60.0f, 3.0f);  // wrong place, sure of it
+    runAir(sim, nf, 200.0f, 1 | 2 | 4, 1e9f);
+    const float aErr = sqrtf(sqf(nf.out().dlN - gDlN) + sqf(nf.out().dlE - gDlE));
+    printf("  started with a wrong lock 100 m off: %d re-check(s), now %s, dongle error %.1f m\n",
+           nf.out().dlRechecks, nf.out().dlState == DL_LOCKED ? "located" : "acquiring", static_cast<double>(aErr));
+    CHECK(nf.out().dlRechecks >= 1);
+    CHECK(nf.out().dlState == DL_LOCKED && aErr < 8.0f);
+  }
+  {
+    // Ground ring: ranges taken while the plane is carried are dropped, and
+    // carrying it clears the ring.
+    NavFilter nf;
+    NavInputs in;
+    memset(&in, 0, sizeof(in));
+    in.anchorUp = 1.0f;
+    in.maxPosSd = 1000.0f;
+    in.timeoutMs = 500.0f;
+    in.still = true;
+    for (int i = 0; i < 600; ++i) {
+      in.nowUs = static_cast<uint32_t>(i * 20000u);
+      in.still = !(i >= 200 && i < 300);  // carried from 4 to 6 s
+      if (i % 50 == 25) {
+        RangeMeas m;
+        memset(&m, 0, sizeof(m));
+        m.kind = 1;
+        m.t_us = in.nowUs - 1000000u;
+        m.range = (i < 300) ? 40.0f : 25.0f;  // 40 m where it sat, 25 m where it was put down
+        m.sd = 0.4f;
+        nf.addRange(m);
+      }
+      nf.step(in);
+    }
+    printf("  carried 15 m: ring %.1f m (25 m where it now sits)\n", static_cast<double>(nf.out().dlR0));
+    CHECK(fabsf(nf.out().dlR0 - sqrtf(25.0f * 25.0f - 1.0f)) < 0.5f);
+  }
+  gDlN = gDlE = 0.0f;
 }
 
 // Covariance stays a valid covariance over a long flight in float.
@@ -1600,6 +1792,113 @@ static void testRadioLink() {
     const FtmRange r = ftmToRange(1000, 2600, 8450.0f, 25, 2.0f);
     CHECK(r.tMidMs == 1800 && fabsf(r.range - 84.5f) < 1e-3f && fabsf(r.sd - 0.4f) < 1e-3f);
   }
+  {
+    // Acquire (bearing to the dongle unresolved): 16 frames every 200 ms.
+    // On the ground: 64 frames at 500 ms for the ring. Width changing: none.
+    FtmController f;
+    FtmContext c;
+    memset(&c, 0, sizeof(c));
+    c.mode = 1;
+    c.airtimePct = 3.0f;
+    c.connected = true;
+    c.armed = true;
+    c.tier = TIER_GOOD;
+    c.vioOk = true;
+    c.posSd = 2.0f;
+    c.horiz = -1.0f;
+    c.height = 30.0f;
+    c.acquire = true;
+    FtmChoice a = f.next(c);
+    CHECK(a.run && a.frames == 16 && a.period100ms == 2 && a.reason == FTM_R_ACQUIRE);
+    FtmController g;
+    c.armed = false;
+    c.acquire = false;
+    a = g.next(c);
+    CHECK(a.run && a.frames == 64 && a.period100ms == 5 && a.reason == FTM_R_GROUND && a.airtimePct <= 0.5f);
+    c.armed = true;
+    c.bwPause = true;
+    CHECK(!g.next(c).run && g.last().reason == FTM_R_BWSWITCH);
+  }
+  {
+    printf("Radio: 20/40 MHz channel width\n");
+    BandwidthController b;
+    FtmController f;
+    BwContext c;
+    memset(&c, 0, sizeof(c));
+    c.mode = 1;
+    c.tier = TIER_GOOD;
+    c.rssi = -60;
+    c.loss = 0.0f;
+    c.connected = true;
+    // Strong link: 40 MHz only after 10 s of it.
+    c.nowMs = 1000;
+    CHECK(b.update(c, f) == -1);
+    c.nowMs = 10500;
+    CHECK(b.update(c, f) == -1 && b.reason() == BW_R_WAIT);
+    c.nowMs = 11100;
+    CHECK(b.update(c, f) == BW_40 && b.switching() && b.pauseFtm(11100));
+    // The dongle answers; FTM waits a further second.
+    b.onAck(11400, BW_40);
+    CHECK(b.bw() == BW_40 && b.pauseFtm(12000) && !b.pauseFtm(12500));
+    CHECK(b.tainted(11000, 11300) && b.tainted(12300, 13000) && !b.tainted(12500, 14000));
+    // Signal falls below -72 dBm: back to 20 MHz at once.
+    c.nowMs = 20000;
+    b.update(c, f);
+    c.rssi = -74;
+    c.nowMs = 20100;
+    CHECK(b.update(c, f) == BW_20 && b.reason() == BW_R_WEAK);
+    b.onAck(20300, BW_20);
+    CHECK(b.bw() == BW_20 && b.fallbacks() == 1);
+    // Strong again: not before the back-off (30 s) ...
+    c.rssi = -60;
+    for (uint32_t t = 21000; t < 50000; t += 500) {
+      c.nowMs = t;
+      CHECK(b.update(c, f) == -1);
+    }
+    // ... then after another 10 s of strong link.
+    int got = -1;
+    for (uint32_t t = 50000; t < 65000 && got < 0; t += 500) {
+      c.nowMs = t;
+      got = b.update(c, f);
+    }
+    CHECK(got == BW_40);
+    // No answer: back to 20 with a longer back-off.
+    c.nowMs += 2100;
+    CHECK(b.update(c, f) == BW_20 && b.reason() == BW_R_NOACK && b.bw() == BW_20);
+    // Hand-flown: never switch up.
+    BandwidthController h;
+    c.handFlown = true;
+    for (uint32_t t = 0; t < 30000; t += 500) {
+      c.nowMs = t;
+      CHECK(h.update(c, f) == -1);
+    }
+    CHECK(h.reason() == BW_R_MANUAL);
+    c.handFlown = false;
+    // FTM worse at 40 MHz than at 20 (mode 1): back to 20 and held there.
+    BandwidthController q;
+    FtmController f2;
+    for (int i = 0; i < 4; ++i) f2.report(100, true, 32, 28, 1600, 1.0f, 0);
+    for (int i = 0; i < 4; ++i) f2.report(100, true, 32, 28, 1600, 2.0f, 1);
+    for (uint32_t t = 0; t < 20000; t += 500) {
+      c.nowMs = t;
+      CHECK(q.update(c, f2) == -1);  // never goes up: 40 MHz known worse
+    }
+    // Mode 2 ignores FTM quality.
+    c.mode = 2;
+    got = -1;
+    for (uint32_t t = 20000; t < 40000 && got < 0; t += 500) {
+      c.nowMs = t;
+      got = q.update(c, f2);
+    }
+    CHECK(got == BW_40);
+    // Long-range mode or a weaker tier: 20 MHz.
+    q.onAck(c.nowMs + 100, BW_40);
+    c.nowMs += 1500;
+    q.update(c, f2);
+    c.longRange = true;
+    c.nowMs += 100;
+    CHECK(q.update(c, f2) == BW_20 && q.reason() == BW_R_LINK);
+  }
 }
 
 int main() {
@@ -1624,6 +1923,7 @@ int main() {
   testPiLink();
   testNavFilter();
   testNavAirModelAndRanges();
+  testDongleColdStart();
   testNavCovarianceLongFlight();
   testLogLine();
   testRangePause();

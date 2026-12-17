@@ -13,7 +13,11 @@
 //     forwards them), and takes ground frames arriving over ESP-NOW;
 //   * runs FTM sessions to the dongle, choosing frames and period before
 //     each session (radio::FtmController), and hands the ranges and the RSSI
-//     medians to the navigation filter.
+//     medians to the navigation filter;
+//   * asks the dongle for a 40 MHz channel when the link is strong and FTM
+//     is no worse there, and drops back to 20 MHz when it weakens
+//     (radio::BandwidthController); FTM pauses across a change and a session
+//     that overlapped one is thrown away.
 // All of it is pure glue: the decisions live in link/radio_link.* (tested on
 // the host and in the simulator).
 #pragma once
@@ -29,6 +33,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "core/flight_controller.h"
+#include "link/dongle_glue.h"
 #include "link/radio_link.h"
 #include "link/telemetry.h"
 
@@ -50,6 +55,11 @@ bool wantEspNow();
 void sendEspNow(const char* buf, size_t len);
 // A ground line that arrived over ESP-NOW, or nullptr.
 const char* nextLine();
+// Lines from the dongle itself ("$BWACK,40,seq"): true when consumed.
+bool handleLine(const char* line, uint32_t nowMs);
+// A line for the dongle ("$BW,40,seq"), sent at once by the app; nullptr
+// when there is none.
+const char* takeCtl();
 void fillLnk(tlm::LnkInfo& li, const fc::NavOutput& nav, uint32_t nowMs);
 void status();  // console
 

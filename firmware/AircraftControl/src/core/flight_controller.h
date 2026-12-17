@@ -128,6 +128,10 @@ class FlightController {
   const pilink::Health& piHealth() const { return piHealth_; }
 #if FC_NAV
   const NavOutput& nav() const { return nav_.out(); }
+  const NavFilter& navFilter() const { return nav_; }
+  // Simulator baseline only ("the dongle is at the take-off point", the old
+  // assumption): start this flight with the dongle given.
+  void navSetDongleForTest(float n, float e, float sd) { nav_.setDongleForTest(n, e, sd); }
   // A radio range to the ground dongle (FTM session, or an RSSI median),
   // applied in the next navigation step.
   void pushRange(const RangeMeas& m) { nav_.addRange(m); }
@@ -268,6 +272,8 @@ class FlightController {
   // --- derived measurements ---
   float gyro_[3];       // bias-corrected
   float accel_[3];
+  uint32_t navQuietSinceMs_ = 0;  // gyro and accelerometer quiet since (0 = moving)
+  uint8_t dlStatePrev_ = 0, dlRechecksPrev_ = 0;
   float airspeed_;      // m/s, < 0 if unavailable
   float agl_;           // m
   bool aglFromRange_;

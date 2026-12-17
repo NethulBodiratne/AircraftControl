@@ -232,14 +232,21 @@ function onState(st) {
   if (outs.length) { const mi = motorInfo(); pushH("rpm", mi.rpm, t); pushH("thrust_g", mi.thrustG, t); }
   for (const [a, ft] of frames("SYS")) { pushH("batt_v", a.batt_v, ft); pushH("loop_ms", a.loop_ms, ft); }
   for (const [a, ft] of frames("GPS")) pushH("gs", a.gs, ft);
+  const lk = msg("LNK");
   for (const [a, ft] of frames("NAV")) {
-    if (a.mode >= 1) { pushH("pos_sd", a.pos_sd, ft); pushH("est_dist", Math.hypot(a.pn, a.pe), ft); }
+    if (a.mode >= 1) {
+      pushH("pos_sd", a.pos_sd, ft);
+      // Distance to the dongle where it has been located (what the radio
+      // range measures); before that, nothing to compare.
+      if (lk && lk.dl_st === 3) pushH("est_dist", Math.hypot(a.pn - lk.dl_n, a.pe - lk.dl_e), ft);
+    }
     pushH("vio_feat", a.features, ft);
   }
   for (const [a, ft] of frames("LNK")) {
     if (a.rssi !== 127) pushH("rssi", a.rssi, ft);
     pushH("hb_loss", a.loss, ft);
     if (a.range > 0 && a.range_age_ms < 3000) pushH("radio_rng", a.range, ft);
+    if (a.dl_st >= 2) pushH("dl_sd", a.dl_sd, ft);
   }
 
   // Flight timer
@@ -470,8 +477,9 @@ const CHARTS = {
   gyrodiff: { s: [["gyro_diff", "main vs backup", COLORS.a]], unit: "°/s", min: 0, lines: () => [[14.3, COLORS.e, "disagree"]] },
   hdgdiff: { s: [["hdg_diff", "boom − backup", COLORS.d]], unit: "°", zero: true, lines: () => [[20, COLORS.e, ""], [-20, COLORS.e, ""]] },
   hdg: { s: [["yaw", "estimated yaw", COLORS.c], ["mag_hdg", "compass", COLORS.b, true]], unit: "°", min: 0, max: 360 },
-  navsd: { s: [["pos_sd", "uncertainty ±", COLORS.a], ["nav_err", "true error (simulator)", COLORS.e, true]], unit: "m", min: 0 },
-  navdist: { s: [["est_dist", "estimate", COLORS.a], ["radio_rng", "radio range", COLORS.c], ["true_dist", "true (simulator)", COLORS.d, true]], unit: "m", min: 0 },
+  navsd: { s: [["pos_sd", "position ±", COLORS.a], ["dl_sd", "dongle ±", COLORS.d], ["nav_err", "true error (simulator)", COLORS.e, true],
+    ["dl_err", "dongle true error (sim)", COLORS.b, true]], unit: "m", min: 0 },
+  navdist: { s: [["est_dist", "estimate (dongle located)", COLORS.a], ["radio_rng", "radio range", COLORS.c], ["true_dist", "true (simulator)", COLORS.d, true]], unit: "m", min: 0 },
   rssi: { s: [["rssi", "signal median", COLORS.a]], unit: "dBm", lines: () => [[-75, COLORS.b, "weak"], [-85, "#d97706", "slim"], [-90, COLORS.e, "sensitivity"]] },
   viofeat: { s: [["vio_feat", "VIO features", COLORS.c], ["hb_loss", "heartbeats lost %", COLORS.e]], unit: "", min: 0 },
 };
@@ -1145,7 +1153,11 @@ function renderRedundancy() {
 
 const LINK_TIERS = ["good", "WEAK", "SLIM (essentials only)", "LOST"];
 const FTM_REASONS = ["off", "no link", "command pending", "backing off", "fixed setting", "position needed: fast", "position good: slow",
-  "overhead: slow", "weak link: little airtime", "power save", "poor quality: more frames", "on the ground"];
+  "overhead: slow", "weak link: little airtime", "power save", "poor quality: more frames", "on the ground: measuring the ring",
+  "finding the dongle: fastest", "channel width changing"];
+const BW_REASONS = ["20 MHz only (radio_bw 0)", "waiting for a strong link", "strong, clean link", "signal weak", "packets lost",
+  "link tier / long range", "FTM worse at 40 MHz", "dongle did not answer", "backing off after a fall-back", "hand-flown: no change"];
+const DONGLE_STATES = ["unknown", "measuring the ring", "finding the bearing", "located"];
 const RANGE_SRC = ["none", "FTM", "RSSI", "RSSI lower bound"];
 
 function renderRadio() {
@@ -1157,6 +1169,10 @@ function renderRadio() {
     ["FTM", l.ftm_run ? `${l.frames} frames, ${l.period_ms} ms apart` : "paused"], ["FTM reason", esc(FTM_REASONS[l.reason] || "?")],
     ["Last session", num(l.valid_pct) ? `${fmt(l.valid_pct, 0)} % valid, ±${fmt(l.scatter, 1)} m per frame` : "—"],
     ["Range to dongle", l.range > 0 ? `${fmt(l.range, 1)} m (${esc(RANGE_SRC[l.range_src] || "?")}, ${fmt(l.range_age_ms / 1000, 1)} s ago)` : "—"],
+    ["Channel width", `<b>${l.bw || 20} MHz</b>${l.bw_sw ? " (changing)" : ""} — ${esc(BW_REASONS[l.bw_reason] || "?")}`],
+    ["Dongle position", `${esc(DONGLE_STATES[l.dl_st] || "?")}` + (l.dl_st === 3 ? ` — ${fmt(Math.hypot(l.dl_n, l.dl_e), 0)} m from the take-off point, ±${fmt(l.dl_sd, 1)} m`
+      : l.dl_st === 2 ? ` — ${l.dl_cands} candidates in ${l.dl_clusters} group(s), leading ${fmt(l.dl_lead, 0)} %` : l.dl_r0 > 0 ? ` — ring ${fmt(l.dl_r0, 0)} m` : "")
+      + (l.dl_rechecks ? ` · re-checked ${l.dl_rechecks}×` : "")],
   ]));
 }
 
@@ -1169,7 +1185,9 @@ function navHealth() {
 
 function linkHealth() {
   const l = msg("LNK"); if (!l) return [];
-  return [["Radio link", l.tier === 0 ? "ok" : l.tier === 1 ? "warn" : "crit", `${LINK_TIERS[l.tier] || "?"}${l.lr ? " (long range)" : ""}, ${l.rssi === 127 ? "—" : l.rssi + " dBm"}`]];
+  const st = navStatus();
+  return [["Radio link", l.tier === 0 ? "ok" : l.tier === 1 ? "warn" : "crit", `${LINK_TIERS[l.tier] || "?"}${l.lr ? " (long range)" : ""}, ${l.rssi === 127 ? "—" : l.rssi + " dBm"}, ${l.bw || 20} MHz`],
+    ["Ground station position", st.dl.cls || "muted", `${st.dl.v} — ${st.dl.s}`]];
 }
 
 function redundancyHealth() {

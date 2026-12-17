@@ -1133,18 +1133,40 @@ void FlightController::checkHoming(bool homing) {
     homeCheckMs_ = 0;
     return;
   }
+  // Home is the take-off point; the dongle need not be there, so the range
+  // to it need not shrink on the way home. What is checked is the range
+  // beyond what the estimate explains: with the dongle located, the
+  // measured range minus the range expected from the estimate; before
+  // that, the range beyond the farthest the dongle can be (distance from
+  // home + the ground ring). Without a ring, only a large growth counts.
+  const float d = sqrtf(no.pN * no.pN + no.pE * no.pE);
+  float excess;
+  float limit = 30.0f;
+  if (no.dlState == DL_LOCKED) {
+    const float dz = st_.altitude_m - p_.anchor_up_m;
+    excess = no.measRange - sqrtf(sqf(no.pN - no.dlN) + sqf(no.pE - no.dlE) + dz * dz);
+  } else if (no.dlR0 > 0.0f) {
+    // (RSSI-implied ranges can be ~40 % off: a wide margin, and it must
+    // hold at two checks in a row.)
+    excess = no.measRange - (d + no.dlR0 + 10.0f + 0.4f * no.measRange);
+    limit = 0.0f;
+  } else {
+    excess = no.measRange;
+    limit = maxf(60.0f, 0.5f * homeCheckRange_);
+  }
   if (homeCheckMs_ == 0) {
     homeCheckMs_ = nowMs_;
-    homeCheckRange_ = no.measRange;
+    homeCheckRange_ = excess;
   } else if (nowMs_ - homeCheckMs_ >= 15000) {
-    // 15 s towards home at cruise is 150+ m closer; RSSI ranges are rough,
-    // so only a clear growth counts.
-    if (no.measRange > homeCheckRange_ + 30.0f && no.measRange > 1.2f * homeCheckRange_) {
+    // 15 s towards home at cruise is 150+ m; RSSI ranges are rough, so
+    // only a clear growth counts.
+    if ((no.dlState == DL_LOCKED || no.dlR0 <= 0.0f) ? excess > homeCheckRange_ + limit
+                                                     : (excess > limit && homeCheckRange_ > limit)) {
       homeDoubt_ = true;
       emit(EV_HOME_DOUBT);
     }
     homeCheckMs_ = nowMs_;
-    homeCheckRange_ = no.measRange;
+    homeCheckRange_ = excess;
   }
 #else
   (void)homing;
@@ -2464,9 +2486,16 @@ void FlightController::runNav(float dt) {
   // Slant range -> horizontal: height above take-off and the dongle's place
   in.heightOk = baroHealthy_ || vioHeightUsable();
   in.height = alt_.altitude();
-  in.anchorN = p_.anchor_n_m;
-  in.anchorE = p_.anchor_e_m;
   in.anchorUp = p_.anchor_up_m;
+  // Still (for the ground ring to the dongle): quiet for a second.
+  {
+    const float rate = sqrtf(gyro_[0] * gyro_[0] + gyro_[1] * gyro_[1] + gyro_[2] * gyro_[2]);
+    const float acc = sqrtf(accel_[0] * accel_[0] + accel_[1] * accel_[1] + accel_[2] * accel_[2]);
+    const bool quiet = !airborne_ && rate < kStillGyro && absf(acc - kGravity) < kStillAccel;
+    if (!quiet) navQuietSinceMs_ = 0;
+    else if (navQuietSinceMs_ == 0) navQuietSinceMs_ = nowMs_ ? nowMs_ : 1;
+    in.still = navQuietSinceMs_ != 0 && nowMs_ - navQuietSinceMs_ >= 1000;
+  }
   in.rssiP0 = p_.rssi_p0_dbm;
   in.rssiExp = p_.rssi_exp;
   in.timeoutMs = p_.vio_timeout_ms;
@@ -2489,6 +2518,10 @@ void FlightController::runNav(float dt) {
     else if (o.mode == NAV_LOST) emit(EV_NAV_LOST, o.posSd);
   }
   navModePrev_ = o.mode;
+  if (o.dlState == DL_LOCKED && dlStatePrev_ != DL_LOCKED) emit(EV_DONGLE_LOCK, sqrtf(o.dlN * o.dlN + o.dlE * o.dlE));
+  if (o.dlRechecks > dlRechecksPrev_) emit(EV_DONGLE_RECHECK, o.dlRechecks);
+  dlStatePrev_ = o.dlState;
+  dlRechecksPrev_ = o.dlRechecks;
 }
 #endif
 

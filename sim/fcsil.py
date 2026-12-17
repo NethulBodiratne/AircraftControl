@@ -174,6 +174,9 @@ class FlightCore:
                                       ctypes.c_float, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
         lib.fc_radio_step.restype = ctypes.c_int
         lib.fc_radio_info.argtypes = [ctypes.c_void_p, f3]
+        lib.fc_nav_dongle_known.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_float, ctypes.c_float]
+        lib.fc_radio_config.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_float, ctypes.c_float,
+                                         ctypes.c_float, ctypes.c_int, ctypes.c_int]
         self._lib = lib
 
         sizes = [ctypes.c_int() for _ in range(3)]
@@ -280,10 +283,22 @@ class FlightCore:
         return bool(heard), bool(lr.value)
 
     RADIO_FIELDS = ("tier", "rssi", "loss", "lr", "ftm_frames", "ftm_period_ms", "ftm_reason", "sessions",
-                    "sessions_ok", "range", "range_src", "range_age_ms", "range_rejects", "cd_air")
+                    "sessions_ok", "range", "range_src", "range_age_ms", "range_rejects", "cd_air",
+                    "bw", "bw_reason", "bw_switches", "bw_fallbacks", "sessions_tainted",
+                    "dl_state", "dl_n", "dl_e", "dl_sd", "dl_r0", "dl_cands", "dl_clusters", "dl_lead",
+                    "dl_rechecks")
+
+    def radio_config(self, mp_amp=0.0, outlier_pct=0.0, ftm40_gain=0.6, bias40=0.5, sw_min_ms=150, sw_max_ms=900):
+        """Radio error model: ground reflections, outlier sessions, 40 MHz FTM quality, width-change blip."""
+        self._lib.fc_radio_config(self._h, float(mp_amp), float(outlier_pct), float(ftm40_gain), float(bias40),
+                                  int(sw_min_ms), int(sw_max_ms))
+
+    def nav_dongle_known(self, n, e, sd=0.5):
+        """Baseline only: the dongle given (the old 'it is at the take-off point' assumption)."""
+        self._lib.fc_nav_dongle_known(self._h, float(n), float(e), float(sd))
 
     def radio_info(self):
-        buf = (ctypes.c_float * 14)()
+        buf = (ctypes.c_float * 28)()
         self._lib.fc_radio_info(self._h, buf)
         return dict(zip(self.RADIO_FIELDS, list(buf)))
 
@@ -296,7 +311,7 @@ class FlightCore:
 
 # --- Ground-station link (same C++ encoder/parser as the firmware) ----------
 TLM_MSGS = ["SYS", "ATT", "ALT", "OUT", "IMU", "RC", "SEN", "CAL", "SPD", "RED", "TKO", "NAV",
-            "PI", "LNK"]
+            "PI", "LNK", "DLC"]
 GCS_KINDS = {1: "HB", 2: "MAN", 3: "CMD"}
 
 

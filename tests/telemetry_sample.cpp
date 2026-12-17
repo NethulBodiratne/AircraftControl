@@ -82,6 +82,18 @@ int main() {
   tlm::encodeNav(buf, sizeof(buf), st, nv); fputs(buf, stdout);
   pilink::Health ph = {47, 61, 700, 52, 1, 9, 1, 0x05, 0};
   tlm::encodePi(buf, sizeof(buf), st, ph, true, 2); fputs(buf, stdout);
+  tlm::LnkInfo lk;
+  memset(&lk, 0, sizeof(lk));
+  lk.tier = 1; lk.rssi = -78; lk.lossPct = 4.0f; lk.ftmRun = 1; lk.ftmFrames = 16; lk.ftmPeriodMs = 200;
+  lk.ftmReason = 12; lk.ftmValidPct = 88.0f; lk.ftmScatter = 1.25f; lk.range = 84.5f; lk.rangeSrc = 1;
+  lk.rangeAgeMs = 700; lk.bw = 40; lk.bwReason = 2; lk.bwSwitching = 0; lk.dlState = 2; lk.dlN = -35.2f;
+  lk.dlE = 30.4f; lk.dlSd = 6.3f; lk.dlR0 = 46.1f; lk.dlCands = 9; lk.dlClusters = 2; lk.dlLeadPct = 64.0f;
+  lk.dlRechecks = 1;
+  tlm::encodeLnk(buf, sizeof(buf), st, lk); fputs(buf, stdout);
+  tlm::DlcInfo dc;
+  memset(&dc, 0, sizeof(dc));
+  dc.n = 2; dc.cN[0] = -35.0f; dc.cE[0] = 30.0f; dc.wPct[0] = 64; dc.cN[1] = 12.0f; dc.cE[1] = -44.0f; dc.wPct[1] = 33;
+  tlm::encodeDlc(buf, sizeof(buf), st, dc); fputs(buf, stdout);
   tlm::encodeEvt(buf, sizeof(buf), st.time_ms, 1, "BATTERY LOW 10.4"); fputs(buf, stdout);
   tlm::encodeAck(buf, sizeof(buf), "mission 3", true, "mission 3"); fputs(buf, stdout);
   fputs("END\n", stdout);

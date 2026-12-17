@@ -11,6 +11,12 @@
 //  * Lines from the ground station on the USB serial port go to the plane:
 //    UDP port 14561 while it is joined, ESP-NOW broadcast while it is not.
 //  * "$PING" lines from the plane are sent straight back (bench timing).
+//  * Channel width: starts at 20 MHz. "$BW,40,seq" / "$BW,20,seq" from the
+//    plane set the access point's width and are answered "$BWACK,40,seq"
+//    (not passed to the laptop). With no frame from the plane for 1.5 s it
+//    goes back to 20 MHz by itself, so both ends always meet at 20 MHz
+//    after trouble. Whether the plane re-negotiates without dropping the
+//    link is one of the things the bench test measures (FtmBench).
 //
 // It takes its power from the laptop's USB, not the plane's battery, and the
 // laptop only reads a serial port: nothing runs on the laptop for it.
@@ -27,6 +33,8 @@ static const uint16_t kUdpGcsPort = 14560, kUdpAircraftPort = 14561;
 static const uint8_t kBroadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 WiFiUDP gUdp;
+uint8_t gBw = 20;              // channel width now, MHz
+uint32_t gLastPlaneMs = 0;     // last frame from the plane
 IPAddress gPlaneIp;
 bool gPlaneKnown = false;
 bool gNowOk = false;
@@ -74,6 +82,29 @@ static void toLaptop(const char* text, size_t len) {
   if (len && text[len - 1] != '\n') Serial.write('\n');
 }
 
+static void setWidth(uint8_t mhz, const char* why) {
+  if (mhz == gBw) return;
+  esp_wifi_set_bandwidth(WIFI_IF_AP, mhz == 40 ? WIFI_BW_HT40 : WIFI_BW_HT20);
+  wifi_bandwidth_t now = WIFI_BW_HT20;
+  esp_wifi_get_bandwidth(WIFI_IF_AP, &now);
+  gBw = mhz;
+  Serial.printf("# dongle: channel width %u MHz (%s), driver reports %s\n", mhz, why,
+                now == WIFI_BW_HT40 ? "HT40" : "HT20");
+}
+
+// "$BW,40,seq" from the plane: set the width, answer. True when handled.
+static bool planeControl(const char* line, size_t len) {
+  if (len < 4 || strncmp(line, "$BW,", 4) != 0) return false;
+  const int mhz = atoi(line + 4);
+  const char* comma = strchr(line + 4, ',');
+  const unsigned seq = comma ? static_cast<unsigned>(atoi(comma + 1)) : 0;
+  setWidth(mhz >= 40 ? 40 : 20, "plane asked");
+  char ack[32];
+  const int n = snprintf(ack, sizeof(ack), "$BWACK,%u,%u\n", gBw, seq);
+  toPlane(ack, static_cast<size_t>(n));
+  return true;
+}
+
 void setup() {
   Serial.setTxBufferSize(4096);
   Serial.begin(115200);  // USB CDC: the baud rate is ignored
@@ -82,6 +113,9 @@ void setup() {
   esp_wifi_set_protocol(WIFI_IF_AP, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N | WIFI_PROTOCOL_LR);
   // channel, visible, at most 2 stations (the plane and a phone), FTM responder on
   WiFi.softAP(kSsid, kPass, kChannel, 0, 2, true);
+  // 20 MHz to start with (the ESP32-S3 defaults to 40): the plane asks for
+  // 40 MHz only when the link and FTM allow it.
+  esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20);
   WiFi.setSleep(false);
   gUdp.begin(kUdpGcsPort);
   gNowOk = esp_now_init() == ESP_OK;
@@ -108,6 +142,8 @@ void loop() {
     const int got = gUdp.read(reinterpret_cast<uint8_t*>(buf), sizeof(buf) - 1);
     if (got > 0) {
       buf[got] = '\0';
+      gLastPlaneMs = millis();
+      if (planeControl(buf, got)) { n = gUdp.parsePacket(); continue; }
       if (!strncmp(buf, "$PING", 5)) toPlane(buf, got);  // bench timing: straight back
       toLaptop(buf, got);
     }
@@ -117,10 +153,15 @@ void loop() {
   while (gTail != gHead) {
     const char* line = gRing[gTail];
     const size_t len = strlen(line);
-    if (!strncmp(line, "$PING", 5)) toPlane(line, len);
-    toLaptop(line, len);
+    gLastPlaneMs = millis();
+    if (!planeControl(line, len)) {
+      if (!strncmp(line, "$PING", 5)) toPlane(line, len);
+      toLaptop(line, len);
+    }
     gTail = (gTail + 1) % kRing;
   }
+  // Not hearing the plane at 40 MHz: back to 20 MHz, where it will look.
+  if (gBw == 40 && millis() - gLastPlaneMs > 1500) setWidth(20, "plane not heard");
   // Laptop -> plane, one line at a time.
   static char line[256];
   static size_t len = 0;

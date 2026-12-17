@@ -159,6 +159,12 @@ FC_EXPORT int fc_tlm_frame(void* h, int msg, const FcSensorFrame* f,
       radiosim::lnkInfo(s->radio, s->fc, st.time_ms, li);
       return static_cast<int>(tlm::encodeLnk(buf, c, st, li));
     }
+    case tlm::MSG_DLC: {
+      if (!s->radio.on) return 0;
+      tlm::DlcInfo d;
+      radio::fillDlc(d, s->fc);
+      return static_cast<int>(tlm::encodeDlc(buf, c, st, d));
+    }
     default: return 0;
   }
 }
@@ -294,6 +300,26 @@ FC_EXPORT void fc_radio_enable(void* h, float ftm_max_range_m, int seed) {
   s->radio.seed = static_cast<uint32_t>(seed) * 2654435761u + 1u;
 }
 
+// Error model and channel-width options: ground-reflection amplitude (m),
+// outlier sessions (%), FTM noise at 40 MHz relative to 20, the 40 MHz
+// offset (m), and the dongle's width change blip (min, max ms).
+FC_EXPORT void fc_radio_config(void* h, float mp_amp_m, float outlier_pct, float ftm40_gain, float bias40_m,
+                               int sw_min_ms, int sw_max_ms) {
+  radiosim::RadioSim& r = static_cast<Sim*>(h)->radio;
+  r.mpAmp = mp_amp_m;
+  r.outlierPct = outlier_pct;
+  r.ftm40Gain = ftm40_gain;
+  r.bias40 = bias40_m;
+  r.swMinMs = static_cast<uint32_t>(sw_min_ms);
+  r.swMaxMs = static_cast<uint32_t>(sw_max_ms > sw_min_ms ? sw_max_ms : sw_min_ms + 1);
+}
+
+// Baseline for comparisons only: the dongle given at (n, e) for this flight
+// (call after arming), as the navigation assumed before it located it.
+FC_EXPORT void fc_nav_dongle_known(void* h, float n, float e, float sd) {
+  static_cast<Sim*>(h)->fc.navSetDongleForTest(n, e, sd);
+}
+
 FC_EXPORT int fc_radio_step(void* h, uint32_t now_ms, float slant_m, float rssi_mean_dbm, float roll_rad,
                             int cmd_pending, int* lr) {
   Sim* s = static_cast<Sim*>(h);
@@ -302,17 +328,25 @@ FC_EXPORT int fc_radio_step(void* h, uint32_t now_ms, float slant_m, float rssi_
 
 // Radio state for the simulator's log: tier, rssi median, loss, long range,
 // FTM frames, period ms, reason, sessions, sessions ok, nav range, range
-// source, range age ms, range rejects, learned drag coefficient (14 floats).
+// source, range age ms, range rejects, learned drag coefficient, channel
+// width (20/40), width reason, width switches, fall-backs, sessions thrown
+// away (overlapped a change), dongle state, dongle N, E, sd, ring radius,
+// candidates, clusters, leading weight, re-checks (28 floats).
 FC_EXPORT void fc_radio_info(void* h, float* o) {
   Sim* s = static_cast<Sim*>(h);
   radiosim::RadioSim& r = s->radio;
   const uint32_t now = s->fc.status().time_ms;
   const fc::NavOutput& n = s->fc.nav();
-  const float v[14] = {static_cast<float>(r.lq.tier()), static_cast<float>(r.lq.rssi(now)), r.lq.loss(),
+  const float v[28] = {static_cast<float>(r.lq.tier()), static_cast<float>(r.lq.rssi(now)), r.lq.loss(),
                        r.lq.longRange() ? 1.0f : 0.0f, static_cast<float>(r.ch.frames),
                        static_cast<float>(r.ch.period100ms * 100), static_cast<float>(r.ch.reason),
                        static_cast<float>(r.sessions), static_cast<float>(r.sessionsOk), n.range,
                        static_cast<float>(n.rangeSrc), static_cast<float>(n.rangeAgeMs > 1e9 ? 1e9 : n.rangeAgeMs),
-                       static_cast<float>(n.rangeRejects), n.cdAir};
-  for (int i = 0; i < 14; ++i) o[i] = v[i];
+                       static_cast<float>(n.rangeRejects), n.cdAir,
+                       r.bwc.bw() ? 40.0f : 20.0f, static_cast<float>(r.bwc.reason()),
+                       static_cast<float>(r.bwc.switches()), static_cast<float>(r.bwc.fallbacks()),
+                       static_cast<float>(r.sessionsTainted), static_cast<float>(n.dlState), n.dlN, n.dlE, n.dlSd,
+                       n.dlR0, static_cast<float>(n.dlCands), static_cast<float>(n.dlClusters), n.dlLeadW,
+                       static_cast<float>(n.dlRechecks)};
+  for (int i = 0; i < 28; ++i) o[i] = v[i];
 }

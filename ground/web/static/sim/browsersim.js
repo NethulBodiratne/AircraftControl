@@ -14,7 +14,7 @@
   // name, MsgId, interval s (USB profile), interval s (power saving) - as tlm::Scheduler
   const TLM = [["SYS", 0, 0.25, 1.0], ["ATT", 1, 0.04, 0.25], ["ALT", 2, 0.1, 0.5], ["OUT", 3, 0.1, 1.0],
     ["IMU", 4, 0.04, 2.0], ["RC", 5, 0.2, 2.0], ["SEN", 6, 0.5, 4.0], ["CAL", 7, 0.5, 4.0], ["SPD", 8, 1.0, 4.0], ["RED", 9, 0.5, 4.0], ["TKO", 10, 0.5, 4.0],
-    ["NAV", 11, 0.2, 2.0], ["PI", 12, 0.5, 4.0], ["LNK", 13, 0.5, 2.0]];
+    ["NAV", 11, 0.2, 2.0], ["PI", 12, 0.5, 4.0], ["LNK", 13, 0.5, 2.0], ["DLC", 14, 1.0, 4.0]];
   // Sensor periods (s), normal / power saving - as app.cpp kRatesNormal / kRatesSave
   const RATES = { normal: { baro: 0.02, range: 0.01, aspd: 0.02, imu2: 0.01 }, save: { baro: 0.1, range: 0.1, aspd: 0.1, imu2: 0.1 },
     // on the ground with nothing to do: just above the health timeouts
@@ -162,6 +162,11 @@ class BrowserSim {
         // Navigation hardware: the Pi running VIO, and the ESP32 dongle on the
         // laptop (link tiers, long-range mode, FTM and signal-strength ranges).
         fitPi: true, fitDongle: true, rssiP0: -30, ftmRange: 150,
+        // Where the dongle really is (m north, east of the take-off point:
+        // the flight software is not told, it finds it every flight), ground
+        // reflections (m at low elevation), outlier FTM sessions (%), the
+        // channel width setting and how FTM does at 40 MHz (noise x).
+        dongleN: -35, dongleE: 30, multipath: 1, ftmOutliers: 2, radioBw: 1, ftm40Gain: 0.6,
         vibration: 0.15, linkDelayMs: 40, lossPct: 0, tailWheel: true,
         massScale: 1, cgShift: 0, ailEffect: 1, elevEffect: 1, rollAsym: 0,
         fail: { imu: false, baro: false, range: false, airspeed: false, gps: false, motor: false, link: false,
@@ -263,6 +268,7 @@ class BrowserSim {
       this.heard = true; this.lr = false; this.ftmLog = []; this.wasSess = false; this.sessSeen = 0; this.okSeen = 0;
       this.navTrack = [];
       this.fc.X.fc_radio_enable(this.opts.fitDongle ? 1 : 0, this.opts.ftmRange, Math.floor(Math.random() * 1e6));
+      this._radioConfig();
     }
     setOptions(p) {
       Object.assign(this.opts, p);
@@ -280,6 +286,7 @@ class BrowserSim {
       }
       if (p.fitDongle !== undefined || p.ftmRange !== undefined)
         this.fc.X.fc_radio_enable(o.fitDongle ? 1 : 0, o.ftmRange, Math.floor(Math.random() * 1e6));
+      if (p.multipath !== undefined || p.ftmOutliers !== undefined || p.radioBw !== undefined || p.ftm40Gain !== undefined) this._radioConfig();
       if (p.tailWheel !== undefined && this.ac.m !== (o.tailWheel ? TAIL_MODEL() : window.AIRCRAFT)) {
         this._aircraftParams();
         if (this.ac.parked) this.resetAircraft();
@@ -452,13 +459,19 @@ class BrowserSim {
         else if (this.navTrack.length && !ac.parked) this.navTrack.push(null);
       }
     }
-    // Radio to the dongle at the take-off point, 1 m up: path loss with
-    // exponent 2.2 from the signal at 1 m; the flight core's radio model does
-    // the rest (sim/common/radio_sim.h, the same as the PC simulator).
+    _radioConfig() {
+      const o = this.opts, X = this.fc.X;
+      X.fc_radio_config(o.multipath, o.ftmOutliers, o.ftm40Gain, 0.5, 150, 900);
+      this._param("radio_bw");
+      if (this.pidx.radio_bw >= 0) X.fc_param_set_at(this.pidx.radio_bw, +o.radioBw);
+    }
+    // Radio to the dongle (opts.dongleN/E from the take-off point, 1 m up):
+    // path loss with exponent 2.2 from the signal at 1 m; the flight core's
+    // radio model does the rest (sim/common/radio_sim.h, as the PC simulator).
     _radio(t) {
       const o = this.opts, X = this.fc.X, ac = this.ac;
       if (!o.fitDongle) { this.heard = true; this.lr = false; return; }
-      const slant = Math.hypot(ac.pos[0], ac.pos[1], -ac.pos[2] - 1);
+      const slant = Math.hypot(ac.pos[0] - o.dongleN, ac.pos[1] - o.dongleE, -ac.pos[2] - 1);
       const rssi = o.fail.dongle ? -200 : o.rssiP0 - 22 * Math.log10(Math.max(slant, 1));
       const r = X.fc_radio_step(Math.floor(t * 1000), slant, rssi, ac.euler()[0]);
       this.heard = (r & 1) === 1; this.lr = (r & 2) === 2;
@@ -472,15 +485,20 @@ class BrowserSim {
         this.sessSeen = count; this.okSeen = okCount;
       }
       const cur = this.ftmLog[this.ftmLog.length - 1];
-      if (sess && (!cur || cur.ok !== null)) this.ftmLog.push({ t0: t, t1: t + (X.fc_radio_at(4) - X.fc_radio_at(3)) / 1000, ok: null });
+      if (sess && (!cur || cur.ok !== null))
+        this.ftmLog.push({ t0: t, t1: t + (X.fc_radio_at(4) - X.fc_radio_at(3)) / 1000, ok: null, bw: X.fc_radio_at(12), acq: X.fc_nav_at(10) === 2 });
       this.wasSess = sess;
       while (this.ftmLog.length > 200) this.ftmLog.shift();
     }
     // What only the simulator knows about navigation and the radio (truth).
     navTruth() {
       const X = this.fc.X, ac = this.ac;
+      const o = this.opts;
       return { pos: [ac.pos[0], ac.pos[1]], est: [X.fc_nav_at(1), X.fc_nav_at(2)], mode: X.fc_nav_at(0), sd: X.fc_nav_at(3),
-        slant: Math.hypot(ac.pos[0], ac.pos[1], -ac.pos[2] - 1), heard: this.heard, lr: this.lr, track: this.track, navTrack: this.navTrack,
+        dongle: [o.dongleN, o.dongleE],
+        dl: { st: X.fc_nav_at(10), n: X.fc_nav_at(11), e: X.fc_nav_at(12), sd: X.fc_nav_at(13), r0: X.fc_nav_at(14) },
+        bw: X.fc_radio_at(5), apBw: X.fc_radio_at(10), bwSwitches: X.fc_radio_at(7), bwFallbacks: X.fc_radio_at(8), tainted: X.fc_radio_at(9),
+        slant: Math.hypot(ac.pos[0] - o.dongleN, ac.pos[1] - o.dongleE, -ac.pos[2] - 1), heard: this.heard, lr: this.lr, track: this.track, navTrack: this.navTrack,
         ftm: this.ftmLog, sessions: X.fc_radio_at(0), sessionsOk: X.fc_radio_at(1), t: this.t, pi: this.pi };
     }
     // Backup IMU (100 Hz), two magnetometers (50 Hz), pitot barometer (50 Hz)

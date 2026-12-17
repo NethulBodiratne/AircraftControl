@@ -20,15 +20,25 @@ const float kQScale = 0.0015f; // VIO scale drift
 const float kQPos = 0.3f;      // sideslip, heading error, m/s
 // Smallest variance each state may have (keeps P positive definite in
 // float over a long flight): 1 cm, 1 cm/s, 1 cm/s, 0.01 deg, 1e-5 scale.
-const float kPFloor[NavFilter::N] = {1e-4f, 1e-4f, 1e-4f, 1e-4f, 1e-4f, 3e-8f, 1e-10f};
+const float kPFloor[NavFilter::N] = {1e-4f, 1e-4f, 1e-4f, 1e-4f, 1e-4f, 3e-8f, 1e-10f, 1e-2f, 1e-2f};
 const uint32_t kNever = 0xFFFFFFFFu;
 const float kG = 9.80665f;
 const float kOswald = 0.8f;    // span efficiency of a straight, tapered wing
 
 inline int32_t tdiff(uint32_t a, uint32_t b) { return static_cast<int32_t>(a - b); }
+
+// FTM error floor, widened at low elevation: there the ground reflection
+// arrives almost with the direct path and lengthens the measured range
+// (always the same way, so averaging does not remove it): up to +1 m.
+float ftmSd(const RangeMeas& r, float dz) {
+  const float base = maxf(r.sd, r.sdFloor > 0.0f ? r.sdFloor : 1.5f);
+  const float horiz = sqrtf(maxf(sqf(r.range) - dz * dz, 1.0f));
+  const float elDeg = atan2f(fabsf(dz), horiz) * 57.29578f;
+  return sqrtf(base * base + sqf(expf(-elDeg / 8.0f)));
+}
 }  // namespace
 
-NavFilter::NavFilter() : cdLearned_(0.0f) { reset(); }
+NavFilter::NavFilter() : cdLearned_(0.0f), ringN_(0), lastMoveUs_(0), moveSeen_(false) { reset(); }
 
 void NavFilter::reset() {
   memset(x_, 0, sizeof(x_));
@@ -65,6 +75,29 @@ void NavFilter::reset() {
   out_.measAgeMs = kNever;
   lastMeasMs_ = kNever;
   out_.cdAir = cdLearned_;
+  // The dongle is found again on every flight (nothing about it is kept).
+  // The ground ring (ringN_ ...) is not cleared here: it is being measured
+  // while the plane sits disarmed, and is cleared when the plane moves.
+  loc_.reset();
+  dlState_ = DL_NONE;
+  r0_ = sd0_ = 0.0f;
+  softMs_ = 0;
+  stage1Ms_ = 0;
+  nisEw_ = 1.0f;
+  sinceStage_ = 0;
+  rechecks_ = 0;
+  dzLast_ = 0.0f;
+  flown_m_ = 0.0f;
+  out_.dlHoriz = -1.0f;
+}
+
+void NavFilter::setDongleForTest(float n, float e, float sd) {
+  loc_.reset();
+  for (int i = 0; i < N; ++i) P_[AN][i] = P_[i][AN] = P_[AE][i] = P_[i][AE] = 0.0f;
+  x_[AN] = n;
+  x_[AE] = e;
+  P_[AN][AN] = P_[AE][AE] = sqf(maxf(sd, 0.1f));
+  dlState_ = DL_LOCKED;
 }
 
 void NavFilter::addRange(const RangeMeas& m) {
@@ -166,8 +199,15 @@ void NavFilter::groundVel(float heading, float pitch, float* vN, float* vE) cons
 
 void NavFilter::startAir(const NavInputs& in) {
   air_ = true;
+  const float aNN = P_[AN][AN], aNE = P_[AN][AE], aEE = P_[AE][AE];
   for (int i = 0; i < N; ++i)
     for (int j = 0; j < N; ++j) P_[i][j] = 0.0f;
+  P_[AN][AN] = aNN;
+  P_[AN][AE] = P_[AE][AN] = aNE;
+  P_[AE][AE] = aEE;
+  // Started without a ground ring being seeded (a hand launch with no
+  // motion before it): seed now from whatever ring there is.
+  if (!loc_.seeded() && dlState_ != DL_LOCKED) seedFromRing(in.anchorUp);
   P_[PN][PN] = P_[PE][PE] = sqf(2.0f);
   if (in.airspeedOk && in.airspeed > 2.0f) {
     x_[VA] = in.airspeed;
@@ -203,6 +243,7 @@ void NavFilter::predict(const NavInputs& in, float dt) {
   const float vE = x_[VA] * cE + x_[WE];
   x_[PN] += vN * dt;
   x_[PE] += vE * dt;
+  flown_m_ += sqrtf(vN * vN + vE * vE) * dt;
   if (x_[VA] < 0.0f) x_[VA] = 0.0f;
 
   // P = F P F^T + Q with F = I + G (G nonzero only in the position rows).
@@ -499,13 +540,19 @@ void NavFilter::processRange(const RangeMeas& r, const NavInputs& in) {
   float pN, pE, h;
   if (!posAt(r.t_us, &pN, &pE, &h)) return;
   if (h < -1e8f) h = in.height;
-  const float dN = pN - in.anchorN, dE = pE - in.anchorE;
+  // Not located yet: the ranges go to the candidate dongle positions.
+  if (dlState_ != DL_LOCKED) {
+    bankRange(r, in, pN, pE, h);
+    return;
+  }
+  const float dN = pN - x_[AN], dE = pE - x_[AE];
   // Height of the plane above the dongle's antenna: the barometer's height
   // above take-off minus the antenna height. Without it, assume level with a
   // wide uncertainty.
   const float dz = in.heightOk ? h - in.anchorUp : 0.0f;
   const float dzVar = in.heightOk ? sqf(0.6f) : sqf(6.0f);
   const float rs = maxf(sqrtf(dN * dN + dE * dE + dz * dz), 0.5f);
+  dzLast_ = dz;
   float H[1][N];
   memset(H, 0, sizeof(H));
   float z[1], hx[1], Rv[1];
@@ -522,6 +569,8 @@ void NavFilter::processRange(const RangeMeas& r, const NavInputs& in) {
     hx[0] = rs;
     H[0][PN] = dN / rs;
     H[0][PE] = dE / rs;
+    H[0][AN] = -dN / rs;
+    H[0][AE] = -dE / rs;
     Rv[0] = sqf(0.2f * atLeast);
     if (update(1, z, hx, H, Rv, 0.0f)) {
       lastRangeMs_ = in.nowUs / 1000u;
@@ -535,9 +584,12 @@ void NavFilter::processRange(const RangeMeas& r, const NavInputs& in) {
     hx[0] = rs;
     H[0][PN] = dN / rs;
     H[0][PE] = dE / rs;
-    // The FTM noise has a floor (reflections, calibration) that averaging
-    // does not remove; near overhead the height error shows up in the range.
-    Rv[0] = sqf(maxf(r.sd, 1.5f)) + sqf(dz / rs) * dzVar;
+    H[0][AN] = -dN / rs;
+    H[0][AE] = -dE / rs;
+    // The FTM noise has a floor (reflections, calibration: measured per
+    // channel width on the bench) that averaging does not remove; near
+    // overhead the height error shows up in the range.
+    Rv[0] = sqf(ftmSd(r, dz)) + sqf(dz / rs) * dzVar;
   } else {
     // RSSI = P0 - 10 n log10(range): about +-5 dB, worse in a bank (the
     // antennas turn away from each other).
@@ -546,14 +598,50 @@ void NavFilter::processRange(const RangeMeas& r, const NavInputs& in) {
     const float dh = -10.0f * n / (2.302585f * rs);
     H[0][PN] = dh * dN / rs;
     H[0][PE] = dh * dE / rs;
+    H[0][AN] = -dh * dN / rs;
+    H[0][AE] = -dh * dE / rs;
     const float sdDb = 5.0f * (1.0f + fabsf(in.roll) / 0.5f);
     // The median spans ~1.5 s of flight: +-0.75 s of movement, which close
     // in is many dB.
     const float moveDb = dh * maxf(x_[VA], 5.0f) * 0.75f;
     Rv[0] = sdDb * sdDb + moveDb * moveDb;
   }
+  // Normalised residual of an FTM range (for the re-check).
+  float nis = 0.0f;
+  if (r.kind == 1) {
+    float S = Rv[0];
+    for (int i = 0; i < N; ++i)
+      for (int j = 0; j < N; ++j) S += H[0][i] * P_[i][j] * H[0][j];
+    nis = S > 1e-9f ? sqf(z[0] - hx[0]) / S : 0.0f;
+  }
   if (update(1, z, hx, H, Rv, 9.0f)) {
     rangeRejectRun_[r.kind == 1 ? 0 : 1] = 0;
+    if (r.kind == 1) {
+      // Ranges accepted but fitting badly for a while: the same re-check
+      // as a run of rejections.
+      nisEw_ += (minf(nis, 25.0f) - nisEw_) * 0.2f;
+      if (sinceStage_ < 255) ++sinceStage_;
+      if (sinceStage_ >= 10 && nisEw_ > 6.0f) {
+        nisEw_ = 1.0f;
+        sinceStage_ = 0;
+        const uint32_t nowMs = in.nowUs / 1000u;
+        // With VIO measuring the path, the plane's own estimate is not the
+        // suspect: the lock is. Without VIO, widen the estimate first.
+        const bool vioGood = lastVioMs_ != kNever && nowMs - lastVioMs_ < 2000u;
+        if (vioGood || (stage1Ms_ != 0 && nowMs - stage1Ms_ < 60000u)) {
+          reopenDongle(pN, pE, sqrtf(maxf(sqf(r.range) - dz * dz, 0.0f)), nowMs);
+          return;
+        }
+        stage1Ms_ = nowMs ? nowMs : 1;
+        P_[PN][PN] += 25.0f;
+        P_[PE][PE] += 25.0f;
+        P_[A][A] += sqf(3.0f * kDeg);
+        P_[S][S] += sqf(0.03f);
+        P_[WN][WN] += 1.0f;
+        P_[WE][WE] += 1.0f;
+        conditionP();
+      }
+    }
     lastRangeMs_ = in.nowUs / 1000u;
     if (r.kind == 1) lastFtmMs_ = lastRangeMs_;
     out_.range = r.kind == 1 ? r.range : powf(10.0f, (in.rssiP0 - r.rssi) / (10.0f * n));
@@ -568,6 +656,24 @@ void NavFilter::processRange(const RangeMeas& r, const NavInputs& in) {
   if (++run >= (r.kind == 1 ? 4 : 8)) {
     run = 0;
     const float y = (r.kind == 1) ? (z[0] - hx[0]) : (z[0] - hx[0]) / maxf(fabsf(H[0][PN]) + fabsf(H[0][PE]), 1e-3f);
+    // Re-check, stage 1: the plane's own estimate has drifted further than
+    // it believes (dead reckoning, VIO scale or heading, wind): widen those
+    // and take the range. Stage 2, if that happens again within a minute:
+    // the dongle's lock itself is doubted and the candidates re-open.
+    if (r.kind == 1) {
+      const uint32_t nowMs = in.nowUs / 1000u;
+      const bool vioGood = lastVioMs_ != kNever && nowMs - lastVioMs_ < 2000u;
+      if (vioGood || (stage1Ms_ != 0 && nowMs - stage1Ms_ < 60000u)) {
+        reopenDongle(pN, pE, sqrtf(maxf(sqf(r.range) - dz * dz, 0.0f)), nowMs);
+        return;
+      }
+      stage1Ms_ = nowMs ? nowMs : 1;
+      sinceStage_ = 0;
+      P_[A][A] += sqf(3.0f * kDeg);
+      P_[S][S] += sqf(0.03f);
+      P_[WN][WN] += 1.0f;
+      P_[WE][WE] += 1.0f;
+    }
     P_[PN][PN] += y * y;
     P_[PE][PE] += y * y;
     conditionP();
@@ -580,8 +686,218 @@ void NavFilter::processRange(const RangeMeas& r, const NavInputs& in) {
   }
 }
 
+// Candidate dongle positions (before the lock): FTM ranges update and
+// weigh them; weak-signal bounds and RSSI only nudge the weights, at most
+// every 2 s and by a capped amount.
+void NavFilter::bankRange(const RangeMeas& r, const NavInputs& in, float pN, float pE, float h) {
+  const uint32_t nowMs = in.nowUs / 1000u;
+  const float dz = in.heightOk ? h - in.anchorUp : 0.0f;
+  const float dzVar = in.heightOk ? sqf(0.6f) : sqf(6.0f);
+  dzLast_ = dz;
+  const float n = in.rssiExp > 0.5f ? in.rssiExp : 2.2f;
+  const float tS = r.t_us * 1e-6f;
+  // The plane's position uncertainty along the line of sight. Without VIO
+  // most of the filter's own uncertainty is the wind, which the candidates
+  // carry themselves: at most 3 m of it. With VIO all of it. Either way
+  // plus the path's shape error, 1.5 % of the distance from the take-off
+  // point (VIO scale, heading reference): ranges taken far out, where the
+  // path is least sure, count for less.
+  const bool vioNow = lastVioMs_ != kNever && nowMs - lastVioMs_ < 2000u;
+  const float pmax = maxf(P_[PN][PN], P_[PE][PE]);
+  const float f = (!vioNow && pmax > 9.0f) ? 9.0f / pmax : 1.0f;
+  const float pathVar = sqf(0.015f * sqrtf(pN * pN + pE * pE));
+  const float windSd = sqrtf(maxf(P_[WN][WN], P_[WE][WE]));
+  if (r.kind == 1) {
+    const float sdr = ftmSd(r, dz);
+    const float horiz = sqrtf(maxf(sqf(r.range) - dz * dz, 0.0f));
+    if (!loc_.seeded()) {
+      // No ground ring: a ring round where the plane is now.
+      loc_.seedRing(pN, pE, horiz, maxf(sdr, 2.0f) + sqrtf(f * (P_[PN][PN] + P_[PE][PE])), windSd, tS);
+      dlState_ = DL_ACQUIRE;
+      flown_m_ = 0.0f;
+    }
+    if (vioNow) loc_.windHint(0.5f);
+    loc_.ftm(tS, pN, pE, f * P_[PN][PN] + pathVar, f * P_[PN][PE], f * P_[PE][PE] + pathVar, dz, dzVar, r.range, sdr,
+             vioNow ? 0.98f : 1.0f);
+    if (loc_.allInconsistent()) {
+      // Every candidate disagrees: seed again round the plane.
+      loc_.seedRing(pN, pE, horiz, maxf(sdr, 3.0f), windSd, tS);
+      flown_m_ = 0.0f;
+      loc_.ringPrior(r0_, sqrtf(sqf(sd0_) + P_[PN][PN] + P_[PE][PE]));
+      if (rechecks_ < 255) ++rechecks_;
+    }
+    float m[4], C[4][4];
+    if (loc_.lockable(horiz, m, C)) lockDongle(m, C, in.nowUs * 1e-6f - loc_.seedT());
+    return;
+  }
+  if (!loc_.seeded() || (softMs_ != 0 && nowMs - softMs_ < 2000u)) return;
+  softMs_ = nowMs ? nowMs : 1;
+  float least = -1.0f;
+  if (r.kind == 3) least = r.range;
+  else if (r.kind == 2 && r.edgeDbm < 0.0f && r.rssi < r.edgeDbm)
+    least = 0.8f * powf(10.0f, (in.rssiP0 - r.rssi) / (10.0f * n));
+  if (least > 0.0f) {
+    loc_.atLeast(tS, pN, pE, dz, least);
+  } else if (r.kind == 2) {
+    const float range = powf(10.0f, (in.rssiP0 - r.rssi) / (10.0f * n));
+    const float sdDb = 5.0f * (1.0f + fabsf(in.roll) / 0.5f);
+    loc_.rssi(tS, pN, pE, dz, range, sdDb * 2.302585f / (10.0f * n));
+  }
+}
+
+// Located: the dongle becomes two states, and the wind correction found
+// with it moves the wind and the position (the path drifted by that wind
+// for tau seconds since the candidates were seeded).
+void NavFilter::lockDongle(const float m[4], const float C[4][4], float tau) {
+  tau = maxf(tau, 0.0f);
+  const bool vioGood = lastVioMs_ != kNever && lastUs_ / 1000u - lastVioMs_ < 2000u;
+  if (vioGood) {
+    // VIO measured the path: only the dongle is new.
+    for (int i = 0; i < N; ++i) P_[AN][i] = P_[i][AN] = P_[AE][i] = P_[i][AE] = 0.0f;
+    x_[AN] = m[0];
+    x_[AE] = m[1];
+    P_[AN][AN] = 1.5f * C[0][0] + 1.0f;
+    P_[AE][AE] = 1.5f * C[1][1] + 1.0f;
+    P_[AN][AE] = P_[AE][AN] = 1.5f * C[0][1];
+  } else {
+    const float ppN = minf(P_[PN][PN], 64.0f), ppE = minf(P_[PE][PE], 64.0f);
+    const int idx[4] = {AN, AE, WN, WE};
+    for (int k = 0; k < 4; ++k)
+      for (int i = 0; i < N; ++i) P_[idx[k]][i] = P_[i][idx[k]] = 0.0f;
+    for (int i = 0; i < N; ++i) P_[PN][i] = P_[i][PN] = P_[PE][i] = P_[i][PE] = 0.0f;
+    x_[AN] = m[0];
+    x_[AE] = m[1];
+    x_[WN] += m[2];
+    x_[WE] += m[3];
+    x_[PN] += m[2] * tau;
+    x_[PE] += m[3] * tau;
+    // A little wider than the cluster: its link to the plane's own estimate
+    // (the same path was used to find it) is not carried over in full.
+    float Cw[4][4];
+    for (int r = 0; r < 4; ++r)
+      for (int q = 0; q < 4; ++q) Cw[r][q] = 1.5f * C[r][q];
+    Cw[0][0] += 1.0f;
+    Cw[1][1] += 1.0f;
+    Cw[2][2] += 0.01f;
+    Cw[3][3] += 0.01f;
+    for (int r = 0; r < 4; ++r)
+      for (int q = 0; q < 4; ++q) P_[idx[r]][idx[q]] = Cw[r][q];
+    // p = p_nav + w tau: its covariance and its link to the dongle and wind.
+    const int pos[2] = {PN, PE};
+    for (int a = 0; a < 2; ++a) {
+      for (int b = 0; b < 2; ++b) P_[pos[a]][pos[b]] = tau * tau * Cw[2 + a][2 + b];
+      for (int k = 0; k < 4; ++k) P_[pos[a]][idx[k]] = P_[idx[k]][pos[a]] = tau * Cw[2 + a][k];
+    }
+    P_[PN][PN] += ppN;
+    P_[PE][PE] += ppE;
+  }
+  dlState_ = DL_LOCKED;
+  stage1Ms_ = 0;
+  nisEw_ = 1.0f;
+  sinceStage_ = 0;
+  rangeRejectRun_[0] = rangeRejectRun_[1] = 0;
+  conditionP();
+}
+
+// The lock is doubted: candidates again, round the plane at the measured
+// distance, the old lock among them (favoured x3), checked against the
+// ground ring.
+void NavFilter::reopenDongle(float pN, float pE, float horiz, uint32_t nowMs) {
+  (void)nowMs;
+  const float oN = x_[AN], oE = x_[AE];
+  const float oSd = sqrtf(P_[AN][AN] + P_[AE][AE]);
+  loc_.seedRing(pN, pE, horiz, 3.0f + sqrtf(P_[PN][PN] + P_[PE][PE]), sqrtf(maxf(P_[WN][WN], P_[WE][WE])),
+                lastUs_ * 1e-6f);
+  flown_m_ = 0.0f;
+  // Without VIO the old lock stays the favourite (x3: the plane's own
+  // estimate is as likely to be wrong); with VIO it is just one candidate.
+  const bool vioGood = lastVioMs_ != kNever && lastUs_ / 1000u - lastVioMs_ < 2000u;
+  loc_.addCandidate(oN, oE, maxf(oSd, 3.0f), vioGood ? 0.0f : 1.1f);
+  loc_.ringPrior(r0_, sqrtf(sqf(sd0_) + P_[PN][PN] + P_[PE][PE]));
+  for (int i = 0; i < N; ++i) P_[AN][i] = P_[i][AN] = P_[AE][i] = P_[i][AE] = 0.0f;
+  P_[AN][AN] = P_[AE][AE] = kPFloor[AN];
+  dlState_ = DL_ACQUIRE;
+  if (rechecks_ < 255) ++rechecks_;
+  stage1Ms_ = 0;
+  conditionP();
+}
+
+namespace {
+// Median and robust spread of the ground ranges (horizontal).
+bool ringStats(const float* r, int n, float up, float* med, float* sd) {
+  if (n <= 0) return false;
+  float s[8];
+  for (int i = 0; i < n; ++i) s[i] = sqrtf(maxf(r[i] * r[i] - up * up, 0.0f));
+  for (int i = 1; i < n; ++i) {
+    const float x = s[i];
+    int j = i - 1;
+    while (j >= 0 && s[j] > x) { s[j + 1] = s[j]; --j; }
+    s[j + 1] = x;
+  }
+  *med = (n & 1) ? s[n / 2] : 0.5f * (s[n / 2 - 1] + s[n / 2]);
+  float d[8];
+  for (int i = 0; i < n; ++i) d[i] = fabsf(s[i] - *med);
+  for (int i = 1; i < n; ++i) {
+    const float x = d[i];
+    int j = i - 1;
+    while (j >= 0 && d[j] > x) { d[j + 1] = d[j]; --j; }
+    d[j + 1] = x;
+  }
+  const float mad = (n & 1) ? d[n / 2] : 0.5f * (d[n / 2 - 1] + d[n / 2]);
+  // Ground-level FTM sees strong reflections: never better than 2 m.
+  *sd = n >= 3 ? maxf(2.0f, 1.48f * mad) : 3.0f;
+  return true;
+}
+}  // namespace
+
+// While the plane sits still on the ground: FTM ranges give the ring the
+// dongle is on, round the take-off point. Anything measured while the plane
+// moved (or up to 4.5 s before: a session lasts up to 8 s) is dropped, and
+// any movement clears what was gathered.
+void NavFilter::groundRing(const NavInputs& in) {
+  if (!in.still) {
+    ringN_ = 0;
+    lastMoveUs_ = in.nowUs;
+    moveSeen_ = true;
+    return;
+  }
+  for (int i = 0; i < rangeN_; ++i) {
+    const RangeMeas& q = rangeQ_[i];
+    if (q.kind != 1 || q.range <= 0.0f) continue;
+    if (moveSeen_ && tdiff(q.t_us, lastMoveUs_) < 4500000) continue;
+    if (ringN_ == 8) {
+      for (int k = 1; k < 8; ++k) { ringT_[k - 1] = ringT_[k]; ringR_[k - 1] = ringR_[k]; }
+      --ringN_;
+    }
+    ringT_[ringN_] = q.t_us * 1e-6f;
+    ringR_[ringN_] = q.range;
+    ++ringN_;
+  }
+  // Only the last 90 s.
+  const float now = in.nowUs * 1e-6f;
+  while (ringN_ > 0 && now - ringT_[0] > 90.0f) {
+    for (int k = 1; k < ringN_; ++k) { ringT_[k - 1] = ringT_[k]; ringR_[k - 1] = ringR_[k]; }
+    --ringN_;
+  }
+}
+
+void NavFilter::seedFromRing(float anchorUp) {
+  float med, sd;
+  if (!ringStats(ringR_, ringN_, anchorUp, &med, &sd)) return;  // first range in the air will seed
+  r0_ = med;
+  sd0_ = sd;
+  // Wind correction allowed: small with VIO (it measures the path), the
+  // full unknown wind without.
+  const bool vio = lastVioMs_ != kNever && lastUs_ / 1000u - lastVioMs_ < 2000u;
+  loc_.seedRing(0.0f, 0.0f, med, sd, vio ? 0.7f : 4.0f, lastUs_ * 1e-6f);
+  flown_m_ = 0.0f;
+  dlState_ = DL_ACQUIRE;
+  ringN_ = 0;  // used for this flight
+}
+
 void NavFilter::step(const NavInputs& in) {
   if (!in.armed) {
+    groundRing(in);
     // Keep the last VIO frame for display, forget the rest.
     bool keep = haveLast_;
     pilink::Vio lastCopy = last_;
@@ -590,6 +906,7 @@ void NavFilter::step(const NavInputs& in) {
     lastUs_ = in.nowUs;
     first_ = false;
     if (keep) { last_ = lastCopy; haveLast_ = true; }
+    dlState_ = ringN_ ? DL_GROUND : DL_NONE;
     fillOut(in);
     return;
   }
@@ -606,6 +923,17 @@ void NavFilter::step(const NavInputs& in) {
   } else if (!in.airborne) {
     // The take-off roll is the position; no air model on the ground.
     air_ = false;
+    // Armed and still: keep measuring the ring. Moving (the take-off roll,
+    // or picked up for a hand launch): the candidates start round it.
+    if (dlState_ != DL_LOCKED && !loc_.seeded()) {
+      const bool moving = !in.still || in.rollDist > 0.3f || in.rollSpeed > 0.5f;
+      if (!moving) {
+        groundRing(in);
+        dlState_ = ringN_ ? DL_GROUND : DL_NONE;
+      } else {
+        seedFromRing(in.anchorUp);
+      }
+    }
     x_[PN] = in.rollDist * cosf(in.runwayHeading);
     x_[PE] = in.rollDist * sinf(in.runwayHeading);
     x_[VA] = in.rollSpeed;
@@ -719,6 +1047,40 @@ void NavFilter::fillOut(const NavInputs& in) {
     out_.features = 0;
     out_.vioStatus = pilink::VIO_ST_OFF;
     out_.heightOk = false;
+  }
+  // Ground dongle
+  out_.dlState = dlState_;
+  out_.dlRechecks = rechecks_;
+  out_.dlR0 = r0_;
+  out_.dlCands = static_cast<uint8_t>(loc_.count());
+  out_.dlClusters = 0;
+  out_.dlLeadW = 0.0f;
+  out_.dlHoriz = -1.0f;
+  if (dlState_ == DL_LOCKED) {
+    out_.dlN = x_[AN];
+    out_.dlE = x_[AE];
+    out_.dlSd = sqrtf(P_[AN][AN] + P_[AE][AE]);
+    out_.dlClusters = 1;
+    out_.dlLeadW = 1.0f;
+    out_.dlHoriz = sqrtf(sqf(x_[PN] - x_[AN]) + sqf(x_[PE] - x_[AE]));
+  } else if (loc_.seeded()) {
+    const DongleLocator::Summary sm = loc_.summary();
+    out_.dlN = sm.mN;
+    out_.dlE = sm.mE;
+    out_.dlSd = sm.sd;
+    out_.dlClusters = sm.clusters;
+    out_.dlLeadW = sm.leadW;
+  } else {
+    out_.dlN = out_.dlE = out_.dlSd = 0.0f;
+    float med, sd;
+    if (ringStats(ringR_, ringN_, in.anchorUp, &med, &sd)) {
+      out_.dlR0 = med;  // the ring measured so far on the ground
+      out_.dlSd = sd;
+    }
+  }
+  if (dlState_ != DL_LOCKED && out_.measRange > 0.0f && out_.measAgeMs < 5000u) {
+    const float dz = in.heightOk ? in.height - in.anchorUp : 0.0f;
+    out_.dlHoriz = sqrtf(maxf(sqf(out_.measRange) - dz * dz, 0.0f));
   }
   if (!in.armed) out_.mode = NAV_OFF;
   else if (!air_ && !flown_) out_.mode = fresh ? NAV_VIO : NAV_OFF;

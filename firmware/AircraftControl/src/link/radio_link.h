@@ -108,8 +108,10 @@ struct FtmContext {
   // What the navigation needs
   bool vioOk;            // VIO tracking (little need for ranges)
   float posSd;           // m, navigation position uncertainty
-  float horiz;           // m, estimated horizontal distance to the dongle
+  float horiz;           // m, estimated horizontal distance to the dongle (<0 = unknown)
   float height;          // m, height above the dongle's antenna
+  bool acquire;          // the dongle's bearing is not resolved yet: fastest sessions
+  bool bwPause;          // the channel width is changing: no session
 };
 
 enum FtmReason : uint8_t {
@@ -124,7 +126,9 @@ enum FtmReason : uint8_t {
   FTM_R_WEAK,           // weak link: smallest airtime
   FTM_R_SAVE,           // power saving
   FTM_R_QUALITY,        // poor sessions: more frames
-  FTM_R_GROUND          // on the ground (disarmed): occasional check
+  FTM_R_GROUND,         // on the ground (disarmed): ring to the dongle, slow
+  FTM_R_ACQUIRE,        // finding the dongle's bearing: short sessions, often
+  FTM_R_BWSWITCH        // channel width changing: paused
 };
 
 struct FtmChoice {
@@ -143,15 +147,24 @@ class FtmController {
   FtmChoice next(const FtmContext& c);
   // Report of the session just finished: ok, valid frames, how long it took,
   // and the spread of its per-frame distances (m, NaN if unknown).
-  void report(uint32_t nowMs, bool ok, uint8_t requested, uint8_t valid, uint32_t durationMs, float scatterM);
+  // bw: 0 = 20 MHz, 1 = 40 MHz (statistics are kept per channel width).
+  void report(uint32_t nowMs, bool ok, uint8_t requested, uint8_t valid, uint32_t durationMs, float scatterM,
+              uint8_t bw = 0);
   float validFrac() const { return validFrac_; }
   float scatter() const { return scatter_; }
+  // Per channel width: smoothed valid fraction, spread (NaN = unknown) and
+  // sessions seen.
+  float validFracBw(int bw) const { return validBw_[bw & 1]; }
+  float scatterBw(int bw) const { return scatBw_[bw & 1]; }
+  uint16_t sessionsBw(int bw) const { return nBw_[bw & 1]; }
   uint32_t sessionMs(uint8_t frames, uint8_t period100ms) const;
   const FtmChoice& last() const { return last_; }
 
   static const float kExchangeMs;  // airtime of one FTM frame + ACK (estimate)
 
  private:
+  float validBw_[2], scatBw_[2];
+  uint16_t nBw_[2];
   float validFrac_;      // smoothed valid / requested
   float scatter_;        // smoothed per-frame spread, m
   float msPerBurst_;     // learned: measured session length / (bursts x period)
@@ -160,6 +173,89 @@ class FtmController {
   FtmChoice last_;
   FtmChoice cand_;       // a change waits for a second identical decision
   bool candSet_;
+};
+
+// ---------------------------------------------------------------------------
+// Channel width of the dongle link: 20 MHz (HT20) or 40 MHz (HT40).
+//
+// 40 MHz doubles the raw rate and, in principle, halves FTM's timing error;
+// Espressif's own FTM example recommends 20 MHz for accuracy on its chips,
+// so 40 MHz has to earn its place: it is tried only on a strong, clean link,
+// kept only while its FTM sessions are no worse than at 20 MHz, and dropped
+// at once when the link weakens. The dongle (the access point) sets the
+// width; the plane asks for it ("$BW,40,seq"), the dongle answers
+// ("$BWACK,40,seq") and falls back to 20 MHz on its own whenever it stops
+// hearing the plane. Both sides start at 20 MHz. FTM pauses from the
+// request until a second after the answer, and a session that overlapped
+// the change is thrown away.
+// ---------------------------------------------------------------------------
+enum Bw : uint8_t { BW_20 = 0, BW_40 = 1 };
+
+enum BwReason : uint8_t {
+  BW_R_OFF = 0,        // radio_bw 0: 20 MHz only
+  BW_R_WAIT,           // 20 MHz: link not (yet) strong enough for long enough
+  BW_R_UP,             // 40 MHz: strong, clean link
+  BW_R_WEAK,           // back to 20: signal below the down threshold
+  BW_R_LOSS,           // back to 20: packets lost
+  BW_R_LINK,           // back to 20: link tier, long-range mode, not joined
+  BW_R_FTM,            // back to 20 (and held there): FTM worse at 40 MHz
+  BW_R_NOACK,          // the dongle did not answer the change
+  BW_R_BACKOFF,        // 20 MHz: waiting after a fall-back
+  BW_R_MANUAL          // 20 MHz: hand-flown, no change that could drop frames
+};
+
+struct BwContext {
+  uint32_t nowMs;
+  uint8_t mode;        // radio_bw: 0 20 only, 1 auto (FTM must be no worse), 2 auto (link only)
+  Tier tier;
+  int rssi;            // dBm median, 127 = unknown
+  float loss;          // heartbeat loss 0..1
+  bool longRange;
+  bool connected;
+  bool handFlown;      // a pilot is flying: never switch up
+};
+
+struct BwThresholds {
+  int upDbm = -65;         // 40 MHz needs at least this ...
+  float upLoss = 0.03f;    // ... and at most this loss ...
+  uint32_t upHoldMs = 10000;  // ... for this long
+  int downDbm = -72;       // back to 20 below this
+  float downLoss = 0.08f;  // or above this loss
+  uint32_t ackTimeoutMs = 2000;
+  uint32_t settleMs = 1000;   // FTM waits this long after the answer
+  uint32_t backoffMs = 30000; // after a fall-back; doubles if it keeps happening
+  uint32_t backoffMaxMs = 240000;
+  float ftmWorse = 1.3f;   // 40 MHz spread more than this x the 20 MHz spread: worse
+};
+
+class BandwidthController {
+ public:
+  BandwidthController();
+  // Every cycle. Returns a width to request from the dongle now (BW_20 or
+  // BW_40), or -1 for nothing to send.
+  int update(const BwContext& c, const FtmController& ftm);
+  // The dongle's answer.
+  void onAck(uint32_t nowMs, uint8_t bw);
+  Bw bw() const { return cur_; }              // width both sides agree on
+  bool switching() const { return state_ != 0; }
+  bool pauseFtm(uint32_t nowMs) const;        // no FTM session now
+  // A session that ran from startMs to endMs overlapped a change: discard.
+  bool tainted(uint32_t startMs, uint32_t endMs) const;
+  uint8_t reason() const { return reason_; }
+  uint16_t switches() const { return switches_; }
+  uint16_t fallbacks() const { return fallbacks_; }
+  uint8_t seq() const { return seq_; }
+  BwThresholds th;
+
+ private:
+  int request(uint32_t nowMs, Bw to);
+  Bw cur_, target_;
+  uint8_t state_;          // 0 steady, 1 waiting for the answer, 2 settling
+  uint32_t reqMs_, settleUntilMs_, lastChangeStartMs_, lastChangeEndMs_;
+  uint32_t goodSinceMs_, upMs_, blockUntilMs_, backoffMs_;
+  bool goodTiming_;
+  uint8_t reason_, seq_;
+  uint16_t switches_, fallbacks_;
 };
 
 // One finished FTM session as a navigation measurement: the time it

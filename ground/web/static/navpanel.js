@@ -4,7 +4,7 @@
  * the real plane; in the simulator it also draws the truth for comparison.
  *
  *   Developer -> Navigation & radio : status tiles, map, FTM timeline, charts
- *   Pilot screen                    : a compact card (four lamps + mini map)
+ *   Pilot screen                    : a compact card (five lamps + mini map)
  *
  * Uses the helpers and state of app.js ($, msg, fresh, S, sim, COLORS ...).
  */
@@ -16,7 +16,9 @@ const VIO_REQ = ["off", "standby", "running"];
 const NAVM = {
   path: [], lastNavT: null, wasArmed: false,
   ftm: [], prevRun: 0, lastLnkT: null,      // FTM sessions seen in LNK (real plane)
-  tiers: [],                                // [t, tier] link tier history
+  tiers: [],                                // [t, tier, lr, bw] link tier history
+  dlc: [], lastDlcT: null,                  // candidate dongle positions [n, e, w%] (DLC)
+  airSince: null,                           // ground-station time the plane left the ground
 };
 
 // Clock of the timeline: the simulator's own time when simulating (it can run
@@ -27,7 +29,17 @@ function navClock() { return S.demo && sim ? sim.t : now(); }
 function navUpdate() {
   const t = navClock(), sys = msg("SYS"), n = fresh("NAV", 3) ? msg("NAV") : null, l = fresh("LNK", 4) ? msg("LNK") : null;
   const armed = !!(sys && sys.armed);
-  if (armed && !NAVM.wasArmed) { NAVM.path = []; NAVM.ftm = []; }   // the navigation's origin resets at arming
+  if (armed && !NAVM.wasArmed) { NAVM.path = []; NAVM.ftm = []; NAVM.dlc = []; }   // the navigation's origin resets at arming
+  const airborne = !!(sys && sys.airborne);
+  if (airborne && NAVM.airSince === null) NAVM.airSince = t;
+  if (!airborne) NAVM.airSince = null;
+  const dlc = fresh("DLC", 5) ? msg("DLC") : null;
+  if (dlc && dlc.raw && dlc.raw[0] !== NAVM.lastDlcT) {
+    NAVM.lastDlcT = dlc.raw[0];
+    const r = dlc.raw.map(Number), k = r[1] | 0;
+    NAVM.dlc = [];
+    for (let i = 0; i < k; i++) NAVM.dlc.push([r[2 + 3 * i], r[3 + 3 * i], r[4 + 3 * i]]);
+  }
   NAVM.wasArmed = armed;
   if (n && n.t_ms !== NAVM.lastNavT) {
     NAVM.lastNavT = n.t_ms;
@@ -39,7 +51,8 @@ function navUpdate() {
   }
   if (l && l.t_ms !== NAVM.lastLnkT) {
     NAVM.lastLnkT = l.t_ms;
-    NAVM.tiers.push([t, l.tier, l.lr]);
+    NAVM.tiers.push([t, l.tier, l.lr, l.bw || 20]);
+    if (l.dl_st !== 2) NAVM.dlc = [];
     while (NAVM.tiers.length && NAVM.tiers[0][0] < t - 90) NAVM.tiers.shift();
     // Sessions often run back to back, so a session also ends when the last
     // session's result changes or when it has run past its planned length.
@@ -54,8 +67,9 @@ function navUpdate() {
   // Simulator: the truth beside the estimate (the real plane cannot know it).
   if (S.demo && sim && sim.navTruth) {
     const tr = sim.navTruth();
-    pushH("true_dist", Math.hypot(tr.pos[0], tr.pos[1]), t);
+    pushH("true_dist", Math.hypot(tr.pos[0] - tr.dongle[0], tr.pos[1] - tr.dongle[1]), t);
     if (tr.mode >= 1) pushH("nav_err", Math.hypot(tr.est[0] - tr.pos[0], tr.est[1] - tr.pos[1]), t);
+    if (tr.dl && tr.dl.st >= 2) pushH("dl_err", Math.hypot(tr.dl.n - tr.dongle[0], tr.dl.e - tr.dongle[1]), t);
   }
 }
 
@@ -95,8 +109,22 @@ function navStatus() {
   if (!l) out.link = { cls: "", v: "no dongle", s: "direct Wi-Fi or USB link (no LNK telemetry)" };
   else {
     const tier = l.tier | 0;
-    out.link = { cls: ["ok", "warn", "warn", "crit"][tier], v: ["GOOD", "WEAK", "SLIM", "LOST"][tier] + (l.lr ? " · LR" : ""),
-      rssi: l.rssi === 127 ? NaN : l.rssi, s: `${l.rssi === 127 ? "—" : l.rssi + " dBm"} · ${fmt(l.loss, 0)} % heartbeats lost${l.lr ? " · long-range mode" : ""}` };
+    out.link = { cls: ["ok", "warn", "warn", "crit"][tier], v: ["GOOD", "WEAK", "SLIM", "LOST"][tier] + (l.lr ? " · LR" : "") + ` · ${l.bw || 20} MHz`,
+      rssi: l.rssi === 127 ? NaN : l.rssi, s: `${l.rssi === 127 ? "—" : l.rssi + " dBm"} · ${fmt(l.loss, 0)} % heartbeats lost${l.lr ? " · long-range mode" : ""}` +
+        ` · width: ${l.bw_sw ? "changing" : (BW_REASONS[l.bw_reason] || "?")}` };
+  }
+  // The ground station's position (the dongle), found again every flight
+  if (!l) out.dl = { cls: "", v: "—", s: "" };
+  else {
+    const stt = l.dl_st | 0, airS = NAVM.airSince === null ? 0 : now() - NAVM.airSince;
+    const re = l.dl_rechecks ? ` · re-checked ${l.dl_rechecks}×` : "";
+    if (stt === 3) out.dl = { cls: "ok", v: "LOCATED", s: `${fmt(Math.hypot(l.dl_n, l.dl_e), 0)} m from the take-off point, ±${fmt(l.dl_sd, 1)} m${l.dl_r0 > 0 ? ` · ring ${fmt(l.dl_r0, 0)} m` : ""}${re}` };
+    else if (stt === 2) out.dl = { cls: airS > 90 ? "warn" : "", v: l.dl_clusters >= 2 ? "MIRROR: TURN" : "FINDING BEARING",
+      prog: clamp((l.dl_lead || 0) / 97, 0, 1),
+      s: `${l.dl_cands} candidates, ${l.dl_clusters} group${l.dl_clusters === 1 ? "" : "s"}, leading ${fmt(l.dl_lead, 0)} % (97 % to lock)` +
+        `${l.dl_r0 > 0 ? ` · ring ${fmt(l.dl_r0, 0)} m` : " · no ground ring"}${re} · homing uses the take-off point` };
+    else if (stt === 1) out.dl = { cls: "", v: "MEASURING RING", s: `${fmt(l.dl_r0, 1)} m (±${fmt(l.dl_sd, 1)}) from here — keep still until take-off` };
+    else out.dl = { cls: "", v: "UNKNOWN", s: armed ? "no FTM range yet: the first range in the air starts the search" : "no FTM range yet (keep the plane still on the ground)" };
   }
   // FTM
   if (!l) out.ftm = { cls: "", v: "—", s: "" };
@@ -109,7 +137,7 @@ function navStatus() {
         (num(l.valid_pct) && l.valid_pct > 0 ? ` · last ${fmt(l.valid_pct, 0)} % valid${num(l.scatter) ? `, ±${fmt(l.scatter, 1)} m` : ""}` : "") };
   }
   // Range to the dongle
-  if (!l || !(l.range > 0)) out.rng = { cls: "", v: "—", s: l ? "no range yet" : "" };
+  if (!l || !(l.range > 0)) out.rng = { cls: "", v: "—", s: !l ? "" : (l.dl_st | 0) === 2 ? "ranges go to finding the dongle until it is located" : "no range yet" };
   else {
     const src = l.range_src | 0, age = l.range_age_ms / 1000, est = n && n.mode ? Math.hypot(n.pn, n.pe) : NaN;
     out.rng = { cls: age > 10 ? "warn" : src === 1 ? "ok" : "warn", v: `${src === 3 ? "≥ " : ""}${fmt(l.range, 0)} m`,
@@ -148,6 +176,7 @@ function renderNavTab() {
     tileHtml("vio", "Camera VIO", st.vio, st.vio.feats != null ? featBar(st.vio.feats) : "") +
     tileHtml("pi", "Pi Zero", st.pi) +
     tileHtml("link", "Radio link", st.link, st.link.rssi !== undefined ? rssiBar(st.link.rssi) : "") +
+    tileHtml("dl", "Ground station position", st.dl, st.dl.prog !== undefined ? progBar(st.dl.prog) : "") +
     tileHtml("ftm", "FTM ranging", st.ftm, st.ftm.prog !== undefined ? progBar(st.ftm.prog) : "") +
     tileHtml("rng", "Range to dongle", st.rng) +
     tileHtml("aspd", "Airspeed source", st.aspd));
@@ -159,6 +188,10 @@ function renderNavTab() {
     ["Ground velocity N / E", `${fmt(n.vn, 1)} / ${fmt(n.ve, 1)} m/s`], ["Wind N / E", `${fmt(n.wn, 1)} / ${fmt(n.we, 1)} m/s`],
     ["Airspeed (filter)", `${fmt(n.va, 1)} m/s`], ["VIO height", `${fmt(n.vio_h, 1)} m`], ["VIO scale", `×${fmt(n.vio_scale, 3)}`],
     ["VIO heading offset", `${fmt(n.vio_hdg_off, 1)}°`], ["Rejected updates", n.rejects],
+    ...(fresh("LNK", 4) ? (() => { const l = msg("LNK"); return [
+      ["Dongle", `${DONGLE_STATES[l.dl_st] || "?"}${l.dl_st >= 2 ? ` — N ${fmt(l.dl_n, 1)} / E ${fmt(l.dl_e, 1)} m, ±${fmt(l.dl_sd, 1)} m` : ""}`],
+      ["Ground ring", l.dl_r0 > 0 ? `${fmt(l.dl_r0, 1)} m` : "none"], ["Candidates", `${l.dl_cands} in ${l.dl_clusters} group(s), leading ${fmt(l.dl_lead, 0)} %`],
+      ["Re-checks this flight", l.dl_rechecks], ["Channel width", `${l.bw || 20} MHz — ${BW_REASONS[l.bw_reason] || "?"}`]]; })() : []),
   ]) : `<span class="muted">No NAV telemetry yet.</span>`);
   return navWorst(st);
 }
@@ -170,11 +203,14 @@ function drawNavMap(cv, compact) {
   const { ctx, w, h } = c; ctx.clearRect(0, 0, w, h);
   const n = fresh("NAV", 3) ? msg("NAV") : null, l = fresh("LNK", 4) ? msg("LNK") : null;
   const tr = S.demo && sim && sim.navTruth ? sim.navTruth() : null;
+  const dlSt = l ? l.dl_st | 0 : 0, located = dlSt === 3;
   const pts = NAVM.path.slice();
-  if (tr) for (const p of tr.track) pts.push(p);
+  if (tr) { for (const p of tr.track) pts.push(p); pts.push(tr.dongle); }
   if (n && n.mode) pts.push([n.pn + n.pos_sd, n.pe + n.pos_sd], [n.pn - n.pos_sd, n.pe - n.pos_sd]);
+  if (dlSt >= 2) pts.push([l.dl_n, l.dl_e]);
+  for (const c of NAVM.dlc) pts.push(c);
   let r = 60; for (const p of pts) if (p) r = Math.max(r, Math.abs(p[0]) * 1.1, Math.abs(p[1]) * 1.1);
-  if (l && l.range > 0 && l.range < 3 * r) r = Math.max(r, l.range * 1.05);
+  if (l && l.dl_r0 > 0) r = Math.max(r, l.dl_r0 * 1.1);
   const sc = Math.min(w, h) / 2 / r, X = (e) => w / 2 + e * sc, Y = (nn) => h / 2 - nn * sc;
   const font = (px) => `${px}px ${cssVar("--mono")}`;
   // grid
@@ -182,17 +218,29 @@ function drawNavMap(cv, compact) {
   const step = niceStep(r / 2);
   for (let v = -Math.floor(r / step) * step; v <= r; v += step) { ctx.beginPath(); ctx.moveTo(X(v), 0); ctx.lineTo(X(v), h); ctx.moveTo(0, Y(v)); ctx.lineTo(w, Y(v)); ctx.stroke(); }
   ctx.fillStyle = cssVar("--muted"); ctx.font = font(11); ctx.textAlign = "left";
-  if (!compact) ctx.fillText(`grid ${step} m · north up · dongle at the take-off point`, 6, 14);
+  if (!compact) ctx.fillText(`grid ${step} m · north up · centre = take-off point · the dongle is found in flight`, 6, 14);
   paintRunway(ctx, X, Y);
   // home radius (link_home_r_m) and the radio range ring
   const homeR = paramValue("link_home_r_m") || 25;
   ctx.strokeStyle = cssVar("--muted"); ctx.setLineDash([2, 4]); ctx.beginPath(); ctx.arc(X(0), Y(0), homeR * sc, 0, 7); ctx.stroke(); ctx.setLineDash([]);
-  if (l && l.range > 0 && l.range_age_ms < 15000) {
-    const src = l.range_src | 0, col = src === 1 ? COLORS.c : COLORS.b;
+  // ground ring: the dongle's distance from the take-off point, measured
+  // while the plane sat still before take-off
+  if (l && l.dl_r0 > 0) {
+    ctx.strokeStyle = COLORS.d; ctx.globalAlpha = 0.45; ctx.lineWidth = 1; ctx.setLineDash([3, 5]);
+    ctx.beginPath(); ctx.arc(X(0), Y(0), l.dl_r0 * sc, 0, 7); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+  }
+  // candidate dongle positions (bearing not resolved yet)
+  if (dlSt === 2) for (const [cn, ce, wp] of NAVM.dlc) {
+    ctx.fillStyle = COLORS.d; ctx.globalAlpha = 0.25 + 0.75 * clamp(wp / 100, 0, 1);
+    ctx.beginPath(); ctx.arc(X(ce), Y(cn), 2 + 6 * Math.sqrt(clamp(wp / 100, 0, 1)), 0, 7); ctx.fill(); ctx.globalAlpha = 1;
+  }
+  // radio range: round the located dongle (before that it cannot be placed)
+  if (located && l.range > 0 && l.range_age_ms < 15000) {
+    const src = l.range_src | 0, col = src === 1 ? COLORS.c : COLORS.b, dx = X(l.dl_e), dy = Y(l.dl_n);
     ctx.strokeStyle = col; ctx.lineWidth = src === 1 ? 2 : 1.5; ctx.globalAlpha = l.range_age_ms > 5000 ? 0.4 : 0.9;
     if (src !== 1) ctx.setLineDash([6, 5]);
-    ctx.beginPath(); ctx.arc(X(0), Y(0), l.range * sc, 0, 7); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
-    if (!compact) { ctx.fillStyle = col; ctx.font = font(11); ctx.fillText(`${src === 3 ? "≥ " : ""}${l.range.toFixed(0)} m ${RANGE_SRC[src]}`, X(0) + l.range * sc * 0.7 + 4, Y(0) - l.range * sc * 0.7 - 4); }
+    ctx.beginPath(); ctx.arc(dx, dy, l.range * sc, 0, 7); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+    if (!compact) { ctx.fillStyle = col; ctx.font = font(11); ctx.fillText(`${src === 3 ? "≥ " : ""}${l.range.toFixed(0)} m ${RANGE_SRC[src]}`, dx + l.range * sc * 0.7 + 4, dy - l.range * sc * 0.7 - 4); }
   }
   // truth (simulator only)
   if (tr && tr.track.length) {
@@ -220,12 +268,22 @@ function drawNavMap(cv, compact) {
     ctx.save(); ctx.translate(X(tr.pos[1]), Y(tr.pos[0])); ctx.rotate(yaw);
     ctx.fillStyle = "#ffd33d"; ctx.beginPath(); ctx.moveTo(0, -9); ctx.lineTo(6, 7); ctx.lineTo(0, 3); ctx.lineTo(-6, 7); ctx.closePath(); ctx.fill(); ctx.restore();
   }
-  // the dongle
-  ctx.fillStyle = COLORS.d; ctx.beginPath(); ctx.moveTo(X(0), Y(0) - 7); ctx.lineTo(X(0) + 6, Y(0) + 4); ctx.lineTo(X(0) - 6, Y(0) + 4); ctx.closePath(); ctx.fill();
+  // the dongle: where it really is (simulator), and the estimate
+  const tri = (e, nn, fill) => {
+    ctx.beginPath(); ctx.moveTo(X(e), Y(nn) - 7); ctx.lineTo(X(e) + 6, Y(nn) + 4); ctx.lineTo(X(e) - 6, Y(nn) + 4); ctx.closePath();
+    if (fill) ctx.fill(); else ctx.stroke();
+  };
+  if (tr) { ctx.strokeStyle = cssVar("--text"); ctx.lineWidth = 1.5; tri(tr.dongle[1], tr.dongle[0], false); }
+  if (dlSt >= 2 && (located || l.dl_lead > 50)) {
+    ctx.fillStyle = COLORS.d; ctx.globalAlpha = located ? 1 : 0.5; tri(l.dl_e, l.dl_n, true);
+    if (located) { ctx.strokeStyle = COLORS.d; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(X(l.dl_e), Y(l.dl_n), Math.max(4, l.dl_sd * sc), 0, 7); ctx.stroke(); }
+    ctx.globalAlpha = 1;
+  }
   if (!compact) {
     // legend
-    const items = [[COLORS.a, "estimate (±uncertainty)", false], [COLORS.c, "FTM range", false], [COLORS.b, "signal-strength range", true], [COLORS.d, "dongle", false]];
-    if (tr) items.push([cssVar("--muted"), "true track (simulator)", true]);
+    const items = [[COLORS.a, "estimate (±uncertainty)", false], [COLORS.c, "FTM range (round the dongle)", false], [COLORS.b, "signal-strength range", true],
+      [COLORS.d, "dongle: estimate · candidates · ground ring", false]];
+    if (tr) items.push([cssVar("--muted"), "true track · true dongle ▵ (simulator)", true]);
     ctx.font = font(11); let y = h - 8 - 15 * (items.length - 1);
     for (const [col, label, dash] of items) {
       ctx.strokeStyle = col; ctx.lineWidth = 2; if (dash) ctx.setLineDash([4, 3]);
@@ -257,6 +315,8 @@ function drawFtmTimeline(cv) {
     const x0 = Math.max(left, X(s.t0)), x1 = Math.min(right, X(Math.min(s.t1, t)));
     ctx.fillStyle = s.ok === null ? COLORS.a : s.ok ? COLORS.c : COLORS.e;
     ctx.globalAlpha = s.ok === null ? 0.55 : 0.85; ctx.fillRect(x0, 18, Math.max(2, x1 - x0 - 1.5), 18); ctx.globalAlpha = 1;
+    if (s.bw === 40) { ctx.fillStyle = "#a855f7"; ctx.fillRect(x0, 14, Math.max(2, x1 - x0 - 1.5), 3); }
+    if (s.acq) { ctx.fillStyle = "#fff"; ctx.fillRect(x0, 34, Math.max(2, x1 - x0 - 1.5), 2); }
     if (x1 - x0 > 46 && s.frames) { ctx.fillStyle = "#fff"; ctx.fillText(`${s.frames}×${s.period}`, x0 + 3, 31); }
   }
   // link tiers
@@ -267,9 +327,10 @@ function drawFtmTimeline(cv) {
     const x0 = Math.max(left, X(t0)), x1 = X(t1);
     ctx.fillStyle = tierCol[tier] || COLORS.e; ctx.fillRect(x0, h - 40, Math.max(1, x1 - x0), 12);
     if (lr) { ctx.fillStyle = "#fff"; ctx.fillRect(x0, h - 35, Math.max(1, x1 - x0), 2); }
+    if (NAVM.tiers[i][3] === 40) { ctx.fillStyle = "#a855f7"; ctx.fillRect(x0, h - 44, Math.max(1, x1 - x0), 3); }
   }
   ctx.fillStyle = cssVar("--muted");
-  ctx.fillText("blue running · green ok · red failed · white line = long range", left, 12);
+  ctx.fillText("blue running · green ok · red failed · purple 40 MHz · white acquire / LR", left, 10);
 }
 
 // ---- pilot screen card -------------------------------------------------------
@@ -277,7 +338,7 @@ function renderNavCard() {
   const el = $("#s-nav-lamps"); if (!el) return;
   const st = navStatus();
   const lamp = (label, s) => `<div class="lamp ${s.cls}"><span class="dot"></span><b>${label}</b><span class="lv">${esc(s.v)}</span></div>`;
-  setText("s-nav-lamps", lamp("Position", st.pos) + lamp("Camera VIO", st.vio) + lamp("Radio", st.link) + lamp("FTM", st.ftm));
+  setText("s-nav-lamps", lamp("Position", st.pos) + lamp("Camera VIO", st.vio) + lamp("Radio", st.link) + lamp("Ground stn", st.dl) + lamp("FTM", st.ftm));
   setText("s-nav-sub", esc([st.pos.s, st.rng.v !== "—" ? "range " + st.rng.v : ""].filter(Boolean).join(" · ")));
   drawNavMap($("#s-nav-map"), true);
 }

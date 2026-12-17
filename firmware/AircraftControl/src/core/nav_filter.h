@@ -9,11 +9,14 @@
 // [cos(heading), sin(heading)] + wind. The heading and pitch come from the
 // attitude estimator, so turns are followed even with no VIO at all.
 //
-// States (7):  pN pE   position from the take-off point, m
+// States (9):  pN pE   position from the take-off point, m
 //              Va      airspeed, m/s
 //              wN wE   wind (the air's velocity over the ground), m/s
 //              a       angle from the V frame to NED: heading_NED = yaw_V + a
 //              s       VIO scale: distances in V = s * true distances
+//              aN aE   the ground dongle's position from the take-off point,
+//                      m: unknown at the start of every flight, found by
+//                      DongleLocator (dongle_locator.h) and only then a state
 //
 // Updates, each used only when its source is present and healthy:
 //   VIO velocity (required for VIO navigation) -> Va, wind, a, s
@@ -24,9 +27,11 @@
 //       the wind observable on straight legs
 //   barometric climb rate (optional)           -> s, from VIO's climb rate
 //   position fix from place recognition (Pi)   -> position (and scale)
-//   radio range to the ground dongle (FTM)     -> position, through the
-//       velocity and wind states (addRange: slant range at the time it was
-//       measured, up to 10 s late)
+//   radio range to the ground dongle (FTM)     -> before the dongle is
+//       located: the candidate dongle positions (DongleLocator); after:
+//       position and dongle position, through the velocity and wind states
+//       too (addRange: slant range at the time it was measured, up to 10 s
+//       late)
 //   signal strength of the dongle (RSSI)       -> position, much more
 //       loosely (a log-distance model), only when no FTM range is recent
 // Airspeed model (no pitot needed): between updates the airspeed follows
@@ -44,12 +49,13 @@
 // Height: VIO's own height (divided by the scale) is offered to the flight
 // controller, which uses it only when no barometer is available.
 //
-// Cost: 7x7 matrices, run at 50 Hz (not every 200 Hz cycle) to save power.
+// Cost: 9x9 matrices, run at 50 Hz (not every 200 Hz cycle) to save power.
 #ifndef FC_NAV_FILTER_H
 #define FC_NAV_FILTER_H
 
 #include <stdint.h>
 
+#include "dongle_locator.h"
 #include "pilink.h"
 
 // About 2 KB of RAM: left out of the 8 KB AVR builds.
@@ -95,9 +101,13 @@ struct NavInputs {
   // Height above the take-off point (for the slant-range correction)
   bool heightOk;
   float height;       // m
-  // Ground dongle (FTM responder): position from the take-off point and
-  // antenna height above the take-off ground; RSSI model.
-  float anchorN, anchorE, anchorUp;
+  // The plane is not moving (gyro and accelerometer quiet): ground ranges
+  // taken now describe the take-off point.
+  bool still;
+  // Ground dongle (FTM responder): antenna height above the take-off
+  // ground (its position is not given: it is found again every flight);
+  // RSSI model.
+  float anchorUp;
   float rssiP0;       // dBm at 1 m
   float rssiExp;      // path-loss exponent
   // Parameters
@@ -132,6 +142,23 @@ struct NavOutput {
   // home relies on it.
   float measRange;    // m, 0 = none
   uint32_t measAgeMs; // since it arrived (0xFFFFFFFF = never)
+  // The ground dongle, found again every flight (dongle_locator.h)
+  uint8_t dlState;    // DongleState
+  float dlN, dlE;     // m from the take-off point: the lock, or the leading candidate cluster
+  float dlSd;         // m, 1-sigma (cluster spread while acquiring)
+  float dlR0;         // m, distance from the take-off point measured on the ground (0 = none)
+  uint8_t dlCands;    // candidates alive
+  uint8_t dlClusters; // separate groups (2 = a mirror image not yet resolved)
+  float dlLeadW;      // weight of the leading cluster, 0..1
+  uint8_t dlRechecks; // times the lock was doubted and re-opened this flight
+  float dlHoriz;      // m, horizontal distance to the dongle (-1 = unknown)
+};
+
+enum DongleState : uint8_t {
+  DL_NONE = 0,        // no range yet (disarmed, or no FTM)
+  DL_GROUND = 1,      // on the ground: measuring the ring
+  DL_ACQUIRE = 2,     // candidates round the ring, bearing not resolved
+  DL_LOCKED = 3,      // located: ranges correct the position
 };
 
 // One radio range to the ground dongle.
@@ -146,6 +173,9 @@ struct RangeMeas {
   // median of what was heard reads too strong: the plane is at least that
   // far away. radio::rssiEdgeDbm() gives it for the radio mode.
   float edgeDbm;
+  // FTM: the calibration floor for this channel width (ftm_sd20_m /
+  // ftm_sd40_m), m; 0 = 1.5 m.
+  float sdFloor;
 };
 
 class NavFilter {
@@ -162,12 +192,16 @@ class NavFilter {
   void step(const NavInputs& in);
 
   const NavOutput& out() const { return out_; }
+  const DongleLocator& locator() const { return loc_; }
 
   // ---- for tests ----
   float state(int i) const { return x_[i]; }
   float cov(int i, int j) const { return P_[i][j]; }
 
-  enum { N = 7, PN = 0, PE = 1, VA = 2, WN = 3, WE = 4, A = 5, S = 6 };
+  // Tests and the bench: start this flight with the dongle already located.
+  void setDongleForTest(float n, float e, float sd);
+
+  enum { N = 9, PN = 0, PE = 1, VA = 2, WN = 3, WE = 4, A = 5, S = 6, AN = 7, AE = 8 };
 
  private:
   struct Hist {
@@ -191,6 +225,11 @@ class NavFilter {
   void learnDrag(const NavInputs& in, float dt);
   bool posAt(uint32_t t, float* pN, float* pE, float* h) const;
   void fillOut(const NavInputs& in);
+  void groundRing(const NavInputs& in);
+  void seedFromRing(float anchorUp);
+  void bankRange(const RangeMeas& r, const NavInputs& in, float pN, float pE, float h);
+  void lockDongle(const float m[4], const float C[4][4], float tau);
+  void reopenDongle(float pN, float pE, float horiz, uint32_t nowMs);
 
   float x_[N];
   float P_[N][N];
@@ -228,6 +267,22 @@ class NavFilter {
   int vioN_;
   pilink::Fix fixQ_;
   bool fixPending_;
+
+  // Ground dongle
+  DongleLocator loc_;
+  uint8_t dlState_;
+  float ringT_[8], ringR_[8];  // FTM ranges taken while still on the ground (s, slant m)
+  uint8_t ringN_;
+  uint32_t lastMoveUs_;
+  bool moveSeen_;
+  float r0_, sd0_;             // ground ring of this flight (0 = none)
+  uint32_t softMs_;            // last weight-only update of the candidates
+  uint32_t stage1Ms_;          // last re-check stage 1 (inflate) after a lock
+  float nisEw_;                // smoothed FTM residual after the lock
+  uint8_t sinceStage_;
+  uint8_t rechecks_;
+  float dzLast_;
+  float flown_m_;              // distance flown since the candidates were seeded
 
   NavOutput out_;
   pilink::Vio last_;

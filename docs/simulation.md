@@ -87,6 +87,10 @@ speed and surfaces).
 | `--pilot random` | during `--manual` windows, a pilot moving the sticks at random (banks, climbs, dives, throttle) instead of holding them centred |
 | `--set roll_kp=1.5` | try a parameter value (same names as the console) |
 | `--realtime --flightgear` | watch it in FlightGear |
+| `--radio --dongle=-40,25` | the ground dongle 40 m south, 25 m east of the take-off point (found by the plane every flight) |
+| `--multipath 2 --ftm-outliers 5` | ground reflections (up to 2 m long at low elevation), 5 % of FTM sessions off a reflection |
+| `--ftm40-gain 1.8` | FTM worse at 40 MHz than at 20 (the controller must stay at 20) |
+| `--assume-dongle-home` | the old assumption (dongle at the take-off point), for comparison |
 
 ### Regression suite (run before every flight)
 
@@ -94,6 +98,15 @@ speed and surfaces).
 python3 sim/regression.py              # 40 fixed scenarios + 20 random ones
 python3 sim/regression.py --monte-carlo 200
 ```
+
+Cold starts (the dongle somewhere new on every flight, nothing carried over):
+
+```bash
+python3 sim/coldstart.py               # 3 flights per scenario, with the old assumption alongside
+python3 sim/coldstart.py --flights 1   # quick
+```
+
+See [radio-link.md](radio-link.md) for what each scenario checks.
 
 Each scenario must finish the mission with the aircraft disarmed on the
 ground, with no wingtip, nose, tail or propeller strike (a touch at walking

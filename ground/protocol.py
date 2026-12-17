@@ -40,9 +40,12 @@ AIRCRAFT_MESSAGES = {
     "PI": ["t_ms", "alive", "vio_req", "cpu_pct", "temp_c", "freq_mhz", "lag_ms", "dropped",
            "blade_pct", "recording", "throttled", "mode"],
     "LNK": ["t_ms", "tier", "rssi", "loss", "lr", "ftm_run", "frames", "period_ms", "reason", "valid_pct",
-            "scatter", "range", "range_src", "range_age_ms"],
+            "scatter", "range", "range_src", "range_age_ms", "bw", "bw_reason", "bw_sw", "dl_st", "dl_n", "dl_e",
+            "dl_sd", "dl_r0", "dl_cands", "dl_clusters", "dl_lead", "dl_rechecks"],
     "EVT": ["t_ms", "level", "text"],
     "ACK": ["cmd", "ok", "text"],
+    # DLC (candidate dongle positions: t_ms, n, then n x north, east, weight
+    # %) has a variable length and is passed on raw.
     # Reserved for hardware that is not fitted yet. The ground station shows
     # these automatically as soon as they arrive.
     "GPS": ["t_ms", "fix", "sats", "lat", "lon", "alt_msl", "gs", "track"],
@@ -78,7 +81,12 @@ PHASES = {
 # LNK message: link tier, FTM reason and range source names (docs/radio-link.md).
 LINK_TIERS = ["good", "weak", "slim", "lost"]
 FTM_REASONS = ["off", "no link", "command pending", "backing off", "fixed", "need: high", "need: low",
-               "overhead", "weak link", "power save", "poor quality", "on the ground"]
+               "overhead", "weak link", "power save", "poor quality", "on the ground", "finding the dongle",
+               "channel width changing"]
+# Channel width reasons (radio::BwReason) and dongle states (DongleState).
+BW_REASONS = ["20 MHz only", "waiting for a strong link", "strong, clean link", "signal weak", "packets lost",
+              "link tier / long range", "FTM worse at 40 MHz", "dongle did not answer", "backing off", "hand-flown"]
+DONGLE_STATES = ["unknown", "measuring ring", "finding bearing", "located"]
 RANGE_SOURCES = ["none", "FTM", "RSSI", "RSSI bound"]
 
 MISSIONS = {0: "None (bench)", 1: "Calibrate", 2: "Taxi", 3: "Circuit",

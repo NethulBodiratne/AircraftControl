@@ -111,6 +111,10 @@ SCENARIOS = [
     # laptop dies, not the radio): the same climb-and-home step.
     ("radio_rc_lost_random_pilot", "--mission orbit --radio --no-pitot --rssi-p0 -30 "
      "--manual 20-60 --pilot random --fail rc@45 --duration 220", {"phase": "LNKWAIT"}),
+    # The dongle 75 m from the take-off point (the plane is not told): found
+    # in flight, the circuit and the landing as usual.
+    ("radio_dongle_offset_vio", "--mission orbit --radio --vio --no-pitot --rssi-p0 -30 --arm-at 30 "
+     "--dongle=-60,45", {}),
     # Auto circuit with the radio but no VIO or pitot: nothing to break.
     ("radio_circuit_no_pitot", "--mission circuit --radio --no-pitot --wind 3", {}),
     # VIO required (vio_enable 2) but no Pi answering: never arms.

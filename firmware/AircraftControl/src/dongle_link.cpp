@@ -9,6 +9,8 @@
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if __has_include(<soc/soc_caps.h>)
@@ -25,6 +27,19 @@ namespace {
 
 radio::LinkQuality gLq;
 radio::FtmController gFtm;
+radio::BandwidthController gBw;
+radio::AcquireTimer gAcq;
+uint8_t gSessBw = 0;
+uint32_t gBwKeepMs = 0;
+char gCtl[32];
+bool gCtlPending = false;
+
+void queueBw(int bw) {
+  // Station capability first when going up; at once when going down.
+  esp_wifi_set_bandwidth(WIFI_IF_STA, bw ? WIFI_BW_HT40 : WIFI_BW_HT20);
+  snprintf(gCtl, sizeof(gCtl), "$BW,%d,%u\n", bw ? 40 : 20, static_cast<unsigned>(gBw.seq()));
+  gCtlPending = true;
+}
 radio::FtmChoice gChoice = {false, 32, 2, radio::FTM_R_OFF, 0.0f, 0.0f};
 bool gLrOn = false;           // station in LR-only mode
 uint32_t gLrChangeMs = 0;
@@ -104,6 +119,9 @@ void begin(const char* pass) {
   WiFi.mode(WIFI_STA);
   esp_wifi_set_protocol(WIFI_IF_STA,
                         WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N | WIFI_PROTOCOL_LR);
+  // Both ends start at 20 MHz (the ESP32-S3's default is 40); 40 MHz is
+  // asked for only when the link and FTM allow it.
+  esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);
   WiFi.setAutoReconnect(true);
   // A fixed channel: reconnecting never scans away from ESP-NOW.
   WiFi.begin(kSsid, pass && pass[0] ? pass : "flyplane1", kChannel);
@@ -133,6 +151,19 @@ tlm::Profile service(uint32_t nowMs, fc::FlightController& fc, tlm::Profile base
                      bool cmdPending) {
   gLq.update(nowMs);
   const fc::Params& p = fc.params();
+  // Channel width: the controller's request, or every 3 s the width in use
+  // (the dongle falls back to 20 MHz on its own when it stops hearing us,
+  // and follows this line otherwise).
+  {
+    radio::BwContext bc;
+    radio::fillBwContext(bc, fc, nowMs, gLq, WiFi.status() == WL_CONNECTED);
+    int req = gBw.update(bc, gFtm);
+    if (req < 0 && !gBw.switching() && static_cast<int32_t>(nowMs - gBwKeepMs) >= 0) {
+      gBwKeepMs = nowMs + 3000;
+      if (WiFi.status() == WL_CONNECTED) req = gBw.bw();
+    }
+    if (req >= 0) queueBw(req);
+  }
   // Long-range mode follows the link quality's own (hysteresis) decision.
   if (nowMs - gLrChangeMs > 3000) setLongRange(gLq.longRange(), nowMs);
 
@@ -165,48 +196,32 @@ tlm::Profile service(uint32_t nowMs, fc::FlightController& fc, tlm::Profile base
     gSessRun = false;
     const bool ok = gSessStatus == FTM_STATUS_SUCCESS && gSessDistCm > 0;
     float scatter = NAN;
-    if (ok) {
-      const float range = gSessDistCm * 0.01f;
-      // Without the per-frame table (newer IDF), the change between
-      // sessions bounds the spread from above (it includes the movement).
-      if (gPrevRange == gPrevRange) scatter = fabsf(range - gPrevRange) * 0.5f;
-      gPrevRange = range;
-      const radio::FtmRange fr = radio::ftmToRange(gSessStartMs, gSessEndMs, static_cast<float>(gSessDistCm),
-                                                   gSessValid, scatter == scatter && scatter < 5.0f ? scatter : 2.0f);
-      fc::RangeMeas m;
-      memset(&m, 0, sizeof(m));
-      m.kind = 1;
-      m.t_us = fr.tMidMs * 1000u;
-      m.range = fr.range;
-      m.sd = fr.sd;
-      fc.pushRange(m);
-      gLastValidPct = gSessFrames ? 100.0f * gSessValid / gSessFrames : NAN;
-      gLastScatter = scatter;
+    // A session that overlapped a change of channel width is thrown away.
+    if (gBw.tainted(gSessStartMs, gSessEndMs)) {
+      gPrevRange = NAN;
+    } else {
+      if (ok) {
+        const float range = gSessDistCm * 0.01f;
+        // Without the per-frame table (newer IDF), the change between
+        // sessions bounds the spread from above (it includes the movement).
+        if (gPrevRange == gPrevRange) scatter = fabsf(range - gPrevRange) * 0.5f;
+        gPrevRange = range;
+        const radio::FtmRange fr = radio::ftmToRange(gSessStartMs, gSessEndMs, static_cast<float>(gSessDistCm),
+                                                     gSessValid, scatter == scatter && scatter < 5.0f ? scatter : 2.0f);
+        fc.pushRange(radio::ftmMeas(p, fr, gSessBw));
+        gLastValidPct = gSessFrames ? 100.0f * gSessValid / gSessFrames : NAN;
+        gLastScatter = scatter;
+      }
+      gFtm.report(nowMs, ok, gSessFrames, ok ? gSessValid : 0, gSessEndMs - gSessStartMs, scatter, gSessBw);
     }
-    gFtm.report(nowMs, ok, gSessFrames, ok ? gSessValid : 0, gSessEndMs - gSessStartMs, scatter);
   }
   if (!gSessRun) {
-    const fc::NavOutput& n = fc.nav();
-    const FcStatus& st = fc.status();
     radio::FtmContext c;
-    memset(&c, 0, sizeof(c));
-    c.nowMs = nowMs;
-    c.mode = static_cast<uint8_t>(p.ftm_mode + 0.5f);
-    c.fixedFrames = static_cast<uint8_t>(p.ftm_frames);
-    c.fixedPeriodMs = static_cast<uint16_t>(p.ftm_period_ms);
-    c.airtimePct = p.ftm_airtime_pct;
-    c.tier = gLq.tier();
-    c.longRange = gLrOn;
-    c.connected = WiFi.status() == WL_CONNECTED;
-    c.cmdPending = cmdPending;
-    c.powerSave = powerSave;
-    c.armed = st.phase >= FC_PHASE_ARMING && st.phase != FC_PHASE_LANDED;
-    c.vioOk = n.mode == fc::NAV_VIO;
-    c.posSd = n.posSd;
-    c.horiz = sqrtf((n.pN - p.anchor_n_m) * (n.pN - p.anchor_n_m) + (n.pE - p.anchor_e_m) * (n.pE - p.anchor_e_m));
-    c.height = st.altitude_m - p.anchor_up_m;
+    radio::fillFtmContext(c, fc, nowMs, gLq.tier(), gLrOn, WiFi.status() == WL_CONNECTED, cmdPending, powerSave,
+                          gAcq, gBw.pauseFtm(nowMs));
     gChoice = gFtm.next(c);
     if (gChoice.run) {
+      gSessBw = gBw.bw();
       gSessFrames = gChoice.frames;
       gSessStartMs = nowMs;
       gSessRun = WiFi.initiateFTM(gChoice.frames, gChoice.period100ms);
@@ -231,6 +246,19 @@ void sendEspNow(const char* buf, size_t len) {
   esp_now_send(kBroadcast, reinterpret_cast<const uint8_t*>(buf), len);
 }
 
+bool handleLine(const char* line, uint32_t nowMs) {
+  if (strncmp(line, "$BWACK,", 7) != 0) return false;
+  const int bw = atoi(line + 7);
+  gBw.onAck(nowMs, bw >= 40 ? radio::BW_40 : radio::BW_20);
+  return true;
+}
+
+const char* takeCtl() {
+  if (!gCtlPending) return nullptr;
+  gCtlPending = false;
+  return gCtl;
+}
+
 const char* nextLine() {
   static char line[tlm::kMaxLine];
   if (gRingTail == gRingHead) return nullptr;
@@ -253,6 +281,10 @@ void fillLnk(tlm::LnkInfo& li, const fc::NavOutput& nav, uint32_t nowMs) {
   li.range = nav.range;
   li.rangeSrc = nav.rangeSrc;
   li.rangeAgeMs = nav.rangeAgeMs;
+  li.bw = gBw.bw() ? 40 : 20;
+  li.bwReason = gBw.reason();
+  li.bwSwitching = gBw.switching() ? 1 : 0;
+  tlm::fillDongle(li, nav);
 }
 
 void status() {
@@ -271,6 +303,7 @@ void status() {
   Serial.print(F(", ESP-NOW "));
   Serial.print(gNowOk ? F("ok") : F("FAILED"));
 #if DONGLE_FTM
+  Serial.print(gBw.bw() ? F(", 40 MHz") : F(", 20 MHz"));
   Serial.print(F(", FTM "));
   Serial.print(gChoice.frames);
   Serial.print(F(" frames / "));

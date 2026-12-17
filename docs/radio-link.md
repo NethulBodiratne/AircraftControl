@@ -2,9 +2,22 @@
 
 This page covers the long-range link to the ground station through an ESP32
 "dongle", how the plane measures its distance to it (FTM and signal
-strength), how those ranges and a thrust–drag airspeed model keep the
+strength), how it finds where the dongle is on every flight, the 20/40 MHz
+channel width, how those ranges and a thrust–drag airspeed model keep the
 navigation going without a pitot tube, and what the plane does when the link
 is lost while someone is flying it by hand.
+
+Three rules hold throughout:
+
+* **Cold start every flight.** Nothing is carried from one flight to the
+  next: no landing position, no earlier lock on the dongle, no FTM or VIO
+  left running between flights. Every arming (and every power-up) starts
+  fresh.
+* **One ground station.** At most the one dongle on the laptop: no second
+  dongle, no beacons.
+* **No prior map.** No saved dongle coordinates, earlier tracks,
+  fingerprints or maps: only the take-off point and what is measured during
+  the flight.
 
 Status: the decision logic (link tiers, FTM choice, navigation updates, the
 link-loss phase) is written, unit-tested and flown in the simulator. The
@@ -112,10 +125,10 @@ of the airtime, and the bench test measures how much it delays telemetry.
 All radio measurements go to the navigation filter (`core/nav_filter.cpp`,
 `NavFilter::addRange`) and are applied at their measurement time:
 
-* **FTM**: slant range from the dongle's antenna (`anchor_n_m`, `anchor_e_m`,
-  `anchor_up_m`, default at the take-off point, 1 m up), corrected for
-  height with the barometer (an unknown height widens the uncertainty, most
-  near overhead).
+* **FTM**: slant range from the dongle's antenna (`anchor_up_m` above the
+  take-off ground, default 1 m; its position is *not* a parameter: it is
+  found every flight, below), corrected for height with the barometer (an
+  unknown height widens the uncertainty, most near overhead).
 * **RSSI** (when FTM has been quiet for 3 s, e.g. beyond FTM range): the
   median signal against `rssi_p0_dbm − 10·rssi_exp·log10(range)`, ±5 dB,
   more in a bank (the antennas turn away), plus the plane's movement during
@@ -129,9 +142,127 @@ All radio measurements go to the navigation filter (`core/nav_filter.cpp`,
   disagreement and takes it. FTM and RSSI count separately.
 
 One ground antenna gives a **distance, not a direction**: ranges hold the
-distance from home but the bearing still comes from heading, airspeed and
-wind (or VIO). Passing close to home, the bearing error turns into distance
-error for a few seconds until the next FTM sessions.
+distance to the dongle but the bearing still comes from heading, airspeed
+and wind (or VIO). Passing close to the dongle, the bearing error turns into
+distance error for a few seconds until the next FTM sessions.
+
+## Finding the dongle on every flight (cold start)
+
+The navigation's origin is the take-off point: where the plane was armed.
+Homing, the home radius and the link-loss wait all use that point, which is
+known exactly whatever the dongle's bearing. The dongle is near the pilot,
+not necessarily there, and its place is found again on each flight
+(`core/dongle_locator.*`, inside `core/nav_filter.cpp`). Before this, the
+navigation assumed the dongle stood at the take-off point; launching 40 m
+away made every range pull the position the wrong way, flight after flight.
+
+1. **Ground ring.** While the plane sits still before take-off (gyro and
+   accelerometer quiet for a second), FTM runs long sessions (64 frames,
+   500 ms apart, under 0.5 % airtime). Their median is the dongle's distance
+   from the take-off point, r0 (never trusted better than ±2 m: at ground
+   level the reflections are strongest). A session that started less than
+   4.5 s after any movement is dropped, and any movement (the plane picked up
+   and carried) clears what was gathered, so the ring always belongs to the
+   spot the plane is armed on.
+2. **Candidates.** When the take-off roll starts (or the plane is thrown),
+   6–24 candidate dongle positions are spread round that ring, one every
+   ~10 m of circumference. Without a ring (no FTM on the ground, or armed
+   while held) the first range in the air seeds a ring round the plane.
+3. **Each FTM range** updates every candidate (a small 4-state Kalman filter:
+   dongle north/east, and a wind correction) against the plane's position
+   when the session was measured, and weighs it by how well it fits.
+   Candidates that do not fit fade and are dropped; neighbours merge. The
+   wind correction matters without VIO: the dead-reckoned path then drifts
+   with the wind the plane does not know yet (~200 m a minute in the unit
+   test), and the dongle and that drift are found together. With VIO the
+   correction is held near zero (VIO measures the path).
+   Each range's error includes the plane's own position uncertainty along
+   the line of sight, 1.5 % of its distance from the take-off point (VIO
+   scale, heading reference), and up to 1 m more at low elevation, where the
+   ground reflection arrives almost with the direct path and makes the range
+   long, always the same way. With VIO the weights fade (they remember
+   about the last 50 ranges), so a path that has slowly drifted cannot make
+   a few ranges outvote the geometry seen recently.
+4. **Mirror image.** On a straight leg the same ranges fit a dongle on either
+   side of the leg, so both keep their weight; the ground station shows
+   "MIRROR: TURN". A turn resolves it.
+5. **Lock**: one cluster holds ≥ 97 % of the weight for 8 ranges in a row,
+   its spread is under max(6 m, 6 % of the range), its ranges fit, and the
+   plane has seen it over ≥ 25° of bearing (or it is already within 4 m).
+   A confident but wide cluster (ranges all biased long by reflections) is
+   not locked: the plane keeps flying on the take-off point. The dongle then becomes two states of the navigation filter
+   and ranges start correcting the plane's position (and refining the
+   dongle) as before. Without VIO the wind correction found with it is
+   applied to the wind and the position.
+6. **"At least this far"** (weak RSSI near the sensitivity, link lost) and
+   plain RSSI before the lock only nudge the weights: at most 2 nats each and
+   at most every 2 s. A link that drops out cannot collapse the candidates
+   onto a wrong place, and these never lock them (FTM only).
+7. **Re-check.** After the lock, ranges that keep disagreeing (4 rejected in
+   a row, or accepted but fitting badly over 10) mean something is wrong:
+   * with VIO tracking, the path is good, so the lock is doubted at once;
+   * without VIO, first the plane's own estimate is widened (position,
+     heading link, scale, wind); if the ranges still disagree within a
+     minute, the lock is doubted.
+
+   Doubting the lock re-opens the candidates round the plane at the measured
+   distance, with the old lock among them (favoured only without VIO), checked
+   against the ground ring. Event `EV_DONGLE_RECHECK`; the ground station
+   counts re-checks.
+
+While the bearing is unresolved nothing that keeps the plane safe depends on
+it: homing and the home radius use the take-off point; LNKWAIT is unchanged;
+the "range grows while homing" check compares the range with what is
+possible (distance from home + ring + margin, twice in a row) rather than
+expecting it to shrink, because the dongle need not be at home.
+
+**FTM "acquire" mode.** From lift-off (or a re-check) until the dongle is
+located, FTM runs its fastest: 16-frame sessions 200 ms apart (0.8 s each,
+0.6 % airtime), for at most `ftm_acquire_s` (120 s). More sessions give more
+*independent geometry* only as the plane moves; the averaging gain within a
+session is small next to the ~1–2 m reflection floor, so the rate, not the
+frame count, is what speeds up the lock.
+
+Limits: RSSI alone cannot locate the dongle (±40 % ranges): a plane without
+FTM (classic ESP32) keeps its take-off-point navigation and uses RSSI only as
+loose bounds. Before the lock (typically the first turn, 10–40 s after
+lift-off in the simulator) ranges do not correct the position. After a
+re-check without VIO, the take-off point's offset is only as good as the
+dead-reckoned path; the ring bounds its radial part.
+
+Ground reflections cannot give the bearing: the ground bounce depends only
+on the two heights and the horizontal distance, the same in every direction.
+CSI cannot separate the bounce (it arrives ~2 ns after the direct path; a
+20 MHz channel resolves ~50 ns, 40 MHz ~25 ns) and one antenna has no
+direction. CSI could later flag line-of-sight vs heavy multipath per session.
+
+## Channel width: 20 or 40 MHz
+
+40 MHz doubles the raw rate and in principle halves FTM's timing error.
+Espressif's own FTM example, however, recommends keeping the access point at
+20 MHz "as it gives more accurate results", and a 2024 ESP-IDF change added a
+separate calibration for 20 MHz FTM with a 40 MHz access point. So 40 MHz has
+to earn its place, and `radio::BandwidthController` decides on the plane:
+
+| | Condition |
+|---|---|
+| Start | both ends at 20 MHz (the ESP32-S3 defaults to 40) |
+| Up to 40 | `radio_bw` ≥ 1, tier GOOD, not long-range, signal ≥ −65 dBm, heartbeat loss ≤ 3 %, all for 10 s; not hand-flown; not backing off; (`radio_bw` 1) FTM at 40 MHz no worse than at 20 |
+| Down to 20 (at once) | signal < −72 dBm, loss > 8 %, tier not GOOD, long-range mode, not joined, or (`radio_bw` 1) FTM at 40 MHz worse: < 50 % valid frames, or spread > 1.3 × the 20 MHz spread (3+ sessions each) |
+| Back-off | 30 s after a fall-back, doubling (to 4 min) when it falls back within a minute of going up; FTM-worse holds 20 MHz for 4 min |
+| Handshake | plane: `$BW,40,seq` → dongle sets its access point, answers `$BWACK,40,seq`. No answer in 2 s: back to 20 with a back-off |
+| Safety | the dongle drops back to 20 MHz by itself after 1.5 s without hearing the plane; the plane repeats its width every 3 s; while hand-flown it never switches up (a re-negotiation blip must not cost pilot frames) |
+| FTM | paused from the request until 1 s after the answer; a session that overlapped a change is thrown away |
+
+FTM keeps separate statistics and calibration per width: `ftm_off20_m` /
+`ftm_off40_m` (offset subtracted) and `ftm_sd20_m` / `ftm_sd40_m` (error
+floor), both 1.5 m until the bench measures them. Throughput is not the
+reason here: the plane's telemetry needs ~2–20 kbit/s; video uses the Pi's
+own Wi-Fi.
+
+Whether the access point can change width while the plane stays joined, and
+how long the re-negotiation takes, is not documented clearly; the bench test
+measures it (the simulator assumes a 150–900 ms blip).
 
 ### Airspeed without a pitot
 
@@ -178,7 +309,11 @@ restores the immediate landing.
 | `ftm_mode` | 1 | 0 off, 1 adaptive, 2 fixed (`ftm_frames`, `ftm_period_ms`) |
 | `ftm_frames`, `ftm_period_ms` | 32, 200 | fixed-mode setting |
 | `ftm_airtime_pct` | 3 | airtime budget on a good link |
-| `anchor_n_m`, `anchor_e_m`, `anchor_up_m` | 0, 0, 1 | dongle antenna position relative to the arming point |
+| `anchor_up_m` | 1 | dongle antenna height above the take-off ground (its position is found every flight) |
+| `ftm_acquire_s` | 120 | fastest FTM while the dongle's bearing is unresolved, at most this long |
+| `radio_bw` | 1 | 0 = 20 MHz only, 1 = 40 MHz on a strong link when FTM is no worse there, 2 = 40 MHz whenever the link allows |
+| `ftm_off20_m`, `ftm_off40_m` | 0, 0 | FTM offset per width (bench; subtracted) |
+| `ftm_sd20_m`, `ftm_sd40_m` | 1.5, 1.5 | FTM error floor per width (bench) |
 | `rssi_p0_dbm`, `rssi_exp` | −40, 2.2 | signal at 1 m and path-loss exponent (calibrate on the bench) |
 | `cd0_air`, `wing_span_m` | 0.04, 2.0 | airspeed model drag (starting value) |
 | `air_thrust_n`, `air_prop_speed_mps` | 0, 0 | in-flight thrust line (0 = the take-off values) |
@@ -193,6 +328,54 @@ with real burst timing, per-frame noise, 84 % valid frames and a slowly
 wandering ~1 m offset, and FTM failing beyond `--ftm-range` (150 m).
 `--pilot random` flies the manual windows with random banks, climbs, dives
 and throttle. Manual frames get through only while the link holds.
+
+New options: `--dongle N,E` (where the dongle really is; the flight
+software is not told), `--multipath M` (ground reflections: up to M m extra
+range at low elevation, varying with range), `--ftm-outliers P` (P % of
+sessions 5–15 m long), `--ftm40-gain` (FTM noise at 40 MHz relative to 20;
+above 1 = worse), `--bias40`, `--bw-blip MIN,MAX` (the width change's link
+blip), and `--assume-dongle-home` (the old assumption, for comparison).
+
+**Cold-start suite** (`sim/coldstart.py`): flights in a row, each a fresh
+flight computer with the dongle 0–150 m from the take-off point in a random
+direction, a random runway heading and wind, ~25 s still on the ground
+before arming. Scenarios: clean, reflections + outliers, VIO dropping out,
+no VIO, 40 MHz on a strong link, 40 MHz worse for FTM (must stay at 20), link
+lost while hand-flown (LNKWAIT). Each is also flown with the old assumption.
+
+First results, 2 flights per scenario (seeds 1–2), 14 fresh flights. "Rel"
+is the error of the plane's position *relative to the dongle* after the lock,
+the quantity ranges correct; "home" is the worst error relative to the
+take-off point, what homing uses. "Old" is the same flight assuming the
+dongle at the take-off point.
+
+| Scenario | Dongle from take-off | Located after lift-off | Dongle error | Rel (median / max) | Home max | Old home max |
+|---|---|---|---|---|---|---|
+| clean | 115 m / 137 m | 62 s / 45 s | 15 / 11 m | 7 / 16 m, 23 / 34 m | 49 / 25 m | 52 / 24 m |
+| reflections + 5 % outliers | 133 m / 19 m | not / 56 s | — / 2 m | — , 6 / 12 m | 23 / 13 m | 23 / 17 m |
+| VIO drops out at 45 s | 100 m / 42 m | 37 s / not | 7 / — m | 4 / 10 m, — | 15 / 21 m | 48 / 56 m |
+| no VIO at all | 40 m / 59 m | not / not | — | — | 25 / 9 m | 63 / 195 m |
+| 40 MHz, strong link | 40 m / 32 m | 14 s / 17 s | 10 / 2 m | 6 / 14 m, 3 / 7 m | 18 / 10 m | 26 / 10 m |
+| 40 MHz worse for FTM | 10 m / 9 m | 26 s / 11 s | 2 / 9 m | 7 / 13 m, 6 / 21 m | 12 / 22 m | 20 / 22 m |
+| hand-flown, then link lost | 41 m / 106 m | not / 55 s | — / 3 m | — , 4 / 22 m | 95 / 40 m | — |
+
+* Located in 9 of 14 flights; **never onto a wrong place** (every lock
+  within 15 m). Where it was not located the plane flew on the take-off
+  point as before, and its homing error was never worse than with the old
+  assumption (up to 195 m worse with it, no VIO).
+* Not located: no VIO (the dead-reckoned path drifts ~20 m in the first
+  seconds after take-off from airspeed-model error, which turns with the
+  plane and so is not a constant wind), strong reflections from a dongle
+  133 m away (all ranges long the same way: a confident but wrong cluster
+  33 m off, kept unlocked by its spread), and short flights.
+* 40 MHz: with a strong link it went up and came back down as the plane
+  flew out; with FTM worse at 40 MHz it tried once, measured it worse and
+  stayed at 20. Sessions overlapping a width change were thrown away (1–2
+  a flight).
+* Found and fixed on the way: a flight hand-flown at random locked onto the
+  mirror image across the runway line after its own path had drifted ~20 m;
+  now the weights fade with VIO, far-out ranges count less, and a lock needs
+  8 ranges in a row.
 
 Regression scenarios (`sim/regression.py`, all without a pitot):
 
@@ -225,8 +408,16 @@ What the simulator showed (and changed in the code):
 
 Unit tests (`tests/test_main.cpp`): airspeed model (learned `cd0_air` 0.040
 for a true 0.045; airspeed error 0.4 m/s vs 3.3 m/s without the model after
-40 s without VIO), 5 minutes without VIO (dead reckoning 1086 m, with FTM
-21 m, with RSSI 100 m), link tiers, slim profile, FTM choices.
+40 s without VIO), 5 minutes without VIO (dead reckoning 1086 m; with FTM
+finding the dongle 35 m, with the dongle given 22 m; RSSI with the dongle
+given 101 m), link tiers, slim profile, FTM choices. Cold start: the dongle
+100 m away in four directions with a ground ring (located, 1–3 m), a
+straight leg (stays unresolved: mirror), the same with turns (located),
+link-loss bounds before the lock (no collapse), 10 % of sessions 10 m long
+(located, 2 m), a wrong lock 100 m off (re-checked and found, 5 m), the
+plane carried after the ring was measured (ring re-measured where it now
+sits). Channel width: up after 10 s strong, down at once when weak,
+back-off, no answer, hand-flown, FTM worse at 40 MHz, long-range mode.
 
 ## Bench test (do this first)
 
@@ -243,8 +434,13 @@ dongle), at taped distances from 2 to 50 m, outdoors:
 3. Walk away with the dongle on the laptop: the signal at each distance
    gives `rssi_p0_dbm` and `rssi_exp`, and the distance where pings start to
    fail gives the sensitivity (the code assumes −90 dBm; −96 dBm in LR).
-4. Then on the plane with `GS_DONGLE 1`: `wifi` on the USB console shows the
-   tier, signal, LR state and the FTM choice.
+4. Channel width: `bw 40` / `bw 20` switch both boards (the dongle by the
+   same `$BW` line the plane uses), then `run` again: valid frames, spread
+   and offset at each width and distance (for `ftm_off20_m`, `ftm_off40_m`,
+   `ftm_sd20_m`, `ftm_sd40_m`), airtime per session, and `bwtime`: how long
+   the link stops when the width changes and whether the plane stays joined.
+5. Then on the plane with `GS_DONGLE 1`: `wifi` on the USB console shows the
+   tier, signal, LR state, channel width and the FTM choice.
 
 ## Not done yet / open points
 

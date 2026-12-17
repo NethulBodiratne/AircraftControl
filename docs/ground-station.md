@@ -54,9 +54,10 @@ python3 ground/gcs.py --export-csv ground/logs/flight_20261208_101500.tlm
 * motor: throttle, estimated RPM and thrust
 * flight status in plain words, with any faults
 * control-surface diagram
-* **navigation & link**: four lamps (position, camera VIO, radio link, FTM
-  ranging) and a small map of the estimate, its uncertainty and the latest
-  radio range; **Details** opens the developer tab below
+* **navigation & link**: five lamps (position, camera VIO, radio link,
+  ground station position, FTM ranging) and a small map of the estimate, its
+  uncertainty, the dongle (or its candidate positions) and the latest radio
+  range; **Details** opens the developer tab below
 * command bar: mission, calibrate, **hold to arm**, disarm, photo, record
 * camera view
 
@@ -71,18 +72,25 @@ units and 30 s live charts:
   count bar, scale, heading offset, frame age), the Pi (running, CPU,
   temperature, lag), the radio link (tier with a signal meter marked at the
   weak and slim thresholds and the sensitivity, heartbeat loss, long-range
-  mode), FTM ranging (the frame count and burst period chosen for the
+  mode, channel width 20/40 MHz and why), the **ground station position**
+  (the dongle is found again every flight: "measuring ring" on the ground,
+  "finding bearing" with a bar towards the 97 % lock, "MIRROR: TURN" when a
+  straight leg leaves two places, "located" with its distance from the
+  take-off point and ± uncertainty, and how often it was re-checked), FTM ranging (the frame count and burst period chosen for the
   session, why, a progress bar through the running session, the last
   session's valid frames and spread), the range to the dongle (FTM, signal
   strength or "at least", with its age), and the airspeed source (pitot or
-  the thrust–drag model). A map draws the estimate's track, its uncertainty
-  circle, the latest radio range as a ring round the dongle, the home radius
-  and the wind; a timeline shows the last 60 s of FTM sessions (running,
-  used, failed) above the link tier (long-range mode marked); charts show the
-  uncertainty, distance from home (estimate against the radio range), the
-  signal against the tier thresholds, VIO features and heartbeat loss. In the
-  simulator the true track, the true distance and the true error are drawn
-  too. The Health list carries the same rows, and warnings sound for a Pi
+  the thrust–drag model). A map (centred on the take-off point) draws the
+  estimate's track, its uncertainty circle, the ground ring, the candidate
+  dongle positions (dots sized by weight) until it is located, then the
+  dongle with its uncertainty and the latest radio range as a ring round it,
+  the home radius and the wind; a timeline shows the last 60 s of FTM sessions
+  (running, used, failed; purple = 40 MHz, white = acquiring) above the link
+  tier (long-range mode and 40 MHz marked); charts show the position and
+  dongle uncertainty, the distance to the dongle (estimate against the radio
+  range), the signal against the tier thresholds, VIO features and heartbeat
+  loss. In the simulator the true track, the true dongle, the true distance
+  and the true errors are drawn too. The Health list carries the same rows, and warnings sound for a Pi
   that stops answering, dead reckoning and a lost position.
 * IMU, Altitude & barometer, Rangefinder, Airspeed, Battery, GPS & map,
   Camera & vision
@@ -241,7 +249,11 @@ The **🧪 Simulator** button opens the controls:
 * wind, direction, turbulence;
 * which sensors are fitted (pitot, rangefinder, GPS, ESC telemetry, camera
   with obstacle detector, the Pi running VIO, the ground dongle), the
-  dongle's signal at 1 m and how far FTM works;
+  dongle's signal at 1 m and how far FTM works, **where the dongle really
+  is** (north/east of the take-off point; the flight software is not told,
+  it finds it every flight — 35 m south-west of the runway by default), ground
+  reflections and FTM sessions taken off a reflection, the channel width
+  setting (`radio_bw`) and how FTM does at 40 MHz;
 * failures to inject: IMU, barometer, rangefinder, airspeed, GPS, motor, link,
   VIO losing tracking, the Pi stopping, the dongle unplugged (the plane stops
   hearing the ground station: manual frames stop, so flying by hand leads to
@@ -254,8 +266,10 @@ The **🧪 Simulator** button opens the controls:
 The simulated Pi answers the flight computer the way the PC simulator's
 does (`sim/vio_sim.py`): VIO in its own frame with a scale error and drift,
 20 Hz, 60 ms late, starting after half a second of the take-off roll. The
-radio link runs the firmware's own link-quality and FTM code
-(`sim/common/radio_sim.h`, shared with the PC simulator).
+radio link runs the firmware's own link-quality, FTM and channel-width code
+(`sim/common/radio_sim.h`, shared with the PC simulator); the dongle's
+access point is simulated too (answers, a 150–900 ms blip when it changes
+width, and its own fall-back to 20 MHz).
 
 When the XFLR5 data replaces the estimated aerodynamics in
 `sim/jsbsim/aircraft/v1plane`, re-run `python3 sim/wasm/export_aircraft.py`
