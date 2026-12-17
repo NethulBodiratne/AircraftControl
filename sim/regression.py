@@ -98,25 +98,32 @@ SCENARIOS = [
     # Radio link to the ground dongle (docs/radio-link.md), no pitot (the
     # airspeed comes from the thrust-drag model). Flown out by hand until the
     # link drops: LNKWAIT climbs and heads home, then orbits and lands.
-    ("radio_flyaway_link_lost", "--mission orbit --radio --no-pitot --manual 25-50 "
-     "--wind 2 --duration 260", {"phase": "LNKWAIT", "radial": 80.0, "home_within": 150.0}),
+    # All radio runs sit 26 s longer on the ground before arming (as a real
+    # plane does): the ground ring to the dongle, which the plane finds on
+    # every flight.
+    # No VIO, no pitot, flown ~450 m out: dead reckoning plus signal-strength
+    # ranges bring it back to within a few hundred metres (over seeds 40-44:
+    # 117-389 m now, 13-491 m before the dongle was found every flight), not
+    # onto the runway.
+    ("radio_flyaway_link_lost", "--mission orbit --radio --no-pitot --arm-at 30 --manual 51-76 "
+     "--wind 2 --duration 286", {"phase": "LNKWAIT", "radial": 150.0, "home_within": 400.0}),
     # A random pilot (banks, climbs, dives, often far out) for a minute, no
     # VIO, no pitot: FTM close in, RSSI further out keep the distance from
     # home within a fraction of it (one ground antenna gives no bearing).
-    ("radio_random_pilot", "--mission orbit --radio --no-pitot --rssi-p0 -30 "
-     "--manual 20-80 --pilot random --wind 3 --duration 260", {"radial": 60.0}),
-    ("radio_random_pilot_vio", "--mission orbit --radio --vio --no-pitot --rssi-p0 -30 "
-     "--manual 20-80 --pilot random --wind 3 --duration 260", {"radial": 40.0}),
+    ("radio_random_pilot", "--mission orbit --radio --no-pitot --rssi-p0 -30 --arm-at 30 "
+     "--manual 46-106 --pilot random --wind 3 --duration 286", {"radial": 60.0}),
+    ("radio_random_pilot_vio", "--mission orbit --radio --vio --no-pitot --rssi-p0 -30 --arm-at 30 "
+     "--manual 46-106 --pilot random --wind 3 --duration 286", {"radial": 40.0}),
     # The ground station's frames stop during a random-pilot segment (the
     # laptop dies, not the radio): the same climb-and-home step.
-    ("radio_rc_lost_random_pilot", "--mission orbit --radio --no-pitot --rssi-p0 -30 "
-     "--manual 20-60 --pilot random --fail rc@45 --duration 220", {"phase": "LNKWAIT"}),
+    ("radio_rc_lost_random_pilot", "--mission orbit --radio --no-pitot --rssi-p0 -30 --arm-at 30 "
+     "--manual 46-86 --pilot random --fail rc@71 --duration 246", {"phase": "LNKWAIT"}),
     # The dongle 75 m from the take-off point (the plane is not told): found
     # in flight, the circuit and the landing as usual.
     ("radio_dongle_offset_vio", "--mission orbit --radio --vio --no-pitot --rssi-p0 -30 --arm-at 30 "
      "--dongle=-60,45", {}),
     # Auto circuit with the radio but no VIO or pitot: nothing to break.
-    ("radio_circuit_no_pitot", "--mission circuit --radio --no-pitot --wind 3", {}),
+    ("radio_circuit_no_pitot", "--mission circuit --radio --no-pitot --arm-at 30 --wind 3", {}),
     # VIO required (vio_enable 2) but no Pi answering: never arms.
     ("vio_required_no_pi", "--mission circuit --set vio_enable=2 --duration 20",
      {"need_complete": False, "refused": True}),
@@ -193,10 +200,11 @@ def random_scenarios(n, seed):
             # sometimes with a fault in the middle of it.
             a = rng.randint(18, 30)
             b = a + rng.randint(20, 60)
-            fault = rng.choice(["", "", f"--fail rc@{(a + b) // 2}", f"--fail pitot@{a + 5}",
-                                f"--fail baro@{a + 5}", "--vio"])
-            extra += (f" --radio --rssi-p0 {rng.choice([-30, -35, -40])} --manual {a}-{b} "
-                      f"--pilot random {fault} --duration 300")
+            fault = rng.choice(["", "", f"--fail rc@{(a + b) // 2 + 26}", f"--fail pitot@{a + 31}",
+                                f"--fail baro@{a + 31}", "--vio"])
+            # (26 s longer on the ground first: the ring to the dongle)
+            extra += (f" --radio --rssi-p0 {rng.choice([-30, -35, -40])} --arm-at 30 --manual {a + 26}-{b + 26} "
+                      f"--pilot random {fault} --duration 326")
         out.append((f"mc{i:03d}_{mission}",
                     f"--mission {mission} --wind {wind} --wind-dir {wdir} "
                     f"--turbulence {turb} --mass {mass} --cg-shift {cg} {extra}".strip(), {}))

@@ -1145,6 +1145,8 @@ void FlightController::checkHoming(bool homing) {
   if (no.dlState == DL_LOCKED) {
     const float dz = st_.altitude_m - p_.anchor_up_m;
     excess = no.measRange - sqrtf(sqf(no.pN - no.dlN) + sqf(no.pE - no.dlE) + dz * dz);
+    // RSSI-implied ranges far out can be ~40 % off: a clear growth only.
+    limit = maxf(30.0f, 0.3f * no.measRange);
   } else if (no.dlR0 > 0.0f) {
     // (RSSI-implied ranges can be ~40 % off: a wide margin, and it must
     // hold at two checks in a row.)
@@ -1160,7 +1162,7 @@ void FlightController::checkHoming(bool homing) {
   } else if (nowMs_ - homeCheckMs_ >= 15000) {
     // 15 s towards home at cruise is 150+ m; RSSI ranges are rough, so
     // only a clear growth counts.
-    if ((no.dlState == DL_LOCKED || no.dlR0 <= 0.0f) ? excess > homeCheckRange_ + limit
+    if ((no.dlState == DL_LOCKED || no.dlR0 <= 0.0f) ? (excess > homeCheckRange_ + limit && excess > 0.2f * no.measRange)
                                                      : (excess > limit && homeCheckRange_ > limit)) {
       homeDoubt_ = true;
       emit(EV_HOME_DOUBT);

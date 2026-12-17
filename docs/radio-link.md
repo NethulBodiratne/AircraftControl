@@ -164,6 +164,9 @@ away made every range pull the position the wrong way, flight after flight.
    4.5 s after any movement is dropped, and any movement (the plane picked up
    and carried) clears what was gathered, so the ring always belongs to the
    spot the plane is armed on.
+   If the ring (plus its 1-sigma) is under 6 m, the dongle is beside the
+   take-off point: it is located at once, with that uncertainty (measured,
+   not assumed), and ranges correct the position from the first second.
 2. **Candidates.** When the take-off roll starts (or the plane is thrown),
    6–24 candidate dongle positions are spread round that ring, one every
    ~10 m of circumference. Without a ring (no FTM on the ground, or armed
@@ -372,6 +375,13 @@ dongle at the take-off point.
   flew out; with FTM worse at 40 MHz it tried once, measured it worse and
   stayed at 20. Sessions overlapping a width change were thrown away (1–2
   a flight).
+* The no-VIO fly-away regression (flown out ~450 m by hand, link lost)
+  depends heavily on the flight: over five seeds it now lands 117–389 m from
+  the take-off point, against 13–491 m before (dongle assumed at home). Two
+  things were fixed on the way: without VIO the re-check now only widens the
+  position on rejections (widening wind and heading on loose fits hurt dead
+  reckoning), and "range grows while homing" allows for RSSI ranges ~40 %
+  off far out.
 * Found and fixed on the way: a flight hand-flown at random locked onto the
   mirror image across the runway line after its own path had drifted ~20 m;
   now the weights fade with VIO, far-out ranges count less, and a lock needs

@@ -619,27 +619,18 @@ void NavFilter::processRange(const RangeMeas& r, const NavInputs& in) {
     if (r.kind == 1) {
       // Ranges accepted but fitting badly for a while: the same re-check
       // as a run of rejections.
+      // (With VIO only: the path is measured, so ranges that keep fitting
+      // badly mean the lock is wrong. Without VIO loose fits are normal
+      // dead reckoning, handled by the rejections below.)
       nisEw_ += (minf(nis, 25.0f) - nisEw_) * 0.2f;
       if (sinceStage_ < 255) ++sinceStage_;
-      if (sinceStage_ >= 10 && nisEw_ > 6.0f) {
+      const uint32_t nowMs = in.nowUs / 1000u;
+      const bool vioGood = lastVioMs_ != kNever && nowMs - lastVioMs_ < 2000u;
+      if (vioGood && sinceStage_ >= 10 && nisEw_ > 6.0f) {
         nisEw_ = 1.0f;
         sinceStage_ = 0;
-        const uint32_t nowMs = in.nowUs / 1000u;
-        // With VIO measuring the path, the plane's own estimate is not the
-        // suspect: the lock is. Without VIO, widen the estimate first.
-        const bool vioGood = lastVioMs_ != kNever && nowMs - lastVioMs_ < 2000u;
-        if (vioGood || (stage1Ms_ != 0 && nowMs - stage1Ms_ < 60000u)) {
-          reopenDongle(pN, pE, sqrtf(maxf(sqf(r.range) - dz * dz, 0.0f)), nowMs);
-          return;
-        }
-        stage1Ms_ = nowMs ? nowMs : 1;
-        P_[PN][PN] += 25.0f;
-        P_[PE][PE] += 25.0f;
-        P_[A][A] += sqf(3.0f * kDeg);
-        P_[S][S] += sqf(0.03f);
-        P_[WN][WN] += 1.0f;
-        P_[WE][WE] += 1.0f;
-        conditionP();
+        reopenDongle(pN, pE, sqrtf(maxf(sqf(r.range) - dz * dz, 0.0f)), nowMs);
+        return;
       }
     }
     lastRangeMs_ = in.nowUs / 1000u;
@@ -669,10 +660,6 @@ void NavFilter::processRange(const RangeMeas& r, const NavInputs& in) {
       }
       stage1Ms_ = nowMs ? nowMs : 1;
       sinceStage_ = 0;
-      P_[A][A] += sqf(3.0f * kDeg);
-      P_[S][S] += sqf(0.03f);
-      P_[WN][WN] += 1.0f;
-      P_[WE][WE] += 1.0f;
     }
     P_[PN][PN] += y * y;
     P_[PE][PE] += y * y;
@@ -886,6 +873,17 @@ void NavFilter::seedFromRing(float anchorUp) {
   if (!ringStats(ringR_, ringN_, anchorUp, &med, &sd)) return;  // first range in the air will seed
   r0_ = med;
   sd0_ = sd;
+  // Measured right beside the take-off point (ring + 1 sigma under 6 m):
+  // there is no bearing to find; located now, with that uncertainty.
+  if (med + sd < 6.0f) {
+    loc_.reset();
+    for (int i = 0; i < N; ++i) P_[AN][i] = P_[i][AN] = P_[AE][i] = P_[i][AE] = 0.0f;
+    x_[AN] = x_[AE] = 0.0f;
+    P_[AN][AN] = P_[AE][AE] = sqf(med + sd);
+    dlState_ = DL_LOCKED;
+    ringN_ = 0;
+    return;
+  }
   // Wind correction allowed: small with VIO (it measures the path), the
   // full unknown wind without.
   const bool vio = lastVioMs_ != kNever && lastUs_ / 1000u - lastVioMs_ < 2000u;
