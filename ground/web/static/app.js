@@ -232,6 +232,15 @@ function onState(st) {
   if (outs.length) { const mi = motorInfo(); pushH("rpm", mi.rpm, t); pushH("thrust_g", mi.thrustG, t); }
   for (const [a, ft] of frames("SYS")) { pushH("batt_v", a.batt_v, ft); pushH("loop_ms", a.loop_ms, ft); }
   for (const [a, ft] of frames("GPS")) pushH("gs", a.gs, ft);
+  for (const [a, ft] of frames("NAV")) {
+    if (a.mode >= 1) { pushH("pos_sd", a.pos_sd, ft); pushH("est_dist", Math.hypot(a.pn, a.pe), ft); }
+    pushH("vio_feat", a.features, ft);
+  }
+  for (const [a, ft] of frames("LNK")) {
+    if (a.rssi !== 127) pushH("rssi", a.rssi, ft);
+    pushH("hb_loss", a.loss, ft);
+    if (a.range > 0 && a.range_age_ms < 3000) pushH("radio_rng", a.range, ft);
+  }
 
   // Flight timer
   const armed = !!(m.SYS && m.SYS.armed);
@@ -461,6 +470,10 @@ const CHARTS = {
   gyrodiff: { s: [["gyro_diff", "main vs backup", COLORS.a]], unit: "°/s", min: 0, lines: () => [[14.3, COLORS.e, "disagree"]] },
   hdgdiff: { s: [["hdg_diff", "boom − backup", COLORS.d]], unit: "°", zero: true, lines: () => [[20, COLORS.e, ""], [-20, COLORS.e, ""]] },
   hdg: { s: [["yaw", "estimated yaw", COLORS.c], ["mag_hdg", "compass", COLORS.b, true]], unit: "°", min: 0, max: 360 },
+  navsd: { s: [["pos_sd", "uncertainty ±", COLORS.a], ["nav_err", "true error (simulator)", COLORS.e, true]], unit: "m", min: 0 },
+  navdist: { s: [["est_dist", "estimate", COLORS.a], ["radio_rng", "radio range", COLORS.c], ["true_dist", "true (simulator)", COLORS.d, true]], unit: "m", min: 0 },
+  rssi: { s: [["rssi", "signal median", COLORS.a]], unit: "dBm", lines: () => [[-75, COLORS.b, "weak"], [-85, "#d97706", "slim"], [-90, COLORS.e, "sensitivity"]] },
+  viofeat: { s: [["vio_feat", "VIO features", COLORS.c], ["hb_loss", "heartbeats lost %", COLORS.e]], unit: "", min: 0 },
 };
 
 function setupCanvas(cv) {
@@ -862,19 +875,25 @@ function renderTop() {
 }
 
 function renderSimple() {
+  renderNavCard();
   const alt = msg("ALT"), att = msg("ATT"), sys = msg("SYS"), out = msg("OUT"), gps = fresh("GPS", 3) ? msg("GPS") : null;
   // speed
   if (airspeedAvailable()) {
     setText("s-speed", `${alt.airspeed.toFixed(1)}<small>m/s</small>`);
     setText("s-speed-sub", `${(alt.airspeed * 3.6).toFixed(0)} km/h airspeed` + (gps ? ` · ground ${gps.gs.toFixed(1)} m/s` : " · ground speed needs GPS"));
     setTag("spd-tag", "airspeed (pitot)", "ok");
+  } else if (fresh("NAV", 3) && msg("NAV").mode >= 1 && num(msg("NAV").va)) {
+    const va = msg("NAV").va;
+    setText("s-speed", `${va.toFixed(1)}<small>m/s</small>`);
+    setText("s-speed-sub", `${(va * 3.6).toFixed(0)} km/h airspeed from the thrust–drag model (no pitot)`);
+    setTag("spd-tag", "airspeed (model)", "est");
   } else if (gps) {
     setText("s-speed", `${gps.gs.toFixed(1)}<small>m/s</small>`);
     setText("s-speed-sub", `${(gps.gs * 3.6).toFixed(0)} km/h ground speed (GPS) · no airspeed sensor`);
     setTag("spd-tag", "ground speed (GPS)", "warn");
   } else {
     setText("s-speed", `—<small>m/s</small>`);
-    setText("s-speed-sub", "No airspeed sensor or GPS fitted. Add the MS4525DO pitot to see speed.");
+    setText("s-speed-sub", "No pitot: the airspeed model shows here once the navigation runs (armed).");
     setTag("spd-tag", "not fitted", "");
   }
   // direction
@@ -922,7 +941,7 @@ function renderSimple() {
 
 // ---- developer tabs --------------------------------------------------------
 const TABS = [
-  ["sep", "Flight"], ["overview", "Overview"], ["attitude", "Attitude"], ["takeoff", "Take-off & landing"],
+  ["sep", "Flight"], ["overview", "Overview"], ["attitude", "Attitude"], ["takeoff", "Take-off & landing"], ["nav", "Navigation & radio"],
   ["sep", "Sensors"], ["imu", "IMU"], ["redundancy", "Redundancy & compass"], ["altitude", "Altitude & baro"], ["range", "Rangefinder"], ["airspeed", "Airspeed"], ["battery", "Battery"], ["gps", "GPS & map"], ["camera", "Camera & vision"],
   ["sep", "Outputs"], ["motor", "Motor & ESC"], ["surfaces", "Control surfaces"], ["rc", "RC & manual input"],
   ["sep", "System"], ["calibration", "Calibration"], ["deadreckon", "Dead reckoning"], ["health", "Health & faults"], ["events", "Events"], ["console", "Console"], ["params", "Parameters"], ["link", "Link"], ["settings", "Settings"],
@@ -966,6 +985,8 @@ function renderDev() {
   tabStatus("link", S.link.connected ? (S.link.last_rx_age < 1 ? "ok" : "crit") : "");
   tabStatus("rc", rc && rc.rc_ok ? "ok" : "");
   tabStatus("overview", sys ? "ok" : ""); tabStatus("attitude", att ? "ok" : "");
+  { const ns = navStatus(), worst = navWorst(ns); tabStatus("nav", worst);
+    setTag("nav-tag", ns.pos.v + (ns.link.v !== "no dongle" ? " · link " + ns.link.v : ""), worst); }
   tabStatus("motor", out && out.armed ? "warn" : out ? "ok" : ""); tabStatus("surfaces", out ? "ok" : "");
 
   const panel = $(".panel.on"); if (!panel) return;
@@ -1062,6 +1083,7 @@ function renderDev() {
     case "health": renderHealth(); break;
     case "redundancy": renderRedundancy(); break;
     case "takeoff": renderTakeoff(); break;
+    case "nav": renderNavTab(); break;
     case "link": {
       const L = S.link;
       setText("link-kv", kv([["Link", S.demo ? "demo (in browser)" : L.connected ? esc(L.description) : "not connected"], ["Status", esc(L.status || "—")],
@@ -1138,6 +1160,13 @@ function renderRadio() {
   ]));
 }
 
+function navHealth() {
+  if (!fresh("NAV", 3) && !fresh("PI", 5)) return [];
+  const st = navStatus(), cls = (c) => c || "muted";
+  return [["Navigation", cls(st.pos.cls), `${st.pos.v} — ${st.pos.s}`], ["Camera VIO", cls(st.vio.cls), `${st.vio.v}${st.vio.feats != null ? ", " + st.vio.feats + " features" : ""}`],
+    ["Pi Zero", cls(st.pi.cls), `${st.pi.v} — ${st.pi.s}`]];
+}
+
 function linkHealth() {
   const l = msg("LNK"); if (!l) return [];
   return [["Radio link", l.tier === 0 ? "ok" : l.tier === 1 ? "warn" : "crit", `${LINK_TIERS[l.tier] || "?"}${l.lr ? " (long range)" : ""}, ${l.rssi === 127 ? "—" : l.rssi + " dBm"}`]];
@@ -1164,6 +1193,7 @@ function renderHealth() {
     ["GPS", fresh("GPS", 3) ? "ok" : "", fresh("GPS", 3) ? "fix" : "not fitted"],
     ...redundancyHealth(),
     ...linkHealth(),
+    ...navHealth(),
     ["Flight computer load", sys && num(sys.cpu_pct) ? (sys.cpu_pct < 60 ? "ok" : "warn") : "", sys && num(sys.cpu_pct) ? sys.cpu_pct.toFixed(0) + " % of each 5 ms cycle" : "n/a"],
     ["Camera", S.camera.status === "streaming" ? "ok" : "", esc(S.camera.status || "off")],
   ];
@@ -1790,6 +1820,7 @@ function setupUI() {
   };
   $("#btn-magmot-stop").onclick = () => sendCmd("magmot stop");
   $("#btn-aszero").onclick = () => sendCmd("aszero");
+  $("#btn-nav-more").onclick = () => { setMode("dev"); showTab("nav"); };
   $("#btn-psave").onclick = () => { const on = !(msg("SYS") && msg("SYS").psave); sendCmd("powersave " + (on ? "on" : "off")); };
   // Hold-to-arm
   const arm = $("#btn-arm"), prog = arm.querySelector(".prog");
@@ -1871,7 +1902,7 @@ function alignTables() {
 function frame() {
   if (S.demo) cmdRetry();
   try {
-    updateTrack(); updateDetections();
+    updateTrack(); updateDetections(); navUpdate();
     renderTop(); renderWarnings(); renderCamera(); renderSimPanel();
     if (S.mode === "dev" && curTab === "calibration") renderCalibration();
     if (S.mode === "dev" && curTab === "deadreckon") renderDeadReckoning();

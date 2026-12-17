@@ -54,6 +54,9 @@ python3 ground/gcs.py --export-csv ground/logs/flight_20261208_101500.tlm
 * motor: throttle, estimated RPM and thrust
 * flight status in plain words, with any faults
 * control-surface diagram
+* **navigation & link**: four lamps (position, camera VIO, radio link, FTM
+  ranging) and a small map of the estimate, its uncertainty and the latest
+  radio range; **Details** opens the developer tab below
 * command bar: mission, calibrate, **hold to arm**, disarm, photo, record
 * camera view
 
@@ -61,7 +64,26 @@ python3 ground/gcs.py --export-csv ground/logs/flight_20261208_101500.tlm
 what the sensor measures and its sign convention, and shows the values with
 units and 30 s live charts:
 
-* Overview, Attitude
+* Overview, Attitude, Take-off & landing
+* **Navigation & radio**: what the navigation knows and how well, at a
+  glance. Status tiles, coloured green / amber / red, for position (VIO, dead
+  reckoning or lost, with ± uncertainty), camera VIO (tracking, feature
+  count bar, scale, heading offset, frame age), the Pi (running, CPU,
+  temperature, lag), the radio link (tier with a signal meter marked at the
+  weak and slim thresholds and the sensitivity, heartbeat loss, long-range
+  mode), FTM ranging (the frame count and burst period chosen for the
+  session, why, a progress bar through the running session, the last
+  session's valid frames and spread), the range to the dongle (FTM, signal
+  strength or "at least", with its age), and the airspeed source (pitot or
+  the thrust–drag model). A map draws the estimate's track, its uncertainty
+  circle, the latest radio range as a ring round the dongle, the home radius
+  and the wind; a timeline shows the last 60 s of FTM sessions (running,
+  used, failed) above the link tier (long-range mode marked); charts show the
+  uncertainty, distance from home (estimate against the radio range), the
+  signal against the tier thresholds, VIO features and heartbeat loss. In the
+  simulator the true track, the true distance and the true error are drawn
+  too. The Health list carries the same rows, and warnings sound for a Pi
+  that stops answering, dead reckoning and a lost position.
 * IMU, Altitude & barometer, Rangefinder, Airspeed, Battery, GPS & map,
   Camera & vision
 * Motor & ESC, Control surfaces, RC & manual input
@@ -218,12 +240,22 @@ The **🧪 Simulator** button opens the controls:
   computer;
 * wind, direction, turbulence;
 * which sensors are fitted (pitot, rangefinder, GPS, ESC telemetry, camera
-  with obstacle detector);
-* failures to inject: IMU, barometer, rangefinder, airspeed, GPS, motor, link;
+  with obstacle detector, the Pi running VIO, the ground dongle), the
+  dongle's signal at 1 m and how far FTM works;
+* failures to inject: IMU, barometer, rangefinder, airspeed, GPS, motor, link,
+  VIO losing tracking, the Pi stopping, the dongle unplugged (the plane stops
+  hearing the ground station: manual frames stop, so flying by hand leads to
+  LNKWAIT; the screen keeps receiving telemetry so you can watch it);
 * a plane that differs from the model: mass, balance point, aileron/elevator
   effectiveness, warped wing, battery size, link delay;
 * one-click scenarios: low battery, motor failure, gusty day, tail-heavy, weak
   controls + warped wing.
+
+The simulated Pi answers the flight computer the way the PC simulator's
+does (`sim/vio_sim.py`): VIO in its own frame with a scale error and drift,
+20 Hz, 60 ms late, starting after half a second of the take-off roll. The
+radio link runs the firmware's own link-quality and FTM code
+(`sim/common/radio_sim.h`, shared with the PC simulator).
 
 When the XFLR5 data replaces the estimated aerodynamics in
 `sim/jsbsim/aircraft/v1plane`, re-run `python3 sim/wasm/export_aircraft.py`
@@ -433,6 +465,8 @@ camera only estimates distance from the object's size.
 
 ## Dead reckoning (no GPS)
 
+This older experiment predates the flight software's own navigation filter;
+**Developer → Navigation & radio** shows the real one.
 **Developer → Dead reckoning** runs four position estimators on the simulated
 sensors and compares them with the true position (typical errors in a 4 m/s
 wind, orbiting for 5 minutes):

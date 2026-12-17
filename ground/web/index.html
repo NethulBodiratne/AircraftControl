@@ -85,6 +85,13 @@
       <div class="sub" id="s-status-sub">—</div>
       <ul class="faultlist" id="s-faults"></ul>
     </div>
+    <div class="card navcard" style="grid-column: span 2">
+      <h3>Navigation &amp; link <button class="small" id="btn-nav-more" style="margin-left:auto">Details</button></h3>
+      <div class="navcard-body">
+        <div><div class="lamps" id="s-nav-lamps"></div><div class="sub" id="s-nav-sub">—</div></div>
+        <div style="position:relative;height:170px;min-width:170px;flex:1"><canvas class="fill" id="s-nav-map"></canvas></div>
+      </div>
+    </div>
     <div class="card surfaces" style="grid-column: 1 / -1">
       <h3>Control surfaces <span class="tag" id="srf-tag">degrees, + = trailing edge down / rudder left</span></h3>
       <div id="s-surfaces"></div>
@@ -276,6 +283,18 @@
       </div>
     </div>
 
+    <div class="panel grid2" data-tab="nav">
+      <div class="card intro span-all"><h3>Navigation &amp; radio <span class="tag" id="nav-tag">—</span></h3><p class="note">Where the plane thinks it is without GPS, and how sure it is: camera navigation (VIO on the Pi), dead reckoning on heading, airspeed and wind when VIO is missing, and ranges to the ground dongle (FTM, or signal strength beyond FTM's reach) that hold the distance from home. One antenna gives a distance, not a direction. The plane chooses the FTM frame count and burst period before every session. In the simulator the dashed grey track is the truth. Details: docs/radio-link.md, docs/vio.md.</p>
+        <div class="navtiles" id="nav-tiles"></div></div>
+      <div class="card"><h3>Map</h3><div style="position:relative;height:420px"><canvas class="fill" id="nav-map"></canvas></div></div>
+      <div class="card"><h3>Navigation values</h3><div class="kv" id="nav-kv"></div>
+        <h3 style="margin-top:14px">FTM sessions and link tier, last 60 s</h3><div style="position:relative;height:110px"><canvas class="fill" id="nav-ftm"></canvas></div></div>
+      <div class="card"><h3>Position uncertainty (m)</h3><div class="chart" data-chart="navsd"></div></div>
+      <div class="card"><h3>Distance from home (m)</h3><div class="chart" data-chart="navdist"></div></div>
+      <div class="card"><h3>Signal at the plane (dBm)</h3><div class="chart" data-chart="rssi"></div></div>
+      <div class="card"><h3>VIO features and heartbeat loss</h3><div class="chart" data-chart="viofeat"></div></div>
+    </div>
+
     <div class="panel grid2" data-tab="calibration" id="cal-body"></div>
 
     <div class="panel grid2" data-tab="deadreckon" id="dr-body"></div>
@@ -363,6 +382,7 @@
 <script src="static/planner.js"></script>
 <script src="static/warnings.js"></script>
 <script src="static/panels.js"></script>
+<script src="static/navpanel.js"></script>
 <script src="static/app.js"></script>
 </body>
 </html>

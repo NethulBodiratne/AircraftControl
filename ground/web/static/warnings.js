@@ -232,6 +232,13 @@ function collectAlerts() {
     if (th & 0xC) add("pithrot", "caution", `Pi THROTTLED (${pi.temp_c} °C) — VIO may lag`, { say: "Pi throttled", every: 30 });
     if ((pi.mode || 0) & 0x10) add("pihot", "caution", `Pi hot (${pi.temp_c} °C): VIO stepped down to light, 15 fps`, { say: "Pi hot", every: 60 });
   }
+  if (pi && !pi.alive && pi.vio_req && sys.armed) add("pidead", "caution", "Pi NOT ANSWERING — no camera navigation", { say: "Pi not answering", every: 30 });
+  // ---- navigation ----
+  const nav = fresh("NAV", 3) ? msg("NAV") : null;
+  if (nav && airborne) {
+    if (nav.mode === 3) add("navlost", "caution", `POSITION LOST (±${nav.pos_sd.toFixed(0)} m) — homing stops; land by eye or let it orbit`, { say: "Position lost", every: 30 });
+    else if (nav.mode === 2) add("navdr", "info", `No camera navigation — dead reckoning (±${nav.pos_sd.toFixed(0)} m)`, { say: "Dead reckoning", every: 120 });
+  }
   if (num(sys.cpu_pct) && sys.cpu_pct > 80) add("cpu", "caution", `Flight computer busy: ${sys.cpu_pct.toFixed(0)} % of the control period`, { say: "Computer busy", every: 30 });
 
   // ---- flight-controller faults and phases ----

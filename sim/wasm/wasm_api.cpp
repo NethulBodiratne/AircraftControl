@@ -10,6 +10,7 @@
 #include "core/flight_controller.h"
 #include "core/params.h"
 #include "link/telemetry.h"
+#include "../common/radio_sim.h"
 
 #define EXPORT extern "C" __attribute__((visibility("default")))
 
@@ -23,6 +24,7 @@ bool gConsoleArm = false;
 bool gWasArmed = false;
 uint8_t gMission = FC_MISSION_CIRCUIT;
 bool gGcsManual = false;
+radiosim::RadioSim gRadio;  // simulated link to the ground dongle (fc_radio_*)
 
 char gIo[256];  // shared buffer between JavaScript and the core
 
@@ -393,7 +395,101 @@ EXPORT int fc_tlm(int msg, float cpuPct) {
       gFc.piState(&ps);
       return static_cast<int>(tlm::encodePi(gIo, c, st, gFc.piHealth(), gFc.piAlive(), ps.vio_req));
     }
+    case tlm::MSG_LNK: {
+      if (!gRadio.on) return 0;
+      tlm::LnkInfo li;
+      radiosim::lnkInfo(gRadio, gFc, st.time_ms, li);
+      return static_cast<int>(tlm::encodeLnk(gIo, c, st, li));
+    }
     default: return 0;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Simulated Pi Zero (static/sim/browsersim.js SimPi): VIO results and health
+// go in exactly as the firmware hands them over from the UART; the state the
+// firmware would send to the Pi comes out. Same as sim/native/sil_api.cpp.
+// ---------------------------------------------------------------------------
+EXPORT void fc_push_vio(uint32_t t_us, float px, float py, float pz, float vx, float vy, float vz, float yaw,
+                        float pos_sd, float vel_sd, int features, int status, int reset_seq) {
+  pilink::Vio m;
+  memset(&m, 0, sizeof(m));
+  m.t_us = t_us;
+  m.pos[0] = px; m.pos[1] = py; m.pos[2] = pz;
+  m.vel[0] = vx; m.vel[1] = vy; m.vel[2] = vz;
+  m.yaw_rad = yaw;
+  m.pos_sd = pos_sd;
+  m.vel_sd = vel_sd;
+  m.features = static_cast<uint16_t>(features);
+  m.status = static_cast<uint8_t>(status);
+  m.reset_seq = static_cast<uint8_t>(reset_seq);
+  gFc.pushVio(m);
+}
+
+EXPORT void fc_push_pi_health(int cpu, int temp, int freq, int lag, int mode) {
+  pilink::Health m;
+  memset(&m, 0, sizeof(m));
+  m.cpu_pct = static_cast<uint8_t>(cpu);
+  m.temp_c = static_cast<int8_t>(temp);
+  m.freq_mhz = static_cast<uint16_t>(freq);
+  m.lag_ms = static_cast<uint16_t>(lag);
+  m.mode = static_cast<uint8_t>(mode);
+  gFc.pushPiHealth(m);
+}
+
+// What the firmware asks of the Pi: 0 vio_req, 1 quality, 2 reset_seq.
+EXPORT int fc_pi_state(int what) {
+  pilink::State st;
+  gFc.piState(&st);
+  return what == 0 ? st.vio_req : what == 1 ? st.quality : st.reset_seq;
+}
+
+// Navigation output for the simulator's own checks: 0 mode, 1 pN, 2 pE,
+// 3 posSd, 4 va, 5 wN, 6 wE, 7 range, 8 rangeSrc, 9 cdAir.
+EXPORT float fc_nav_at(int i) {
+  const fc::NavOutput& n = gFc.nav();
+  switch (i) {
+    case 0: return static_cast<float>(n.mode);
+    case 1: return n.pN;
+    case 2: return n.pE;
+    case 3: return n.posSd;
+    case 4: return n.va;
+    case 5: return n.wN;
+    case 6: return n.wE;
+    case 7: return n.range;
+    case 8: return static_cast<float>(n.rangeSrc);
+    case 9: return n.cdAir;
+    default: return 0.0f;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Simulated radio link to the ground dongle (sim/common/radio_sim.h).
+// fc_radio_step returns bit 0 = the ground station heard in the last 0.5 s
+// (its frames get through), bit 1 = long-range mode.
+// ---------------------------------------------------------------------------
+EXPORT void fc_radio_enable(int on, float ftm_max_range_m, int seed) {
+  gRadio.on = on != 0;
+  gRadio.ftmMaxRange = ftm_max_range_m;
+  gRadio.seed = static_cast<uint32_t>(seed) * 2654435761u + 1u;
+}
+
+EXPORT int fc_radio_step(uint32_t now_ms, float slant_m, float rssi_mean_dbm, float roll_rad) {
+  int lr = 0;
+  const int heard = radiosim::step(gRadio, gFc, now_ms, slant_m, rssi_mean_dbm, roll_rad, false, &lr);
+  return heard | (lr << 1);
+}
+
+// 0 sessions, 1 sessions ok, 2 session running, 3 session start ms,
+// 4 session end ms (planned).
+EXPORT float fc_radio_at(int i) {
+  switch (i) {
+    case 0: return static_cast<float>(gRadio.sessions);
+    case 1: return static_cast<float>(gRadio.sessionsOk);
+    case 2: return gRadio.sess ? 1.0f : 0.0f;
+    case 3: return static_cast<float>(gRadio.sessStart);
+    case 4: return static_cast<float>(gRadio.sessEnd);
+    default: return 0.0f;
   }
 }
 

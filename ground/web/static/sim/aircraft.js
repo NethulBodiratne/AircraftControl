@@ -384,6 +384,8 @@ window.AIRCRAFT = {
    "cl_max": 1.1,
    "static_thrust_n": 6.2,
    "prop_speed_mps": 28.0,
+   "air_thrust_n": 9.2,
+   "air_prop_speed_mps": 50.0,
    "range_dx_m": 0.144,
    "range_mount_m": 0.105,
    "main_half_track_m": 0.0955,

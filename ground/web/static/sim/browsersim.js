@@ -14,7 +14,7 @@
   // name, MsgId, interval s (USB profile), interval s (power saving) - as tlm::Scheduler
   const TLM = [["SYS", 0, 0.25, 1.0], ["ATT", 1, 0.04, 0.25], ["ALT", 2, 0.1, 0.5], ["OUT", 3, 0.1, 1.0],
     ["IMU", 4, 0.04, 2.0], ["RC", 5, 0.2, 2.0], ["SEN", 6, 0.5, 4.0], ["CAL", 7, 0.5, 4.0], ["SPD", 8, 1.0, 4.0], ["RED", 9, 0.5, 4.0], ["TKO", 10, 0.5, 4.0],
-    ["NAV", 11, 0.2, 2.0], ["PI", 12, 0.5, 4.0]];
+    ["NAV", 11, 0.2, 2.0], ["PI", 12, 0.5, 4.0], ["LNK", 13, 0.5, 2.0]];
   // Sensor periods (s), normal / power saving - as app.cpp kRatesNormal / kRatesSave
   const RATES = { normal: { baro: 0.02, range: 0.01, aspd: 0.02, imu2: 0.01 }, save: { baro: 0.1, range: 0.1, aspd: 0.1, imu2: 0.1 },
     // on the ground with nothing to do: just above the health timeouts
@@ -43,6 +43,62 @@
   const PATH = [{ n: 105, e: 0, h: 17, r: 4, cls: "tree" }];
   const CAM = { hfov: 90, aspect: 16 / 9, range: 150 };  // wide-angle camera, 640x360
 
+  // ---- Simulated Pi Zero running VIO (port of sim/vio_sim.py) -------------
+  // It answers the flight computer through the same entry points the
+  // firmware uses for the Pi's UART: VIO results at 20 Hz with 60 ms of lag,
+  // in its own frame (unknown rotation and a scale error from north/metres,
+  // slow heading and scale drift, velocity noise), health once a second.
+  // It needs half a second of motion above 2 m/s to start. Failures: vio
+  // (tracking lost while set, then a restart with a new frame and origin),
+  // pi (the Pi stops answering).
+  const VIO_RUN = 2, ST_OFF = 0, ST_INIT = 1, ST_OK = 2, ST_LOST = 4;
+  class SimPi {
+    constructor() {
+      const g = () => FDM.gauss();
+      this.a0 = (Math.random() * 2 - 1) * Math.PI;    // VIO frame vs north
+      this.s0 = 1 + g() * 0.05;                        // scale error
+      this.yawDrift = g() * 1.0 * D2R / 60;            // rad/s
+      this.seq = 0; this.status = ST_OFF; this.runSince = null; this.movingSince = null;
+      this.origin = [0, 0, 0]; this.hWalk = 0; this.sWalk = 0; this.queue = [];
+      this.nextFrame = 0; this.nextHealth = 0; this.frames = 0; this.features = 0; this.wasLost = false;
+    }
+    step(t, X, ac, fail) {
+      if (fail.pi) { this.queue = []; this.status = ST_OFF; this.runSince = null; return; }
+      const req = X.fc_pi_state(0), quality = X.fc_pi_state(1), busy = req === VIO_RUN;
+      if (t >= this.nextHealth) {
+        this.nextHealth = t + 1;
+        X.fc_push_pi_health(busy ? (quality ? 45 : 30) : 3, busy ? 58 : 45, busy ? 700 : 600, busy ? 55 : 0, quality);
+      }
+      if (!busy) { this.status = ST_OFF; this.runSince = null; this.queue = []; return; }
+      const [n, e] = ac.pos, h = -ac.pos[2], [vn, ve, vd] = ac.vel, psi = ac.euler()[2];
+      if (this.runSince == null) {             // VIO starts: new session, origin here
+        this.runSince = t; this.seq = (this.seq + 1) & 255; this.origin = [n, e, h];
+        this.status = ST_INIT; this.movingSince = null; this.hWalk = this.sWalk = 0;
+      }
+      if (this.status === ST_INIT) {
+        if (Math.hypot(vn, ve) > 2) { this.movingSince = this.movingSince ?? t; if (t - this.movingSince > 0.5) this.status = ST_OK; }
+        else this.movingSince = null;
+      }
+      if (fail.vio && this.status !== ST_INIT) { this.status = ST_LOST; this.wasLost = true; }
+      if (!fail.vio && this.wasLost) {         // re-initialised quickly: new frame and origin
+        this.wasLost = false; this.seq = (this.seq + 1) & 255; this.origin = [n, e, h]; this.status = ST_OK; this.hWalk = 0;
+      }
+      if (t >= this.nextFrame) {
+        const dt = 1 / 20, g = () => FDM.gauss();
+        this.nextFrame = t + dt; this.frames++;
+        this.hWalk += g() * 0.05 * Math.sqrt(dt); this.sWalk += g() * 0.002 * Math.sqrt(dt);
+        const a = this.a0 + this.yawDrift * (t - this.runSince), sc = this.s0 + this.sWalk, c = Math.cos(a), sn = Math.sin(a);
+        const dn = n - this.origin[0], de = e - this.origin[1];
+        const st = this.status, feats = st === ST_OK ? Math.round(90 + 30 * g()) : st === ST_LOST ? 0 : 8;
+        this.features = Math.max(0, feats);
+        this.queue.push([t + 0.06, [Math.floor(t * 1e6) >>> 0, sc * (c * dn + sn * de), sc * (-sn * dn + c * de), -sc * (h - this.origin[2]) + this.hWalk,
+          sc * (c * vn + sn * ve) + g() * 0.1, sc * (-sn * vn + c * ve) + g() * 0.1, sc * vd + g() * 0.1,
+          ((psi - a + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI, 1.0, 0.15, this.features, st, this.seq]]);
+      }
+      while (this.queue.length && this.queue[0][0] <= t) X.fc_push_vio(...this.queue.shift()[1]);
+    }
+  }
+
   let wasmModule = null;
   function b64ToBytes(b64) {
     const bin = atob(b64), out = new Uint8Array(bin.length);
@@ -54,7 +110,8 @@
     return wasmModule;
   }
   async function newFlightComputer() {
-    const env = { powf: Math.pow, atan2f: Math.atan2, cosf: Math.cos, sinf: Math.sin, asinf: Math.asin, tanf: Math.tan, acosf: Math.acos, logf: Math.log, expf: Math.exp };
+    const env = { powf: Math.pow, atan2f: Math.atan2, cosf: Math.cos, sinf: Math.sin, asinf: Math.asin, tanf: Math.tan, acosf: Math.acos, logf: Math.log, expf: Math.exp,
+      fminf: (a, b) => (a !== a ? b : b !== b ? a : Math.min(a, b)), fmaxf: (a, b) => (a !== a ? b : b !== b ? a : Math.max(a, b)) };
     const inst = await WebAssembly.instantiate(await loadModule(), { env });
     const X = inst.exports;
     X.__wasm_call_ctors();
@@ -102,10 +159,14 @@ class BrowserSim {
       this.opts = {
         timeScale: 1, wind: 0, windDir: 270, turbulence: 0, batteryMah: 1000, cells: 3,
         fitAirspeed: true, fitCurrent: true, fitRange: true, rangeType: "vl53l1x", fitImu2: true, fitMags: true, fitPitotBaro: true, fitGps: false, fitEsc: false, detector: true, obstacles: "field",
+        // Navigation hardware: the Pi running VIO, and the ESP32 dongle on the
+        // laptop (link tiers, long-range mode, FTM and signal-strength ranges).
+        fitPi: true, fitDongle: true, rssiP0: -30, ftmRange: 150,
         vibration: 0.15, linkDelayMs: 40, lossPct: 0, tailWheel: true,
         massScale: 1, cgShift: 0, ailEffect: 1, elevEffect: 1, rollAsym: 0,
         fail: { imu: false, baro: false, range: false, airspeed: false, gps: false, motor: false, link: false,
-          imu2: false, baro2: false, mag1: false, mag2: false, imuFreeze: false, magNoise: false, gearStuck: false, gearJam: false, noGearFb: false },
+          imu2: false, baro2: false, mag1: false, mag2: false, imuFreeze: false, magNoise: false, gearStuck: false, gearJam: false, noGearFb: false,
+          vio: false, pi: false, dongle: false },
       };
       this.queueOut = []; this.queueIn = [];
       this._aircraftParams();
@@ -132,6 +193,10 @@ class BrowserSim {
       // Gear servo feedback as calibrated on the bench (ADC counts up / down).
       set("gear_fb_up", 900);
       set("gear_fb_down", 3100);
+      // Navigation: VIO when the Pi is fitted, the dongle's signal model
+      // (calibrated on the bench on the real plane: docs/radio-link.md).
+      set("vio_enable", this.opts.fitPi ? 1 : 0);
+      set("rssi_p0_dbm", this.opts.rssiP0);
       this.pidx = {};
     }
     static async create(onLine, onSimEvent) {
@@ -194,6 +259,10 @@ class BrowserSim {
       this.last = { baro: -1, range: -1, aspd: -1, batt: -1, gps: -1, esc: -1, obs: -1, imu2: -1, mag: -1, baro2: -1 };
       this.sens = { gyro: [0, 0, 0], accel: [0, 0, -G] };
       this.track = []; this.dr = null;
+      this.pi = new SimPi();
+      this.heard = true; this.lr = false; this.ftmLog = []; this.wasSess = false; this.sessSeen = 0; this.okSeen = 0;
+      this.navTrack = [];
+      this.fc.X.fc_radio_enable(this.opts.fitDongle ? 1 : 0, this.opts.ftmRange, Math.floor(Math.random() * 1e6));
     }
     setOptions(p) {
       Object.assign(this.opts, p);
@@ -204,6 +273,13 @@ class BrowserSim {
         cells: o.cells, motorFail: o.fail.motor });
       // Swapping the landing gear needs a new airframe (on the runway) and
       // the matching flight-computer setting.
+      if (p.fitPi !== undefined || p.rssiP0 !== undefined) {
+        this.pidx = {}; const X = this.fc.X;
+        const setp = (k, v) => { this._param(k); if (this.pidx[k] >= 0) X.fc_param_set_at(this.pidx[k], v); };
+        setp("vio_enable", o.fitPi ? 1 : 0); setp("rssi_p0_dbm", o.rssiP0);
+      }
+      if (p.fitDongle !== undefined || p.ftmRange !== undefined)
+        this.fc.X.fc_radio_enable(o.fitDongle ? 1 : 0, o.ftmRange, Math.floor(Math.random() * 1e6));
       if (p.tailWheel !== undefined && this.ac.m !== (o.tailWheel ? TAIL_MODEL() : window.AIRCRAFT)) {
         this._aircraftParams();
         if (this.ac.parked) this.resetAircraft();
@@ -225,6 +301,10 @@ class BrowserSim {
     _deliverIn() {
       while (this.queueIn.length && this.queueIn[0][0] <= this.t) {
         const [, line] = this.queueIn.shift();
+        // Through the dongle: lost while the plane does not hear it. (The
+        // simulator keeps the telemetry coming so you can watch what the
+        // plane does; the real link goes quiet both ways.)
+        if (this.opts.fitDongle && !this.heard) continue;
         this.fc.write(line.replace(/[\r\n]+$/, ""));
         this.fc.X.fc_rx(Math.floor(this.t * 1000));
       }
@@ -348,6 +428,8 @@ class BrowserSim {
       if (o.fitCurrent) X.fc_set_current(ac.current + n() * 0.05, 1); else X.fc_set_current(0, 0);
       // Flight core
       ac.parked = !X.fc_step(Math.floor(t * 1e6));  // disarmed: held on the ground
+      if (o.fitPi) this.pi.step(t, X, ac, f);
+      this._radio(t);
       ac.cmd.ail_l = X.fc_out(0) * D2R; ac.cmd.ail_r = X.fc_out(1) * D2R;
       ac.cmd.elev = X.fc_out(2) * D2R; ac.cmd.rud = X.fc_out(3) * D2R; ac.cmd.thr = X.fc_out(4);
       let len;
@@ -365,7 +447,41 @@ class BrowserSim {
       if (this.k % 40 === 0) {
         this.track.push([ac.pos[0], ac.pos[1]]);
         if (this.track.length > 4000) this.track.shift();
+        // the navigation's estimate beside it (modes VIO, dead reckoning, rough)
+        if (X.fc_nav_at(0) >= 1) { this.navTrack.push([X.fc_nav_at(1), X.fc_nav_at(2)]); if (this.navTrack.length > 4000) this.navTrack.shift(); }
+        else if (this.navTrack.length && !ac.parked) this.navTrack.push(null);
       }
+    }
+    // Radio to the dongle at the take-off point, 1 m up: path loss with
+    // exponent 2.2 from the signal at 1 m; the flight core's radio model does
+    // the rest (sim/common/radio_sim.h, the same as the PC simulator).
+    _radio(t) {
+      const o = this.opts, X = this.fc.X, ac = this.ac;
+      if (!o.fitDongle) { this.heard = true; this.lr = false; return; }
+      const slant = Math.hypot(ac.pos[0], ac.pos[1], -ac.pos[2] - 1);
+      const rssi = o.fail.dongle ? -200 : o.rssiP0 - 22 * Math.log10(Math.max(slant, 1));
+      const r = X.fc_radio_step(Math.floor(t * 1000), slant, rssi, ac.euler()[0]);
+      this.heard = (r & 1) === 1; this.lr = (r & 2) === 2;
+      // FTM sessions for the ground station's timeline (truth side).
+      // A finished session bumps the session count (the next one can start
+      // in the same step, so "running" alone does not show the gap).
+      const sess = X.fc_radio_at(2) > 0.5, count = X.fc_radio_at(0), okCount = X.fc_radio_at(1);
+      const last = this.ftmLog[this.ftmLog.length - 1];
+      if (count !== this.sessSeen) {
+        if (last && last.ok === null) { last.t1 = t; last.ok = okCount > (this.okSeen || 0); }
+        this.sessSeen = count; this.okSeen = okCount;
+      }
+      const cur = this.ftmLog[this.ftmLog.length - 1];
+      if (sess && (!cur || cur.ok !== null)) this.ftmLog.push({ t0: t, t1: t + (X.fc_radio_at(4) - X.fc_radio_at(3)) / 1000, ok: null });
+      this.wasSess = sess;
+      while (this.ftmLog.length > 200) this.ftmLog.shift();
+    }
+    // What only the simulator knows about navigation and the radio (truth).
+    navTruth() {
+      const X = this.fc.X, ac = this.ac;
+      return { pos: [ac.pos[0], ac.pos[1]], est: [X.fc_nav_at(1), X.fc_nav_at(2)], mode: X.fc_nav_at(0), sd: X.fc_nav_at(3),
+        slant: Math.hypot(ac.pos[0], ac.pos[1], -ac.pos[2] - 1), heard: this.heard, lr: this.lr, track: this.track, navTrack: this.navTrack,
+        ftm: this.ftmLog, sessions: X.fc_radio_at(0), sessionsOk: X.fc_radio_at(1), t: this.t, pi: this.pi };
     }
     // Backup IMU (100 Hz), two magnetometers (50 Hz), pitot barometer (50 Hz)
     _redundant(t, R, alt, hMsl) {

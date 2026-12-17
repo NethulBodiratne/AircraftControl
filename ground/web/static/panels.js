@@ -29,13 +29,16 @@ const SIMFIELDS = [
   ["Sensors fitted", [
     ["fitAirspeed", "Airspeed (differential sensor)", "check"], ["fitPitotBaro", "Pitot barometer", "check"], ["fitImu2", "Backup IMU", "check"], ["fitMags", "Two compasses", "check"], ["fitCurrent", "Current sensor", "check"], ["fitRange", "Rangefinder", "check"], ["rangeType", "Rangefinder type", "select", ["tfluna", "vl53l1x"], ["TF-Luna lidar (8 m)", "VL53L1X ToF (1.3 m in sun)"]], ["fitGps", "GPS (not in v1)", "check"],
     ["fitEsc", "ESC telemetry (RPM)", "check"], ["detector", "Camera + obstacle detector", "check"],
+    ["fitPi", "Pi + camera running VIO (camera navigation)", "check"], ["fitDongle", "Ground dongle: radio link tiers, long range, FTM ranging", "check"],
+    ["rssiP0", "Dongle signal at 1 m (dBm; −30 ≈ link to 300 m, −40 ≈ 110 m)", "range", -50, -20, 1], ["ftmRange", "FTM works out to (m)", "range", 30, 300, 10],
     ["obstacles", "Obstacles", "select", ["none", "field", "path"], ["none", "around the field", "+ a tree on the climb-out"]]]],
   ["Failures (inject now)", [
     ["fail.imu", "IMU", "check"], ["fail.baro", "Barometer", "check"], ["fail.range", "Rangefinder", "check"],
     ["fail.airspeed", "Airspeed", "check"], ["fail.gps", "GPS", "check"], ["fail.motor", "Motor", "check"],
     ["fail.link", "Telemetry link (out of range)", "check"],
     ["fail.imuFreeze", "Main IMU freezes (stuck values)", "check"], ["fail.imu2", "Backup IMU", "check"], ["fail.baro2", "Pitot barometer", "check"],
-    ["fail.mag1", "Boom compass", "check"], ["fail.mag2", "Backup compass", "check"], ["fail.magNoise", "Magnet near the boom compass", "check"], ["fail.gearStuck", "Retractable gear stuck up (set gear_type 2)", "check"], ["fail.gearJam", "Gear jams retracting", "check"], ["fail.noGearFb", "Gear feedback wire broken", "check"]]],
+    ["fail.mag1", "Boom compass", "check"], ["fail.mag2", "Backup compass", "check"], ["fail.magNoise", "Magnet near the boom compass", "check"], ["fail.gearStuck", "Retractable gear stuck up (set gear_type 2)", "check"], ["fail.gearJam", "Gear jams retracting", "check"], ["fail.noGearFb", "Gear feedback wire broken", "check"],
+    ["fail.vio", "VIO loses tracking (restarts when cleared)", "check"], ["fail.pi", "Pi stops answering", "check"], ["fail.dongle", "Dongle unplugged (radio link lost)", "check"]]],
   ["This plane differs from the model", [
     ["massScale", "Mass ×", "range", 0.6, 1.8, 0.05], ["cgShift", "CG moved aft (cm)", "range", -4, 5, 0.5],
     ["ailEffect", "Aileron effect ×", "range", 0.3, 1.6, 0.05], ["elevEffect", "Elevator effect ×", "range", 0.3, 1.6, 0.05],
