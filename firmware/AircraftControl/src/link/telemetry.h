@@ -99,6 +99,24 @@ size_t encodeNav(char* buf, size_t cap, const FcStatus& s, const fc::NavOutput& 
 // The Pi Zero (VIO computer): alive, load, temperature, clock, lag.
 size_t encodePi(char* buf, size_t cap, const FcStatus& s, const pilink::Health& h, bool alive,
                 uint8_t vioReq);
+// The radio link to the ground dongle: quality tier, signal, losses,
+// long-range mode, FTM ranging settings and the last range.
+struct LnkInfo {
+  uint8_t tier;        // radio::Tier
+  int16_t rssi;        // dBm median, 127 = unknown
+  float lossPct;       // heartbeat loss, %
+  uint8_t longRange;   // 1 = long-range mode
+  uint8_t ftmRun;      // 1 = ranging
+  uint8_t ftmFrames;
+  uint16_t ftmPeriodMs;
+  uint8_t ftmReason;   // radio::FtmReason
+  float ftmValidPct;   // valid frames / requested, %
+  float ftmScatter;    // m, per-frame spread (NaN = unknown)
+  float range;         // m, last range used by the navigation (0 = none)
+  uint8_t rangeSrc;    // 0 none, 1 FTM, 2 RSSI, 3 RSSI/link-loss lower bound
+  uint32_t rangeAgeMs;
+};
+size_t encodeLnk(char* buf, size_t cap, const FcStatus& s, const LnkInfo& l);
 size_t encodeEvt(char* buf, size_t cap, uint32_t timeMs, uint8_t level,
                  const char* text);
 size_t encodeAck(char* buf, size_t cap, const char* cmd, bool ok, const char* text);
@@ -106,13 +124,16 @@ size_t encodeAck(char* buf, size_t cap, const char* cmd, bool ok, const char* te
 // Telemetry messages in priority order (the scheduler favours earlier ones
 // when several are due at once).
 enum MsgId { MSG_SYS = 0, MSG_ATT, MSG_ALT, MSG_OUT, MSG_IMU, MSG_RC, MSG_SEN, MSG_CAL, MSG_SPD, MSG_RED, MSG_TKO,
-             MSG_NAV, MSG_PI, MSG_COUNT };
+             MSG_NAV, MSG_PI, MSG_LNK, MSG_COUNT };
 
 // Rate profiles: a 57600-baud telemetry radio carries ~5.7 kB/s, USB much
 // more. "Radio" uses about 2 kB/s so commands and events always fit.
 // "Save" is the power-saving profile: every message at its slowest useful
 // rate (about 0.6 kB/s), so the radio transmits as little as possible.
-enum Profile { PROFILE_RADIO = 0, PROFILE_USB = 1, PROFILE_SAVE = 2 };
+// "Slim" is for a weak or long-range link (radio_link.h): attitude, height,
+// speed, battery, phase and the link itself, about 0.3 kB/s; everything
+// else stops until the link is better (events and ACKs are always sent).
+enum Profile { PROFILE_RADIO = 0, PROFILE_USB = 1, PROFILE_SAVE = 2, PROFILE_SLIM = 3 };
 
 // Picks at most one message per call so a slow port never stalls the
 // control loop.
@@ -204,8 +225,11 @@ class GcsLink {
     return lastRxMs_ != 0 && (nowMs - lastRxMs_) < withinMs;
   }
   bool manualActive() const { return active_; }
+  // Sequence number of the last heartbeat (link-loss counting), 0 = none.
+  uint32_t lastHeartbeatSeq() const { return hbSeq_; }
 
  private:
+  uint32_t hbSeq_ = 0;
   uint32_t lastRxMs_, lastManMs_;
   GcsMessage man_;
   bool seen_, active_;

@@ -18,7 +18,7 @@ rewriting only its driver.
 | Main IMU | **ICM-42688-P** | SPI, CS D10 | See the comparison below. |
 | Backup IMU + backup compass | **ICM-20948** | I2C 0x69 (its AK09916 at 0x0C) | A different chip from the main IMU, on a different bus. |
 | Static barometer | **BMP280** | I2C **0x77** (SDO to 3.3 V) | A BMP581 at 0x47/0x46 is still supported and is found first if fitted. |
-| Pitot barometer | **BMP280** on the pitot tube | I2C **0x76** | Airspeed = pitot − static (`as_src 1`, set automatically when no MS4525DO is found). Each BMP280 stays on its own address. |
+| Pitot barometer (optional, not budgeted for now: without it the airspeed comes from a thrust–drag model plus VIO and radio ranges, [radio-link.md](radio-link.md)) | **BMP280** on the pitot tube | I2C **0x76** | Airspeed = pitot − static (`as_src 1`, set automatically when no MS4525DO is found). Each BMP280 stays on its own address. |
 | Downward rangefinder | **VL53L1X** (short mode) | I2C 0x29 | 4 cm to about 1.3 m in sunlight, 4 m in the dark. A TF-Luna (0x10, 0.2–8 m) is also supported. |
 | Boom compass | **QMC5883L or QMC5883P** | **second I2C bus** (A6 SDA, A7 SCL), 0x0D or 0x2C | Boards sold as "GY-271 QMC5883L" often carry the QMC5883P; the driver reads either. |
 | Current and voltage | **INA226** with an R002 (2 mΩ) shunt | I2C 0x40 | The only battery source when fitted (no analog fallback). |

@@ -466,6 +466,7 @@ bool FlightController::isFlyingPhase(uint8_t ph) const {
     case FC_PHASE_CRUISE:
     case FC_PHASE_ORBIT:
     case FC_PHASE_TUNE:
+    case FC_PHASE_LINK_RECOVER:
     case FC_PHASE_APPROACH:
     case FC_PHASE_FLARE:
     case FC_PHASE_RECOVERY:
@@ -569,7 +570,10 @@ void FlightController::update(const FcSensorFrame& raw, uint32_t nowUs,
     e.pitch += p_.trim_pitch;
   }
   runInflightCal(dt, e);
-  if (armed_ && phase_ == FC_PHASE_ROLLOUT && brakeActive_) {
+  // Not while bounced back into the air: ailerons up as spoilers there take
+  // away the roll control and drop a wing.
+  const bool bounced = aglFromRange_ && agl_ > 0.15f;
+  if (armed_ && phase_ == FC_PHASE_ROLLOUT && brakeActive_ && !bounced) {
     e.spoiler = 1.0f;
     // taper the reverse thrust off as the plane slows, so it stops rather
     // than backing up while the propeller spins down
@@ -953,12 +957,15 @@ void FlightController::runCalibration(const FcSensorFrame& s) {
 // Safety checks that can override the mission
 // ---------------------------------------------------------------------------
 void FlightController::runSafetyChecks(const FcSensorFrame& s) {
+  const bool rcFell = rcWasHealthy_ && !rcHealthy_;
+  rcWasHealthy_ = rcHealthy_;
   // ---- Pilot override (highest priority while armed) ----
   const bool wantManual = armed_ && phase_ != FC_PHASE_ARMING &&
                           rcModeSwitchManual(s);
   if (wantManual && !manual_) {
     manual_ = true;
     manualWasActive_ = true;
+    linkRecoverUsed_ = false;
     emit(EV_MANUAL_ON);
     setPhase(FC_PHASE_MANUAL);
   } else if (manual_ && !wantManual && armed_) {
@@ -975,7 +982,9 @@ void FlightController::runSafetyChecks(const FcSensorFrame& s) {
       // with the failsafe descending orbit (no position knowledge).
       altSp_ = clampf(alt_.altitude(), 5.0f, p_.max_alt_m - 1.0f);
       missionTimeUp_ = false;
-      if (!rcHealthy_) enterEmergencyLand();
+      // Link lost while hand-flown: first climb, head home and wait for it
+      // (link_wait_s); the failsafe landing only if it does not come back.
+      if (!rcHealthy_) enterLinkRecover();
       else setPhase(FC_PHASE_ORBIT);
     } else {
       setPhase(FC_PHASE_ROLLOUT);
@@ -984,6 +993,14 @@ void FlightController::runSafetyChecks(const FcSensorFrame& s) {
   if (manual_) return;
 
   if (!armed_) return;
+
+  // ---- Link lost just after the ground station let go ----
+  // Its stick frames stop first (back to auto after 0.5 s: the hand-off
+  // orbit), the link counts as lost 0.5 s later: same step as above.
+  // Once per hand-flown stretch: a link flickering at the edge of its range
+  // must not restart the wait over and over.
+  if (rcFell && airborne_ && manualWasActive_ && phase_ == FC_PHASE_ORBIT && !linkRecoverUsed_)
+    enterLinkRecover();
 
   // ---- IMU failure ----
   if (!imuHealthy_) {
@@ -1087,6 +1104,64 @@ void FlightController::enterEmergencyLand() {
   if (p_.glide_failsafe > 0.5f || glideForced_) emit(EV_GLIDE_DOWN);
 }
 
+bool FlightController::homeHeading(float* hdg) const {
+#if FC_NAV
+  const NavOutput& no = nav_.out();
+  const float d = sqrtf(no.pN * no.pN + no.pE * no.pE);
+  // Far out a coarse position still points the right way: accept an
+  // uncertainty up to half the distance (RSSI ranges at a few hundred m).
+  const bool posOk = no.mode == NAV_VIO || no.mode == NAV_DEADRECKON ||
+                     (no.mode == NAV_LOST && no.posSd < 0.5f * d && no.rangeAgeMs < 30000u);
+  if (!posOk || homeDoubt_ || d <= p_.link_home_r_m) return false;
+  *hdg = atan2f(-no.pE, -no.pN);
+  return true;
+#else
+  (void)hdg;
+  return false;
+#endif
+}
+
+void FlightController::checkHoming(bool homing) {
+#if FC_NAV
+  const NavOutput& no = nav_.out();
+  if (no.mode == NAV_VIO) homeDoubt_ = false;
+  const bool fresh = no.measRange > 0.0f && no.measAgeMs < 5000u;
+  if (!homing || !fresh) {
+    homeCheckMs_ = 0;
+    return;
+  }
+  if (homeCheckMs_ == 0) {
+    homeCheckMs_ = nowMs_;
+    homeCheckRange_ = no.measRange;
+  } else if (nowMs_ - homeCheckMs_ >= 15000) {
+    // 15 s towards home at cruise is 150+ m closer; RSSI ranges are rough,
+    // so only a clear growth counts.
+    if (no.measRange > homeCheckRange_ + 30.0f && no.measRange > 1.2f * homeCheckRange_) {
+      homeDoubt_ = true;
+      emit(EV_HOME_DOUBT);
+    }
+    homeCheckMs_ = nowMs_;
+    homeCheckRange_ = no.measRange;
+  }
+#else
+  (void)homing;
+#endif
+}
+
+void FlightController::enterLinkRecover() {
+  if (p_.link_wait_s < 0.5f) {
+    enterEmergencyLand();
+    return;
+  }
+  linkLostMs_ = nowMs_;
+  linkRecoverUsed_ = true;
+  linkBackSinceMs_ = 0;
+  altSp_ = clampf(maxf(alt_.altitude(), p_.link_alt_m), 5.0f, p_.max_alt_m - 1.0f);
+  resetControllers();
+  setPhase(FC_PHASE_LINK_RECOVER);
+  emit(EV_LINK_RECOVER, p_.link_wait_s);
+}
+
 void FlightController::startLandingCircuit() {
   // From cruise/orbit: turn to the reciprocal of the runway heading
   // (downwind), fly back, then turn onto final.
@@ -1121,6 +1196,7 @@ void FlightController::disarm() {
 void FlightController::checkCrash(const FcSensorFrame& s) {
   const bool flyingPhase = phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_CRUISE ||
                            phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE ||
+                           phase_ == FC_PHASE_LINK_RECOVER ||
                            phase_ == FC_PHASE_APPROACH || phase_ == FC_PHASE_RECOVERY ||
                            phase_ == FC_PHASE_EMERGENCY_LAND || phase_ == FC_PHASE_GLIDE_FAILSAFE ||
                            phase_ == FC_PHASE_MANUAL;
@@ -1588,19 +1664,33 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       }
       break;
 
-    case FC_PHASE_ORBIT:
+    case FC_PHASE_ORBIT: {
       controlsActive_ = true;
       yawMode_ = YAW_DAMPER;
       useAlt_ = true;
       if (!manualWasActive_) altSp_ = p_.target_alt_m;
-      rollSp_ = p_.orbit_bank_deg * kDegToRad;
+      // After a hand-flown stretch the plane may be far out: when the
+      // navigation knows where it is, fly back and circle over the take-off
+      // point instead of where the pilot let go.
+      float home;
+      // At most a minute: a position that is wrong must not lead it away.
+      const bool homing = manualWasActive_ && tp < 60.0f && homeHeading(&home);
+      checkHoming(homing);
+      if (homing) {
+        useHeading_ = true;
+        hdgSp_ = home;
+      } else {
+        rollSp_ = p_.orbit_bank_deg * kDegToRad;
+      }
       useSpeed_ = airspeedHealthy_;
       thrTarget_ = p_.thr_cruise + 0.05f;
       if (tp >= p_.orbit_time_s) missionTimeUp_ = true;
       if (missionTimeUp_) {
         if (manualWasActive_) {
-          // Position unknown after a hand-flown segment: spiral down.
-          enterEmergencyLand();
+          // After a hand-flown segment: spiral down - over the take-off
+          // point if the plane is still on its way back (at most a minute
+          // more), else where it is (position unknown).
+          if (!homing) enterEmergencyLand();
         } else {
           // Leave the orbit when pointing downwind (reciprocal heading).
           const float err = wrapPi(headingRef_ + kPi - att_.yaw());
@@ -1612,6 +1702,48 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
         }
       }
       break;
+    }
+
+    case FC_PHASE_LINK_RECOVER: {
+      // Link lost while the ground station was flying. Higher is a clearer
+      // line of sight to the ground station, and the take-off point is where
+      // it usually is: climb, fly back (if the navigation knows where home
+      // is), circle there, and wait. Battery, height and other safety checks
+      // still apply.
+      controlsActive_ = true;
+      yawMode_ = YAW_DAMPER;
+      useAlt_ = true;
+      useSpeed_ = airspeedHealthy_;
+      thrTarget_ = p_.thr_cruise + 0.05f;
+      float home;
+      const bool homingNow = homeHeading(&home);
+      checkHoming(homingNow);
+      if (homingNow) {
+        useHeading_ = true;
+        hdgSp_ = home;
+      } else {
+        rollSp_ = p_.orbit_bank_deg * kDegToRad;
+      }
+      // A link that comes and goes at the edge of its range must not reset
+      // the wait: keep flying home and climbing for the whole link_wait_s
+      // (the pilot can take control again at any moment), then the usual
+      // hand-off orbit if the link is there, the failsafe landing if not.
+      if (rcHealthy_ && !linkBackSinceMs_) {
+        linkBackSinceMs_ = nowMs_;
+        emit(EV_LINK_BACK);
+      }
+      if (static_cast<float>(nowMs_ - linkLostMs_) * 0.001f >= p_.link_wait_s) {
+        if (rcHealthy_) {
+          // The hand-off orbit, then land (sooner if the flight time is up).
+          missionTimeUp_ = (faults_ & FC_FAULT_FLIGHT_TIME) != 0;
+          setPhase(FC_PHASE_ORBIT);
+        } else {
+          emit(EV_LINK_GIVE_UP);
+          enterEmergencyLand();
+        }
+      }
+      break;
+    }
 
     case FC_PHASE_TUNE: {
       // Racetrack of straight legs (learning happens there) and 180 deg
@@ -1861,7 +1993,7 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
           if (next == FC_PHASE_FLARE) next = FC_PHASE_APPROACH;
           if (next == FC_PHASE_CLIMB || next == FC_PHASE_CRUISE ||
               next == FC_PHASE_ORBIT || next == FC_PHASE_TUNE ||
-              next == FC_PHASE_APPROACH ||
+              next == FC_PHASE_LINK_RECOVER || next == FC_PHASE_APPROACH ||
               next == FC_PHASE_EMERGENCY_LAND) {
             if (next == FC_PHASE_CRUISE) legStartMs_ = nowMs_;
             setPhase(next);
@@ -2139,6 +2271,7 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
   // the throttle goes to climb power whatever was asked, manual included.
   const bool poweredPhase = phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_CRUISE ||
                             phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE ||
+                            phase_ == FC_PHASE_LINK_RECOVER ||
                             (phase_ == FC_PHASE_MANUAL && fbwCmd_.stabilized);
   if (poweredPhase && airborne_ && airspeedHealthy_ && !motorOffLanding &&
       airspeed_ < 1.1f * tk_.speeds.vs * sqrtf(1.0f / maxf(cosf(att_.roll()), 0.5f))) {
@@ -2306,6 +2439,25 @@ void FlightController::runNav(float dt) {
   in.climbRate = alt_.climbRate();
   in.magOk = p_.mag_use > 0.5f && p_.mag_field > 0.05f && !(faults_ & FC_FAULT_MAG);
   in.magBlendTauS = p_.mag_blend_tau_s;
+  // Airspeed model (replaces the pitot when none is fitted)
+  in.roll = att_.roll();
+  in.throttle = maxf(thrCur_, 0.0f);
+  in.thrRef = p_.thr_climb;
+  in.rho = airDensity();
+  in.massKg = p_.mass_kg;
+  in.wingArea = p_.wing_area_m2;
+  in.wingSpan = p_.wing_span_m;
+  in.staticThrust = p_.air_thrust_n > 0.0f ? p_.air_thrust_n : p_.static_thrust_n;
+  in.propSpeed = p_.air_prop_speed_mps > 0.0f ? p_.air_prop_speed_mps : p_.prop_speed_mps;
+  in.cd0Air = p_.cd0_air;
+  // Slant range -> horizontal: height above take-off and the dongle's place
+  in.heightOk = baroHealthy_ || vioHeightUsable();
+  in.height = alt_.altitude();
+  in.anchorN = p_.anchor_n_m;
+  in.anchorE = p_.anchor_e_m;
+  in.anchorUp = p_.anchor_up_m;
+  in.rssiP0 = p_.rssi_p0_dbm;
+  in.rssiExp = p_.rssi_exp;
   in.timeoutMs = p_.vio_timeout_ms;
   in.minFeatures = p_.vio_min_features;
   in.maxPosSd = p_.vio_max_pos_sd_m;

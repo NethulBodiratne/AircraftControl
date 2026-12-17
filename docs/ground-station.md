@@ -127,7 +127,9 @@ and makes the plane circle down gently and land where it is: pitch holds
 flares with the rangefinder or barometer and disarms after touchdown. The
 flight controller does the same by itself when it has no better option:
 battery critical, barometer lost, flight time exceeded, a failed upset
-recovery, or the ground station's link lost while you are flying manually.
+recovery, or the ground station's link lost while you are flying manually
+and not back within `link_wait_s` (30 s; see *Link lost while flying by
+hand* below).
 Without an RC receiver this is the last line of defence. `glide_failsafe 0`
 restores the older powered descending orbit for those automatic cases.
 
@@ -181,6 +183,23 @@ direct` moves the surfaces straight from the sticks. Wi-Fi adds tens of
 milliseconds of delay and drops out at the edge of its range (50–150 m), so
 fly by hand close in. If an RC receiver is ever fitted, it always has
 priority over the screen.
+
+**Link lost while flying by hand (LNKWAIT).** If the ground station's frames
+stop for 1 s while you are flying, the plane does not land at once any more.
+It climbs to at least `link_alt_m` (15 m), flies towards the take-off point
+when its navigation knows where it is (VIO, dead reckoning with radio ranges,
+or a rough radio-only position that is less uncertain than half the
+distance), circles there, and waits up to `link_wait_s` (30 s). The phase is
+**LNKWAIT**, with the warning "Link lost. Heading home." When the link
+comes back you can take control again at once; otherwise, when the wait ends
+with the link back, it holds the usual hand-off orbit and lands, and without
+the link it glides down where it is. The same happens if the link drops
+during the hand-off orbit just after you let go. A link that flickers at the
+edge of its range does not restart the wait, and it is used once per
+hand-flown stretch. While flying home it checks the radio range: if the range
+grows for 15 s instead of shrinking, its position is wrong (one antenna
+gives a distance, not a direction), so it stops homing and circles where it
+is ("position doubtful"). `link_wait_s 0` restores the immediate landing.
 
 ## Simulator in the browser
 
@@ -237,6 +256,15 @@ Commands are different: each carries an id (`#17 arm yes`) and the ground
 station re-sends it every 0.8 s until the aircraft's `ACK` arrives (4 tries,
 then a warning). The aircraft executes an id only once, so a re-send after a
 lost ACK is harmless. Try it with *Packet loss* in the simulator panel.
+
+**Ground dongle.** With `GS_DONGLE 1` the plane joins a second ESP32-S3
+plugged into the laptop instead (firmware/Dongle, powered by the laptop):
+the ground station opens its serial port like a USB link. The plane then
+grades the link (good, weak, slim, lost), drops to a slim telemetry set and
+long-range mode near the edge, and measures its distance to the dongle (FTM)
+for the navigation. The *Link* screen shows the tier, signal, the FTM
+setting the plane chose and why, and the last range; the *Health* list shows
+the tier. See [radio-link.md](radio-link.md).
 
 **Bluetooth?** It does not help: its range is shorter than Wi-Fi's, and on
 the ESP32 it shares the same 2.4 GHz radio and antenna, so running both slows

@@ -95,6 +95,24 @@ SCENARIOS = [
     ("vio_height_no_baro", "--mission circuit --vio --set vio_enable=2 --fail baro@0 --fail pitot@0",
      {"nav_max": 40.0}),
     ("both_baros_fail_vio", "--mission orbit --vio --fail baro@30 --fail pitot@30", {}),
+    # Radio link to the ground dongle (docs/radio-link.md), no pitot (the
+    # airspeed comes from the thrust-drag model). Flown out by hand until the
+    # link drops: LNKWAIT climbs and heads home, then orbits and lands.
+    ("radio_flyaway_link_lost", "--mission orbit --radio --no-pitot --manual 25-50 "
+     "--wind 2 --duration 260", {"phase": "LNKWAIT", "radial": 80.0, "home_within": 150.0}),
+    # A random pilot (banks, climbs, dives, often far out) for a minute, no
+    # VIO, no pitot: FTM close in, RSSI further out keep the distance from
+    # home within a fraction of it (one ground antenna gives no bearing).
+    ("radio_random_pilot", "--mission orbit --radio --no-pitot --rssi-p0 -30 "
+     "--manual 20-80 --pilot random --wind 3 --duration 260", {"radial": 60.0}),
+    ("radio_random_pilot_vio", "--mission orbit --radio --vio --no-pitot --rssi-p0 -30 "
+     "--manual 20-80 --pilot random --wind 3 --duration 260", {"radial": 40.0}),
+    # The ground station's frames stop during a random-pilot segment (the
+    # laptop dies, not the radio): the same climb-and-home step.
+    ("radio_rc_lost_random_pilot", "--mission orbit --radio --no-pitot --rssi-p0 -30 "
+     "--manual 20-60 --pilot random --fail rc@45 --duration 220", {"phase": "LNKWAIT"}),
+    # Auto circuit with the radio but no VIO or pitot: nothing to break.
+    ("radio_circuit_no_pitot", "--mission circuit --radio --no-pitot --wind 3", {}),
     # VIO required (vio_enable 2) but no Pi answering: never arms.
     ("vio_required_no_pi", "--mission circuit --set vio_enable=2 --duration 20",
      {"need_complete": False, "refused": True}),
@@ -140,6 +158,16 @@ def _run_one(job):
     if crit.get("refused"):
         if result["max_alt_m"] > 1.0 or not any("arming refused" in ev[2] for ev in events):
             problems.append("expected arming to be refused")
+    if "radial" in crit:
+        e = result.get("nav_radial_excess_m")
+        if e is None or e > crit["radial"]:
+            problems.append(f"distance-from-home error {e:.0f} m beyond 25% of the distance > {crit['radial']}")
+    if "phase" in crit and crit["phase"] not in result.get("phases_seen", []):
+        problems.append(f"never entered {crit['phase']}")
+    if "home_within" in crit:
+        d = result.get("landing_distance_from_start_m")
+        if d is None or d > crit["home_within"]:
+            problems.append(f"landed {d} m from the take-off point (> {crit['home_within']})")
     if crit.get("stay_down") and result["max_alt_m"] > 1.0:
         problems.append(f"left the ground ({result['max_alt_m']:.1f} m) after the motor failed")
     return name, problems, result
@@ -156,6 +184,15 @@ def random_scenarios(n, seed):
         mass = round(rng.uniform(1.0, 1.25), 3)   # the v1 plane as it may weigh
         cg = round(rng.uniform(-0.006, 0.006), 4) if mass > 1.05 else 0.0
         extra = rng.choice(["", "", "--no-pitot", "--no-rangefinder", "--rangefinder tfluna"])
+        if rng.random() < 0.3:
+            # A hand-flown stretch by a random pilot over the radio link,
+            # sometimes with a fault in the middle of it.
+            a = rng.randint(18, 30)
+            b = a + rng.randint(20, 60)
+            fault = rng.choice(["", "", f"--fail rc@{(a + b) // 2}", f"--fail pitot@{a + 5}",
+                                f"--fail baro@{a + 5}", "--vio"])
+            extra += (f" --radio --rssi-p0 {rng.choice([-30, -35, -40])} --manual {a}-{b} "
+                      f"--pilot random {fault} --duration 300")
         out.append((f"mc{i:03d}_{mission}",
                     f"--mission {mission} --wind {wind} --wind-dir {wdir} "
                     f"--turbulence {turb} --mass {mass} --cg-shift {cg} {extra}".strip(), {}))
@@ -168,12 +205,13 @@ def main():
     ap.add_argument("--monte-carlo", type=int, default=20)
     ap.add_argument("--jobs", type=int, default=max(1, mp.cpu_count() - 1))
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--only", default="", help="run only the named scenarios whose name contains this")
     a = ap.parse_args()
 
     scen = list(SCENARIOS)
     if not a.quick:
         scen += random_scenarios(a.monte_carlo, a.seed)
-    jobs = [(n, s, c, a.seed + i) for i, (n, s, c) in enumerate(scen)]
+    jobs = [(n, s, c, a.seed + i) for i, (n, s, c) in enumerate(scen) if a.only in n]
     with mp.Pool(a.jobs) as pool:
         results = pool.map(_run_one, jobs)
 

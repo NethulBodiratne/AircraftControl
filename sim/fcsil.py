@@ -11,7 +11,7 @@ FC_RC_CHANNELS = 6
 
 PHASES = ["BOOT", "CALIB", "DISARM", "ARMING", "TAXI", "TOROLL", "CLIMB",
           "CRUISE", "ORBIT", "APPRCH", "FLARE", "ROLLOUT", "RECOVER", "EMLAND",
-          "GLIDEFS", "MANUAL", "LANDED", "TUNE"]
+          "GLIDEFS", "MANUAL", "LANDED", "TUNE", "LNKWAIT"]
 PHASE = {name: i for i, name in enumerate(PHASES)}
 
 MISSIONS = {"none": 0, "calibrate": 1, "taxi": 2, "circuit": 3, "orbit": 4,
@@ -169,6 +169,11 @@ class FlightCore:
         lib.fc_pi_state.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int),
                                     ctypes.POINTER(ctypes.c_int)]
         lib.fc_nav.argtypes = [ctypes.c_void_p, f3]
+        lib.fc_radio_enable.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_int]
+        lib.fc_radio_step.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_float, ctypes.c_float,
+                                      ctypes.c_float, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+        lib.fc_radio_step.restype = ctypes.c_int
+        lib.fc_radio_info.argtypes = [ctypes.c_void_p, f3]
         self._lib = lib
 
         sizes = [ctypes.c_int() for _ in range(3)]
@@ -262,6 +267,26 @@ class FlightCore:
         self._lib.fc_nav(self._h, buf)
         return dict(zip(self.NAV_FIELDS, list(buf)))
 
+    # ---- simulated radio link to the ground dongle (sil.py --radio) ----
+    def radio_enable(self, ftm_max_range_m=150.0, seed=1):
+        self._lib.fc_radio_enable(self._h, float(ftm_max_range_m), int(seed))
+
+    def radio_step(self, now_ms, slant_m, rssi_mean_dbm, roll_rad, cmd_pending=False):
+        """Returns (heard within 0.5 s, long-range mode)."""
+        lr = ctypes.c_int(0)
+        heard = self._lib.fc_radio_step(self._h, ctypes.c_uint32(int(now_ms) & 0xFFFFFFFF), float(slant_m),
+                                        float(rssi_mean_dbm), float(roll_rad), 1 if cmd_pending else 0,
+                                        ctypes.byref(lr))
+        return bool(heard), bool(lr.value)
+
+    RADIO_FIELDS = ("tier", "rssi", "loss", "lr", "ftm_frames", "ftm_period_ms", "ftm_reason", "sessions",
+                    "sessions_ok", "range", "range_src", "range_age_ms", "range_rejects", "cd_air")
+
+    def radio_info(self):
+        buf = (ctypes.c_float * 14)()
+        self._lib.fc_radio_info(self._h, buf)
+        return dict(zip(self.RADIO_FIELDS, list(buf)))
+
     def events(self):
         """Yield (time_s, level, text) for events since the last call."""
         while self._lib.fc_poll_event(self._h, self._buf, len(self._buf)):
@@ -270,7 +295,8 @@ class FlightCore:
 
 
 # --- Ground-station link (same C++ encoder/parser as the firmware) ----------
-TLM_MSGS = ["SYS", "ATT", "ALT", "OUT", "IMU", "RC", "SEN", "CAL"]
+TLM_MSGS = ["SYS", "ATT", "ALT", "OUT", "IMU", "RC", "SEN", "CAL", "SPD", "RED", "TKO", "NAV",
+            "PI", "LNK"]
 GCS_KINDS = {1: "HB", 2: "MAN", 3: "CMD"}
 
 

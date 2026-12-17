@@ -249,6 +249,12 @@ function collectAlerts() {
       { say: gliding ? "Gliding down" : "Emergency landing", every: 15 });
   }
   if (phase === "GLIDEFS") add("glide", "warning", "IMU FAILED — motor off, gliding down", { say: "Gliding", every: 15 });
+  if (phase === "LNKWAIT") add("lnkwait", "warning", "LINK LOST while hand-flown — climbing and heading home; take control again, or it circles and lands",
+    { say: "Link lost. Heading home.", every: 15 });
+  // Radio link tiers (dongle link): weak and slim are cautions while flying.
+  const lnk = msg("LNK");
+  if (lnk && airborne && lnk.tier === 2) add("lnkslim", "caution", "RADIO LINK SLIM — essentials only" + (lnk.lr ? " (long-range mode)" : ""), { say: "Weak link", every: 30 });
+  else if (lnk && airborne && lnk.tier === 1) add("lnkweak", "info", "Radio link weak", {});
   // Retractable gear: a landing phase without the down-lock confirmed
   const tko = msg("TKO");
   if (airborne && tko && tko.gear >= 2 && tko.gear !== 4 && (phase === "APPRCH" || phase === "FLARE"))

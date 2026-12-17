@@ -191,7 +191,24 @@
   X(vio_max_pos_sd_m, 30.0f, 2.0f, 500.0f, "navigation position uncertainty above this = position lost") \
   X(vio_use_alt, 1.0f, 0.0f, 1.0f, "1 = fly on VIO height when no barometer is working") \
   X(mag_blend_tau_s, 120.0f, 1.0f, 3600.0f, "time constant of the compass pull on the VIO heading") \
-  X(pi_baud, 460800.0f, 115200.0f, 921600.0f, "Pi link UART speed (restart to apply)")
+  X(pi_baud, 460800.0f, 115200.0f, 921600.0f, "Pi link UART speed (restart to apply)") \
+  /* airspeed model (no pitot) and radio ranging to the ground dongle */ \
+  X(cd0_air, 0.04f, 0.01f, 0.25f, "drag coefficient in flight, starting value (learned while VIO is on)") \
+  X(air_thrust_n, 0.0f, 0.0f, 100.0f, "in-flight thrust model: thrust at thr_climb extrapolated to 0 m/s (0 = static_thrust_n)") \
+  X(air_prop_speed_mps, 0.0f, 0.0f, 150.0f, "in-flight thrust model: speed where that line reaches 0 (0 = prop_speed_mps)") \
+  X(wing_span_m, 2.0f, 0.2f, 10.0f, "wing span (induced drag in the airspeed model)") \
+  X(anchor_n_m, 0.0f, -500.0f, 500.0f, "ground dongle position north of the take-off point") \
+  X(anchor_e_m, 0.0f, -500.0f, 500.0f, "ground dongle position east of the take-off point") \
+  X(anchor_up_m, 1.0f, -20.0f, 50.0f, "ground dongle antenna height above the take-off ground") \
+  X(rssi_p0_dbm, -40.0f, -80.0f, 0.0f, "dongle signal strength at 1 m (RSSI range model)") \
+  X(rssi_exp, 2.2f, 1.5f, 4.0f, "RSSI path-loss exponent (2 = free space)") \
+  X(ftm_mode, 1.0f, 0.0f, 2.0f, "FTM ranging: 0 off, 1 adaptive, 2 fixed (ftm_frames, ftm_period_ms)") \
+  X(ftm_frames, 32.0f, 16.0f, 64.0f, "FTM frames per session when fixed (16, 24, 32 or 64)") \
+  X(ftm_period_ms, 200.0f, 200.0f, 2000.0f, "FTM time between bursts when fixed, ms (steps of 100)") \
+  X(ftm_airtime_pct, 3.0f, 0.5f, 15.0f, "FTM airtime budget on a good link, % of the radio's time") \
+  X(link_wait_s, 30.0f, 0.0f, 120.0f, "link lost while hand-flown: climb, head home and wait this long before the failsafe landing (0 = land at once)") \
+  X(link_alt_m, 15.0f, 3.0f, 60.0f, "height to climb to while waiting for the link") \
+  X(link_home_r_m, 25.0f, 5.0f, 200.0f, "while waiting for the link: fly back until this close to the take-off point")
 
 namespace fc {
 

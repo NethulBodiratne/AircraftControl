@@ -128,6 +128,9 @@ class FlightController {
   const pilink::Health& piHealth() const { return piHealth_; }
 #if FC_NAV
   const NavOutput& nav() const { return nav_.out(); }
+  // A radio range to the ground dongle (FTM session, or an RSSI median),
+  // applied in the next navigation step.
+  void pushRange(const RangeMeas& m) { nav_.addRange(m); }
 #endif
 
   // The sensor readings the controller actually used last cycle (after the
@@ -159,6 +162,21 @@ class FlightController {
   void disarm();
   void startLandingCircuit();
   void enterEmergencyLand();
+  void enterLinkRecover();
+  // Heading back to the take-off point when the navigation knows where the
+  // plane is and it is further than link_home_r_m; false otherwise.
+  bool homeHeading(float* hdg) const;
+  // While flying home on the navigation's word: if the radio range grows
+  // instead of shrinking, the position (or which side of home the plane is
+  // on) is wrong; stop homing until VIO is back.
+  void checkHoming(bool homing);
+  uint32_t homeCheckMs_ = 0;
+  float homeCheckRange_ = 0.0f;
+  bool homeDoubt_ = false;
+  uint32_t linkLostMs_ = 0;      // LINK_RECOVER: when the link was lost
+  bool rcWasHealthy_ = false;
+  bool linkRecoverUsed_ = false;  // LINK_RECOVER already used since the pilot last flew
+  uint32_t linkBackSinceMs_ = 0; // LINK_RECOVER: link healthy again since
   void runControllers(const FcSensorFrame& s, float dt, Efforts& e);
   void runInflightCal(float dt, Efforts& e);
   void checkCrash(const FcSensorFrame& s);

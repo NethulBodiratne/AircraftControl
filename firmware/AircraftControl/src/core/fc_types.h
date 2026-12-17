@@ -157,6 +157,7 @@ enum FcPhase {
   FC_PHASE_MANUAL,          // RC pilot override (pass-through)
   FC_PHASE_LANDED,
   FC_PHASE_TUNE,            // racetrack while learning trims and gains
+  FC_PHASE_LINK_RECOVER,    // link lost while hand-flown: climb, head home, wait
   FC_PHASE_COUNT
 };
 

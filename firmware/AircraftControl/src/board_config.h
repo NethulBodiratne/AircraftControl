@@ -301,8 +301,16 @@
 //                 flyplane1, change it with "wifi ap NEWPASSWORD"); or
 //                 "wifi join SSID PASSWORD" to join a phone/laptop hotspot.
 //                 UDP: telemetry to port 14560, commands on 14561.
+//   GS_DONGLE 1 (with TELEM_UART 2): the plane joins the ground dongle
+//                 (firmware/Dongle, an ESP32-S3 on the laptop's USB) instead:
+//                 link tiers, slim telemetry, long-range mode, ESP-NOW at the
+//                 edge of range and FTM ranges to the navigation
+//                 (docs/radio-link.md). FTM needs an S2/S3/C3/C6 on the plane.
 #ifndef TELEM_UART
 #define TELEM_UART 0
+#endif
+#ifndef GS_DONGLE
+#define GS_DONGLE 0
 #endif
 #ifndef TELEM_BAUD
 #define TELEM_BAUD 57600

@@ -28,6 +28,7 @@
 #include "hal/servo_out.h"
 #include "hal/storage.h"
 #include "link/telemetry.h"
+#include "dongle_link.h"
 
 #if defined(ARDUINO_ARCH_AVR)
 #include <avr/wdt.h>
@@ -203,6 +204,16 @@ bool gTxLow = false;
 uint32_t gTxStrongSinceMs = 0, gTxCheckMs = 0;
 
 void wifiStart() {
+#if HAS_DONGLE_LINK
+  // Ground dongle (docs/radio-link.md): join its access point on the fixed
+  // channel, ESP-NOW and FTM on top. "wifi join" still overrides it.
+  if (!gWifiSsid[0]) {
+    dongle::begin(gWifiPass);
+    gUdp.begin(kUdpAircraftPort);
+    gGcsIpKnown = false;
+    return;
+  }
+#endif
   WiFi.persistent(false);
   WiFi.setSleep(false);  // power save adds 100+ ms latency
   if (gWifiSsid[0]) {
@@ -238,6 +249,9 @@ void wifiStatus() {
     }
     Serial.println();
   }
+#if HAS_DONGLE_LINK
+  if (!gWifiSsid[0]) dongle::status();
+#endif
   Serial.print(F("ground station: "));
   if (gGcsIpKnown) Serial.println(gGcsIp); else Serial.println(F("not heard yet (broadcasting)"));
 }
@@ -325,7 +339,8 @@ void updatePowerSwitches(bool idle) {
     const FcStatus& st = gFc.status();
     const uint8_t ph = st.phase;
     const bool upAndAway = st.airborne && (ph == FC_PHASE_CLIMB || ph == FC_PHASE_CRUISE ||
-                                           ph == FC_PHASE_ORBIT || ph == FC_PHASE_TUNE);
+                                           ph == FC_PHASE_ORBIT || ph == FC_PHASE_TUNE ||
+                                           ph == FC_PHASE_LINK_RECOVER);
     if (!gRange.paused() && upAndAway && st.altitude_m > 10.0f) {
       if (gRange.pause()) Serial.println(F("rangefinder paused (high)"));
     } else if (gRange.paused() && (!upAndAway || st.altitude_m < 8.0f)) {
@@ -663,6 +678,14 @@ void serviceUdp() {
 
 void sendTelemetryFrame(const char* buf, size_t len, bool important) {
   if (len == 0) return;
+#if HAS_DONGLE_LINK
+  // Not associated with the dongle (edge of range, long-range mode
+  // re-joining): the frames that are due go over ESP-NOW, one each.
+  if (dongle::wantEspNow()) {
+    dongle::sendEspNow(buf, len);
+    return;
+  }
+#endif
 #if TELEM_UART == 2
   // Batched (see gUdpBatch); broadcast until the ground station has been
   // heard, then straight to it.
@@ -741,6 +764,14 @@ void pollTelemetry() {
       }
       break;
 #endif
+#if HAS_DONGLE_LINK
+    case tlm::MSG_LNK: {
+      tlm::LnkInfo li;
+      dongle::fillLnk(li, gFc.nav(), ms);
+      n = tlm::encodeLnk(buf, sizeof(buf), s, li);
+      break;
+    }
+#endif
     default: break;
   }
   sendTelemetryFrame(buf, n, false);
@@ -753,6 +784,9 @@ void handleGcsLine(const char* line) {
   char cmd[64];
   // Corrupted frames return GCS_NONE and are ignored silently.
   const tlm::GcsKind kind = gLink.onLine(line, millis(), cmd, sizeof(cmd));
+#if HAS_DONGLE_LINK
+  if (kind != tlm::GCS_NONE) dongle::onGcsFrame(millis(), kind == tlm::GCS_HEARTBEAT, gLink.lastHeartbeatSeq());
+#endif
   if (kind == tlm::GCS_COMMAND || kind == tlm::GCS_COMMAND_REPEAT) {
     if (kind == tlm::GCS_COMMAND) {  // a repeat (lost ACK) is only acknowledged again
       char copy[sizeof(cmd)];
@@ -1121,6 +1155,15 @@ void pollConsole() {
     }
     udp.feed('\n');  // a packet always ends a line
     n = gUdp.parsePacket();
+  }
+#endif
+#if HAS_DONGLE_LINK
+  // Ground frames that came over ESP-NOW (one line per packet).
+  for (const char* l = dongle::nextLine(); l; l = dongle::nextLine()) {
+    char line[tlm::kMaxLine];
+    strncpy(line, l, sizeof(line) - 1);
+    line[sizeof(line) - 1] = '\0';
+    dispatchLine(line);
   }
 #endif
 #if TELEM_UART == 1
@@ -1521,6 +1564,22 @@ void loop() {
 #endif
   }
   (void)div25;
+
+#if HAS_DONGLE_LINK
+  if (!gWifiSsid[0]) {
+    // Link tier -> telemetry profile; FTM sessions and radio ranges to the
+    // navigation (dongle_link.cpp).
+    // (Applied every 250 ms: the idle and power-save switches above set
+    // their own profile, and this one has the last word.)
+    static uint32_t lastProfileMs = 0;
+    const tlm::Profile base = (gIdle || gPowerSave) ? tlm::PROFILE_SAVE : gBaseProfile;
+    const tlm::Profile want = dongle::service(millis(), gFc, base, gPowerSave || gIdle, false);
+    if (millis() - lastProfileMs >= 250) {
+      lastProfileMs = millis();
+      gTlmSched.setProfile(want);
+    }
+  }
+#endif
 
   pollTelemetry();
 

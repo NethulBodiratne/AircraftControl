@@ -54,7 +54,7 @@
     return wasmModule;
   }
   async function newFlightComputer() {
-    const env = { powf: Math.pow, atan2f: Math.atan2, cosf: Math.cos, sinf: Math.sin, asinf: Math.asin, tanf: Math.tan, acosf: Math.acos };
+    const env = { powf: Math.pow, atan2f: Math.atan2, cosf: Math.cos, sinf: Math.sin, asinf: Math.asin, tanf: Math.tan, acosf: Math.acos, logf: Math.log, expf: Math.exp };
     const inst = await WebAssembly.instantiate(await loadModule(), { env });
     const X = inst.exports;
     X.__wasm_call_ctors();

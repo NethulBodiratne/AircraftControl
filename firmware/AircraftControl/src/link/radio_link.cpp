@@ -1,0 +1,276 @@
+#include "radio_link.h"
+
+#include <math.h>
+
+namespace radio {
+
+// ---------------------------------------------------------------------------
+void RssiMedian::add(int8_t rssi, uint32_t nowMs) {
+  v_[head_] = rssi;
+  t_[head_] = nowMs;
+  head_ = (head_ + 1) % kN;
+  if (n_ < kN) ++n_;
+}
+
+int RssiMedian::count(uint32_t nowMs, uint32_t windowMs) const {
+  int c = 0;
+  for (int i = 0; i < n_; ++i)
+    if (nowMs - t_[i] <= windowMs) ++c;
+  return c;
+}
+
+int RssiMedian::median(uint32_t nowMs, uint32_t windowMs) const {
+  int8_t s[kN];
+  int c = 0;
+  for (int i = 0; i < n_; ++i)
+    if (nowMs - t_[i] <= windowMs) s[c++] = v_[i];
+  if (c < 3) return 127;
+  // insertion sort: at most 15 values
+  for (int i = 1; i < c; ++i) {
+    const int8_t x = s[i];
+    int j = i - 1;
+    while (j >= 0 && s[j] > x) {
+      s[j + 1] = s[j];
+      --j;
+    }
+    s[j + 1] = x;
+  }
+  return (c & 1) ? s[c / 2] : (s[c / 2 - 1] + s[c / 2]) / 2;
+}
+
+// ---------------------------------------------------------------------------
+LinkQuality::LinkQuality()
+    : heard_(false), lastRxMs_(0), hbFirstSeq_(0), hbLastSeq_(0), hbGot_(0), hbWinStartMs_(0), hbAny_(false),
+      loss_(0.0f), tier_(TIER_LOST), pending_(TIER_LOST), pendingSinceMs_(0), lr_(false), lrTiming_(false), lrSinceMs_(0) {}
+
+void LinkQuality::onRx(uint32_t nowMs, int8_t rssi) {
+  heard_ = true;
+  lastRxMs_ = nowMs;
+  if (rssi < 0) rssi_.add(rssi, nowMs);
+}
+
+void LinkQuality::onHeartbeat(uint32_t nowMs, uint32_t seq) {
+  // Windows of ~2 s: loss = 1 - received / expected (by sequence numbers).
+  if (!hbAny_ || seq < hbFirstSeq_ || seq - hbFirstSeq_ > 1000) {
+    hbAny_ = true;
+    hbFirstSeq_ = hbLastSeq_ = seq;
+    hbGot_ = 1;
+    hbWinStartMs_ = nowMs;
+    return;
+  }
+  if (seq > hbLastSeq_) hbLastSeq_ = seq;
+  ++hbGot_;
+  if (nowMs - hbWinStartMs_ >= 2000) {
+    const uint32_t expected = hbLastSeq_ - hbFirstSeq_ + 1;
+    const float l = expected > 0 ? 1.0f - static_cast<float>(hbGot_) / static_cast<float>(expected) : 0.0f;
+    loss_ = l < 0.0f ? 0.0f : l;
+    hbFirstSeq_ = hbLastSeq_ = seq;
+    hbGot_ = 1;
+    hbWinStartMs_ = nowMs;
+  }
+}
+
+Tier LinkQuality::raw(uint32_t nowMs) const {
+  if (!heard_ || nowMs - lastRxMs_ >= th.lostMs) return TIER_LOST;
+  const int r = rssi_.median(nowMs);
+  Tier t = TIER_GOOD;
+  if ((r != 127 && r < th.weakDbm) || loss_ > th.weakLoss) t = TIER_WEAK;
+  if ((r != 127 && r < th.slimDbm) || loss_ > th.slimLoss) t = TIER_SLIM;
+  return t;
+}
+
+Tier LinkQuality::update(uint32_t nowMs) {
+  const Tier r = raw(nowMs);
+  if (r > tier_) {
+    tier_ = r;  // worse: at once
+    pending_ = r;
+    pendingSinceMs_ = nowMs;
+  } else if (r < tier_) {
+    // better: only once it has held for upgradeMs (no flapping)
+    if (r != pending_) {
+      pending_ = r;
+      pendingSinceMs_ = nowMs;
+    } else if (nowMs - pendingSinceMs_ >= th.upgradeMs) {
+      tier_ = r;
+    }
+  } else {
+    pending_ = r;
+    pendingSinceMs_ = nowMs;
+  }
+  // Long-range mode (lower data rate, ~2x the range between ESP32s): on
+  // after 2 s of a SLIM or lost link (once the ground station has been
+  // heard at all), off again after 5 s of a GOOD or WEAK one.
+  if (r >= TIER_SLIM && heard_) {
+    if (!lr_) {
+      if (!lrTiming_) { lrTiming_ = true; lrSinceMs_ = nowMs; }
+      if (nowMs - lrSinceMs_ >= 2000) { lr_ = true; lrTiming_ = false; }
+    } else {
+      lrTiming_ = false;
+    }
+  } else {
+    if (lr_) {
+      if (!lrTiming_) { lrTiming_ = true; lrSinceMs_ = nowMs; }
+      if (nowMs - lrSinceMs_ >= 5000) { lr_ = false; lrTiming_ = false; }
+    } else {
+      lrTiming_ = false;
+    }
+  }
+  return tier_;
+}
+
+tlm::Profile profileFor(Tier t, tlm::Profile base, bool powerSave) {
+  if (t >= TIER_SLIM) return tlm::PROFILE_SLIM;
+  if (powerSave) return tlm::PROFILE_SAVE;
+  if (t == TIER_WEAK && base == tlm::PROFILE_USB) return tlm::PROFILE_RADIO;
+  return base;
+}
+
+// ---------------------------------------------------------------------------
+const float FtmController::kExchangeMs = 0.3f;
+
+FtmController::FtmController()
+    : validFrac_(0.8f), scatter_(NAN), msPerBurst_(1.0f), fails_(0), backoffUntilMs_(0), candSet_(false) {
+  last_.run = false;
+  last_.frames = 32;
+  last_.period100ms = 2;
+  last_.reason = FTM_R_OFF;
+  last_.airtimePct = 0.0f;
+  last_.framesPerS = 0.0f;
+  cand_ = last_;
+}
+
+// ESP-IDF requests frames "in terms of 4 or 8 bursts"; until the bench says
+// otherwise: 16 and 24 frames in 4 bursts, 32 and 64 in 8. msPerBurst_
+// scales this by what the sessions really took.
+uint32_t FtmController::sessionMs(uint8_t frames, uint8_t period100ms) const {
+  const float bursts = frames <= 24 ? 4.0f : 8.0f;
+  return static_cast<uint32_t>(bursts * period100ms * 100.0f * msPerBurst_);
+}
+
+void FtmController::report(uint32_t nowMs, bool ok, uint8_t requested, uint8_t valid, uint32_t durationMs,
+                           float scatterM) {
+  if (!ok || valid == 0) {
+    ++fails_;
+    // Step down at once (the next decision uses fewer frames), and after
+    // three failures in a row wait 5 s before trying again.
+    if (fails_ >= 3) {
+      backoffUntilMs_ = nowMs + 5000;
+      fails_ = 0;
+    }
+    validFrac_ += (0.0f - validFrac_) * 0.3f;
+    candSet_ = false;
+    return;
+  }
+  fails_ = 0;
+  if (requested > 0) validFrac_ += (static_cast<float>(valid) / requested - validFrac_) * 0.3f;
+  if (scatterM == scatterM && scatterM >= 0.0f) scatter_ = (scatter_ == scatter_) ? scatter_ + (scatterM - scatter_) * 0.3f : scatterM;
+  // Learn the real session length relative to the model.
+  const uint32_t model = sessionMs(last_.frames, last_.period100ms);
+  if (durationMs > 0 && model > 0) {
+    const float ratio = static_cast<float>(durationMs) / static_cast<float>(model) * msPerBurst_;
+    if (ratio > 0.2f && ratio < 5.0f) msPerBurst_ += (ratio - msPerBurst_) * 0.3f;
+  }
+}
+
+FtmChoice FtmController::next(const FtmContext& c) {
+  static const uint8_t kFrames[4] = {16, 24, 32, 64};
+  FtmChoice ch;
+  ch.run = false;
+  ch.frames = last_.frames;
+  ch.period100ms = last_.period100ms;
+  ch.airtimePct = 0.0f;
+  ch.framesPerS = 0.0f;
+  ch.reason = FTM_R_OFF;
+  if (c.mode == 0) { last_ = ch; return ch; }
+  if (!c.connected || c.longRange || c.tier >= TIER_SLIM) { ch.reason = FTM_R_NOLINK; last_ = ch; return ch; }
+  if (c.cmdPending) { ch.reason = FTM_R_COMMAND; last_ = ch; return ch; }
+  if (static_cast<int32_t>(c.nowMs - backoffUntilMs_) < 0) { ch.reason = FTM_R_BACKOFF; last_ = ch; return ch; }
+
+  uint8_t frames;
+  uint8_t period;
+  uint8_t reason;
+  if (c.mode == 2) {
+    frames = c.fixedFrames <= 16 ? 16 : c.fixedFrames <= 24 ? 24 : c.fixedFrames <= 32 ? 32 : 64;
+    period = static_cast<uint8_t>(c.fixedPeriodMs / 100);
+    if (period < 2) period = 2;
+    if (period > 20) period = 20;
+    reason = FTM_R_FIXED;
+  } else {
+    // Airtime budget and how much the navigation needs a range.
+    float budget = c.airtimePct;
+    reason = FTM_R_NEED_HIGH;
+    uint8_t wantPeriod = 2;  // 200 ms between bursts: freshest data
+    if (!c.armed) { budget = 0.5f; wantPeriod = 10; reason = FTM_R_GROUND; }
+    else if (c.vioOk && c.posSd < 5.0f) { wantPeriod = 5; reason = FTM_R_NEED_LOW; }
+    if (c.armed && c.height > 3.0f && c.horiz < 0.7f * c.height) {
+      // Nearly overhead: a range says little about horizontal position.
+      wantPeriod = 10;
+      reason = FTM_R_OVERHEAD;
+    }
+    if (c.tier == TIER_WEAK) { budget = budget < 1.0f ? budget : 1.0f; reason = FTM_R_WEAK; }
+    if (c.powerSave) { budget = budget < 1.0f ? budget : 1.0f; if (wantPeriod < 5) wantPeriod = 5; reason = FTM_R_SAVE; }
+    period = wantPeriod;
+    // Frames: the most that fit the budget at this period. Poor sessions
+    // (many invalid frames or a wide spread) want more frames; good ones
+    // are fine with fewer (less airtime, same information per second).
+    int target = 2;  // 32
+    if (validFrac_ < 0.6f || (scatter_ == scatter_ && scatter_ > 3.0f)) { target = 3; if (reason == FTM_R_NEED_HIGH) reason = FTM_R_QUALITY; }
+    else if (reason == FTM_R_NEED_LOW || reason == FTM_R_OVERHEAD || reason == FTM_R_GROUND) target = 0;
+    int k = target;
+    for (; k > 0; --k) {
+      const float pct = kFrames[k] * kExchangeMs / static_cast<float>(sessionMs(kFrames[k], period)) * 100.0f;
+      if (pct <= budget) break;
+    }
+    // Still over budget with 16 frames: stretch the period.
+    frames = kFrames[k];
+    while (period < 10 && frames * kExchangeMs / static_cast<float>(sessionMs(frames, period)) * 100.0f > budget) ++period;
+    // A failure just happened: one step down straight away.
+    if (validFrac_ < 0.3f && k > 0) frames = kFrames[k - 1];
+  }
+  ch.run = true;
+  ch.frames = frames;
+  ch.period100ms = period;
+  ch.reason = reason;
+  const float sMs = static_cast<float>(sessionMs(frames, period));
+  ch.airtimePct = frames * kExchangeMs / sMs * 100.0f;
+  ch.framesPerS = frames * validFrac_ / (sMs * 0.001f);
+  // Hysteresis: a change of settings needs the same decision twice in a row
+  // (about two sessions), except stepping down after a failure or into a
+  // pause/weak link, which happens at once.
+  const bool down = ch.frames < last_.frames || ch.period100ms > last_.period100ms;
+  const bool urgent = (reason == FTM_R_WEAK || reason == FTM_R_SAVE) && down;
+  if (last_.run && (ch.frames != last_.frames || ch.period100ms != last_.period100ms) && !urgent &&
+      !(validFrac_ < 0.3f && down)) {
+    if (!candSet_ || cand_.frames != ch.frames || cand_.period100ms != ch.period100ms) {
+      cand_ = ch;
+      candSet_ = true;
+      FtmChoice keep = last_;
+      keep.run = true;
+      keep.reason = reason;
+      last_ = keep;
+      return keep;
+    }
+  }
+  candSet_ = false;
+  last_ = ch;
+  return ch;
+}
+
+float lostLinkMinRange(float p0Dbm, float n, bool longRange) {
+  const float sens = longRange ? kSensLongRangeDbm : kSensNormalDbm;
+  if (n < 0.5f) n = 2.2f;
+  // 0.7: the path-loss exponent and P0 are rough; stay on the safe side.
+  return 0.7f * powf(10.0f, (p0Dbm - sens) / (10.0f * n));
+}
+
+FtmRange ftmToRange(uint32_t startMs, uint32_t endMs, float distCm, uint8_t valid, float scatterM) {
+  FtmRange r;
+  r.tMidMs = startMs + (endMs - startMs) / 2;
+  r.range = distCm * 0.01f;
+  float sd = 1.0f;
+  if (scatterM == scatterM && valid > 0) sd = scatterM / sqrtf(static_cast<float>(valid));
+  r.sd = sd < 0.3f ? 0.3f : sd;
+  return r;
+}
+
+}  // namespace radio

@@ -22,11 +22,13 @@ const float kQPos = 0.3f;      // sideslip, heading error, m/s
 // float over a long flight): 1 cm, 1 cm/s, 1 cm/s, 0.01 deg, 1e-5 scale.
 const float kPFloor[NavFilter::N] = {1e-4f, 1e-4f, 1e-4f, 1e-4f, 1e-4f, 3e-8f, 1e-10f};
 const uint32_t kNever = 0xFFFFFFFFu;
+const float kG = 9.80665f;
+const float kOswald = 0.8f;    // span efficiency of a straight, tapered wing
 
 inline int32_t tdiff(uint32_t a, uint32_t b) { return static_cast<int32_t>(a - b); }
 }  // namespace
 
-NavFilter::NavFilter() { reset(); }
+NavFilter::NavFilter() : cdLearned_(0.0f) { reset(); }
 
 void NavFilter::reset() {
   memset(x_, 0, sizeof(x_));
@@ -48,9 +50,98 @@ void NavFilter::reset() {
   fixPending_ = false;
   haveLast_ = false;
   memset(&last_, 0, sizeof(last_));
+  hist2Head_ = hist2Count_ = 0;
+  hist2LastUs_ = 0;
+  rangeN_ = 0;
+  lastFtmMs_ = lastRangeMs_ = kNever;
+  rangeRejectRun_[0] = rangeRejectRun_[1] = 0;
+  // The learned drag survives a reset (disarm): it belongs to the plane.
+  prevVa_ = 0.0f;
+  dvF_ = 0.0f;
   memset(&out_, 0, sizeof(out_));
   out_.s = 1.0f;
   out_.vioAgeMs = kNever;
+  out_.rangeAgeMs = kNever;
+  out_.measAgeMs = kNever;
+  lastMeasMs_ = kNever;
+  out_.cdAir = cdLearned_;
+}
+
+void NavFilter::addRange(const RangeMeas& m) {
+  if (rangeN_ < 4) {
+    rangeQ_[rangeN_++] = m;
+  } else {
+    for (int i = 1; i < 4; ++i) rangeQ_[i - 1] = rangeQ_[i];
+    rangeQ_[3] = m;
+  }
+}
+
+// Along-path acceleration of the airspeed: thrust - drag - gravity, divided
+// by the mass. dAdV = its derivative with respect to the airspeed (for the
+// covariance). 0 when the model's parameters are not set.
+float NavFilter::airAccel(const NavInputs& in, float va, float* dAdV) const {
+  *dAdV = 0.0f;
+  if (!(in.massKg > 0.0f && in.wingArea > 0.0f && in.staticThrust > 0.0f && in.rho > 0.0f &&
+        in.propSpeed > 0.0f))
+    return 0.0f;
+  // A plane in the air flies at least near its stall speed (lift at a
+  // high CL ~1.2): below that the formulas run away (induced drag and the
+  // climb term both grow as the speed falls).
+  const float vMin = sqrtf(2.0f * in.massKg * kG / (in.rho * in.wingArea * 1.2f));
+  const float v = maxf(va, vMin);
+  const float r = clampf(in.thrRef > 0.05f ? in.throttle / in.thrRef : in.throttle, 0.0f, 1.5f);
+  // Thrust grows with the square of the propeller speed (~ throttle) and
+  // falls to zero at the speed where the blades stop pulling, which itself
+  // scales with the propeller speed.
+  const float vp = in.propSpeed * maxf(r, 0.05f);
+  const float thrust = in.staticThrust * r * r * maxf(0.0f, 1.0f - v / vp);
+  const float dT = (v < vp) ? -in.staticThrust * r * r / vp : 0.0f;
+  const float qS = 0.5f * in.rho * v * v * in.wingArea;
+  const float cd0 = cdLearned_ > 0.0f ? cdLearned_ : (in.cd0Air > 0.0f ? in.cd0Air : 0.04f);
+  const float ar = in.wingSpan > 0.0f ? in.wingSpan * in.wingSpan / in.wingArea : 8.0f;
+  const float k = 1.0f / (3.14159265f * kOswald * ar);
+  const float n = 1.0f / maxf(cosf(clampf(in.roll, -1.2f, 1.2f)), 0.35f);  // load factor in a turn
+  const float lift = in.massKg * kG * n;
+  const float dInd = k * lift * lift / qS;
+  const float drag = qS * cd0 + dInd;
+  const float dD = in.rho * v * in.wingArea * cd0 - 2.0f * dInd / v;
+  float a = (thrust - drag) / in.massKg;
+  float d = (dT - dD) / in.massKg;
+  if (in.baroOk) {
+    a -= kG * in.climbRate / v;   // climbing trades speed for height
+    d += kG * in.climbRate / (v * v);
+  }
+  *dAdV = d;
+  return clampf(a, -6.0f, 6.0f);
+}
+
+// While VIO holds the airspeed (straight flight, not climbing or diving
+// hard), the drag coefficient that balances thrust, speed change and climb
+// is learned.
+void NavFilter::learnDrag(const NavInputs& in, float dt) {
+  const float va = x_[VA];
+  // Speed change smoothed over about a second (VIO updates move it in
+  // small steps).
+  if (dt > 0.0f) dvF_ += ((va - prevVa_) / dt - dvF_) * clampf(dt / 1.0f, 0.0f, 1.0f);
+  prevVa_ = va;
+  const float dv = dvF_;
+  if (!(in.massKg > 0.0f && in.wingArea > 0.0f && in.staticThrust > 0.0f && in.rho > 0.0f)) return;
+  const uint32_t nowMs = in.nowUs / 1000u;
+  const bool vioFresh = lastVioMs_ != kNever && nowMs - lastVioMs_ < 1000u;
+  if (!vioFresh || P_[VA][VA] > sqf(1.5f) || fabsf(in.roll) > 0.26f || fabsf(dv) > 1.0f || va < 5.0f) return;
+  if (in.baroOk && fabsf(in.climbRate) > 0.4f) return;
+  const float r = clampf(in.thrRef > 0.05f ? in.throttle / in.thrRef : in.throttle, 0.0f, 1.5f);
+  const float vp = in.propSpeed * maxf(r, 0.05f);
+  const float thrust = in.staticThrust * r * r * maxf(0.0f, 1.0f - va / vp);
+  const float qS = 0.5f * in.rho * va * va * in.wingArea;
+  const float ar = in.wingSpan > 0.0f ? in.wingSpan * in.wingSpan / in.wingArea : 8.0f;
+  const float k = 1.0f / (3.14159265f * kOswald * ar);
+  const float lift = in.massKg * kG;
+  const float climbF = in.baroOk ? in.massKg * kG * in.climbRate / va : 0.0f;
+  // thrust - drag = m dV/dt + m g climb / V
+  const float cd = clampf((thrust - climbF - in.massKg * dv - k * lift * lift / qS) / qS, 0.01f, 0.25f);
+  if (cdLearned_ <= 0.0f) cdLearned_ = in.cd0Air > 0.0f ? in.cd0Air : cd;
+  cdLearned_ += (cd - cdLearned_) * clampf(dt / 15.0f, 0.0f, 1.0f);
 }
 
 void NavFilter::addVio(const pilink::Vio& m) {
@@ -92,6 +183,20 @@ void NavFilter::startAir(const NavInputs& in) {
 }
 
 void NavFilter::predict(const NavInputs& in, float dt) {
+  // Airspeed model: thrust - drag - gravity (no-op without its parameters).
+  float dAdV = 0.0f;
+  const float acc = airAccel(in, x_[VA], &dAdV);
+  if (acc != 0.0f || dAdV != 0.0f) {
+    x_[VA] += acc * dt;
+    // Never below ~80% of the stall speed while flying.
+    const float vMin = sqrtf(2.0f * in.massKg * kG / (in.rho * in.wingArea * 1.2f));
+    x_[VA] = maxf(x_[VA], 0.8f * vMin);
+    const float f = 1.0f + dt * clampf(dAdV, -2.0f, 0.5f);
+    for (int j = 0; j < N; ++j) {
+      P_[VA][j] *= f;
+      if (j != VA) P_[j][VA] *= f;
+    }
+  }
   const float c = cosf(in.pitch);
   const float cN = c * cosf(in.heading), cE = c * sinf(in.heading);
   const float vN = x_[VA] * cN + x_[WN];
@@ -353,6 +458,128 @@ void NavFilter::processFix(const pilink::Fix& f, const NavInputs& in) {
   update(2, z, hx, H, R, 0.0f);
 }
 
+// Where the plane was at time t (for a late measurement): the stored
+// position then, moved by any correction made since it was stored.
+bool NavFilter::posAt(uint32_t t, float* pN, float* pE, float* h) const {
+  if (histCount_ == 0) return false;
+  const Hist& latest = hist_[(histHead_ - 1 + kHist) % kHist];
+  const float cN = x_[PN] - latest.pN, cE = x_[PE] - latest.pE;
+  Hist hf;
+  if (tdiff(t, latest.t) >= 0) {
+    *pN = x_[PN];
+    *pE = x_[PE];
+    *h = -1e9f;
+    return true;
+  }
+  if (histAt(t, &hf) && tdiff(t, hist_[(histHead_ - histCount_ + kHist) % kHist].t) >= 0) {
+    *pN = hf.pN + cN;
+    *pE = hf.pE + cE;
+    *h = -1e9f;  // caller uses the current height (less than 0.7 s ago)
+    return true;
+  }
+  int best = -1;
+  int32_t bestAbs = 0x7FFFFFFF;
+  for (int k = 0; k < hist2Count_; ++k) {
+    const int i = (hist2Head_ - 1 - k + kHist2) % kHist2;
+    int32_t d = tdiff(t, hist2_[i].t);
+    if (d < 0) d = -d;
+    if (d < bestAbs) { bestAbs = d; best = i; }
+  }
+  if (best < 0 || bestAbs > 150000) return false;
+  *pN = hist2_[best].pN + cN;
+  *pE = hist2_[best].pE + cE;
+  *h = hist2_[best].h;
+  return true;
+}
+
+void NavFilter::processRange(const RangeMeas& r, const NavInputs& in) {
+  if (!air_) return;
+  const int32_t age = tdiff(in.nowUs, r.t_us);
+  if (age > 12000000 || age < -200000) return;
+  float pN, pE, h;
+  if (!posAt(r.t_us, &pN, &pE, &h)) return;
+  if (h < -1e8f) h = in.height;
+  const float dN = pN - in.anchorN, dE = pE - in.anchorE;
+  // Height of the plane above the dongle's antenna: the barometer's height
+  // above take-off minus the antenna height. Without it, assume level with a
+  // wide uncertainty.
+  const float dz = in.heightOk ? h - in.anchorUp : 0.0f;
+  const float dzVar = in.heightOk ? sqf(0.6f) : sqf(6.0f);
+  const float rs = maxf(sqrtf(dN * dN + dE * dE + dz * dz), 0.5f);
+  float H[1][N];
+  memset(H, 0, sizeof(H));
+  float z[1], hx[1], Rv[1];
+  const float n = in.rssiExp > 0.5f ? in.rssiExp : 2.2f;
+  // A weak RSSI or a lost link says only "at least this far": a one-sided
+  // update, made only when the estimate is closer than that.
+  float atLeast = -1.0f;
+  if (r.kind == 3) atLeast = r.range;
+  else if (r.kind == 2 && r.edgeDbm < 0.0f && r.rssi < r.edgeDbm)
+    atLeast = 0.8f * powf(10.0f, (in.rssiP0 - r.rssi) / (10.0f * n));
+  if (atLeast > 0.0f) {
+    if (rs >= atLeast) return;
+    z[0] = atLeast;
+    hx[0] = rs;
+    H[0][PN] = dN / rs;
+    H[0][PE] = dE / rs;
+    Rv[0] = sqf(0.2f * atLeast);
+    if (update(1, z, hx, H, Rv, 0.0f)) {
+      lastRangeMs_ = in.nowUs / 1000u;
+      out_.range = atLeast;
+      out_.rangeSrc = 3;
+    }
+    return;
+  }
+  if (r.kind == 1) {
+    z[0] = r.range;
+    hx[0] = rs;
+    H[0][PN] = dN / rs;
+    H[0][PE] = dE / rs;
+    // The FTM noise has a floor (reflections, calibration) that averaging
+    // does not remove; near overhead the height error shows up in the range.
+    Rv[0] = sqf(maxf(r.sd, 1.5f)) + sqf(dz / rs) * dzVar;
+  } else {
+    // RSSI = P0 - 10 n log10(range): about +-5 dB, worse in a bank (the
+    // antennas turn away from each other).
+    z[0] = r.rssi;
+    hx[0] = in.rssiP0 - 10.0f * n * log10f(rs);
+    const float dh = -10.0f * n / (2.302585f * rs);
+    H[0][PN] = dh * dN / rs;
+    H[0][PE] = dh * dE / rs;
+    const float sdDb = 5.0f * (1.0f + fabsf(in.roll) / 0.5f);
+    // The median spans ~1.5 s of flight: +-0.75 s of movement, which close
+    // in is many dB.
+    const float moveDb = dh * maxf(x_[VA], 5.0f) * 0.75f;
+    Rv[0] = sdDb * sdDb + moveDb * moveDb;
+  }
+  if (update(1, z, hx, H, Rv, 9.0f)) {
+    rangeRejectRun_[r.kind == 1 ? 0 : 1] = 0;
+    lastRangeMs_ = in.nowUs / 1000u;
+    if (r.kind == 1) lastFtmMs_ = lastRangeMs_;
+    out_.range = r.kind == 1 ? r.range : powf(10.0f, (in.rssiP0 - r.rssi) / (10.0f * n));
+    out_.rangeSrc = r.kind;
+    return;
+  }
+  ++out_.rangeRejects;
+  // Several in a row: the estimate has drifted further than it believes
+  // (long dead reckoning). Widen the position uncertainty to the size of
+  // the disagreement and take the measurement.
+  uint8_t& run = rangeRejectRun_[r.kind == 1 ? 0 : 1];
+  if (++run >= (r.kind == 1 ? 4 : 8)) {
+    run = 0;
+    const float y = (r.kind == 1) ? (z[0] - hx[0]) : (z[0] - hx[0]) / maxf(fabsf(H[0][PN]) + fabsf(H[0][PE]), 1e-3f);
+    P_[PN][PN] += y * y;
+    P_[PE][PE] += y * y;
+    conditionP();
+    if (update(1, z, hx, H, Rv, 0.0f)) {
+      lastRangeMs_ = in.nowUs / 1000u;
+      if (r.kind == 1) lastFtmMs_ = lastRangeMs_;
+      out_.range = r.kind == 1 ? r.range : powf(10.0f, (in.rssiP0 - r.rssi) / (10.0f * n));
+      out_.rangeSrc = r.kind;
+    }
+  }
+}
+
 void NavFilter::step(const NavInputs& in) {
   if (!in.armed) {
     // Keep the last VIO frame for display, forget the rest.
@@ -386,6 +613,7 @@ void NavFilter::step(const NavInputs& in) {
     if (!air_) startAir(in);
     flown_ = true;
     predict(in, dt);
+    learnDrag(in, dt);
     // Without an absolute speed reference (pitot or barometric climb rate)
     // VIO's scale cannot be told apart from airspeed and wind: take VIO's
     // scale as it is rather than let the estimate wander.
@@ -414,12 +642,36 @@ void NavFilter::step(const NavInputs& in) {
   h.baroOk = in.baroOk;
   histHead_ = (histHead_ + 1) % kHist;
   if (histCount_ < kHist) ++histCount_;
+  if (hist2Count_ == 0 || tdiff(in.nowUs, hist2LastUs_) >= 200000) {
+    hist2LastUs_ = in.nowUs;
+    Hist2& g = hist2_[hist2Head_];
+    g.t = in.nowUs;
+    g.pN = x_[PN];
+    g.pE = x_[PE];
+    g.h = in.height;
+    hist2Head_ = (hist2Head_ + 1) % kHist2;
+    if (hist2Count_ < kHist2) ++hist2Count_;
+  }
 
   for (int i = 0; i < vioN_; ++i) processVio(vioQ_[i], in);
   vioN_ = 0;
   if (fixPending_) {
     fixPending_ = false;
     processFix(fixQ_, in);
+  }
+  {
+    const uint32_t nowMs = in.nowUs / 1000u;
+    const bool ftmRecent = lastFtmMs_ != kNever && nowMs - lastFtmMs_ < 3000u;
+    for (int i = 0; i < rangeN_; ++i) {
+      const RangeMeas& q = rangeQ_[i];
+      const float n = in.rssiExp > 0.5f ? in.rssiExp : 2.2f;
+      out_.measRange = q.kind == 2 ? powf(10.0f, (in.rssiP0 - q.rssi) / (10.0f * n)) : q.range;
+      lastMeasMs_ = nowMs;
+      // RSSI only fills in when FTM has gone quiet (beyond its range).
+      if (rangeQ_[i].kind != 1 && ftmRecent) continue;
+      processRange(rangeQ_[i], in);
+    }
+    rangeN_ = 0;
   }
   if (air_ && in.airspeedOk && in.airspeed > 2.0f) {
     float H[1][N];
@@ -454,6 +706,9 @@ void NavFilter::fillOut(const NavInputs& in) {
   out_.s = x_[S];
   out_.posSd = (air_ || flown_) ? sqrtf(P_[PN][PN] + P_[PE][PE]) : 0.0f;
   out_.vioAgeMs = (lastVioMs_ == kNever) ? kNever : nowMs - lastVioMs_;
+  out_.rangeAgeMs = (lastRangeMs_ == kNever) ? kNever : nowMs - lastRangeMs_;
+  out_.measAgeMs = (lastMeasMs_ == kNever) ? kNever : nowMs - lastMeasMs_;
+  out_.cdAir = cdLearned_;
   const bool fresh = lastVioMs_ != kNever && static_cast<float>(nowMs - lastVioMs_) < in.timeoutMs;
   if (haveLast_) {
     out_.features = last_.features;

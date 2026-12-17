@@ -475,6 +475,26 @@ size_t encodeEvt(char* buf, size_t cap, uint32_t timeMs, uint8_t level,
   return w.finish();
 }
 
+size_t encodeLnk(char* buf, size_t cap, const FcStatus& s, const LnkInfo& l) {
+  FrameWriter w(buf, cap);
+  w.begin("LNK");
+  w.addUInt(s.time_ms);
+  w.addUInt(l.tier);
+  w.addInt(l.rssi);
+  w.addFloat(l.lossPct, 0);
+  w.addUInt(l.longRange);
+  w.addUInt(l.ftmRun);
+  w.addUInt(l.ftmFrames);
+  w.addUInt(l.ftmPeriodMs);
+  w.addUInt(l.ftmReason);
+  w.addFloat(l.ftmValidPct, 0);
+  w.addFloat(l.ftmScatter, 2);
+  w.addFloat(l.range, 1);
+  w.addUInt(l.rangeSrc);
+  w.addUInt(l.rangeAgeMs > 99999u ? 99999u : l.rangeAgeMs);
+  return w.finish();
+}
+
 size_t encodeAck(char* buf, size_t cap, const char* cmd, bool ok, const char* text) {
   FrameWriter w(buf, cap);
   w.begin("ACK");
@@ -491,11 +511,13 @@ Scheduler::Scheduler() {
 }
 
 void Scheduler::setProfile(Profile p) {
-  //                              SYS  ATT  ALT  OUT  IMU   RC   SEN   CAL   SPD   RED   TKO   NAV    PI
-  static const uint16_t radio[] = {500, 100, 200, 200, 200, 500, 1000, 1000, 2000, 1000, 1000,  500, 1000};
-  static const uint16_t usb[]   = {250,  40, 100, 100,  40, 200,  500,  500, 1000,  500,  500,  200,  500};
-  static const uint16_t save[]  = {1000, 250, 500, 1000, 2000, 2000, 4000, 4000, 4000, 4000, 4000, 2000, 4000};
-  const uint16_t* t = (p == PROFILE_USB) ? usb : (p == PROFILE_SAVE) ? save : radio;
+  // 0 = not sent in this profile.
+  //                              SYS  ATT  ALT  OUT  IMU   RC   SEN   CAL   SPD   RED   TKO   NAV    PI   LNK
+  static const uint16_t radio[] = {500, 100, 200, 200, 200, 500, 1000, 1000, 2000, 1000, 1000,  500, 1000, 1000};
+  static const uint16_t usb[]   = {250,  40, 100, 100,  40, 200,  500,  500, 1000,  500,  500,  200,  500,  500};
+  static const uint16_t save[]  = {1000, 250, 500, 1000, 2000, 2000, 4000, 4000, 4000, 4000, 4000, 2000, 4000, 2000};
+  static const uint16_t slim[]  = {1000, 250, 500,    0,    0,    0,    0,    0,    0,    0,    0, 2000,    0, 1000};
+  const uint16_t* t = (p == PROFILE_USB) ? usb : (p == PROFILE_SAVE) ? save : (p == PROFILE_SLIM) ? slim : radio;
   for (int i = 0; i < MSG_COUNT; ++i) interval_[i] = t[i];
 }
 
@@ -503,6 +525,7 @@ int Scheduler::due(uint32_t nowMs) {
   int best = -1;
   int32_t bestLate = -1;
   for (int i = 0; i < MSG_COUNT; ++i) {
+    if (interval_[i] == 0) continue;  // not in this profile
     const int32_t late = static_cast<int32_t>(nowMs - next_[i]);
     // Normalise lateness by the interval so slow messages are not starved.
     if (late >= 0) {
@@ -621,6 +644,7 @@ GcsKind GcsLink::onLine(const char* line, uint32_t nowMs, char* cmd, size_t cmdC
   GcsMessage m;
   if (!parseGcsLine(line, m)) return GCS_NONE;
   lastRxMs_ = nowMs ? nowMs : 1;  // any valid frame proves the link is alive
+  if (m.kind == GCS_HEARTBEAT) hbSeq_ = m.seq;
   if (m.kind == GCS_MANUAL) {
     man_ = m;
     lastManMs_ = lastRxMs_;

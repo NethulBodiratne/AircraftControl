@@ -83,6 +83,8 @@ speed and surfaces).
 | `--glitch 30-30.6` | full aileron "servo glitch" to test upset recovery |
 | `--vio` | simulated Pi with VIO (random heading offset and scale error, 20 Hz, 60 ms late); prints the navigation error. `--vio-outage 15` loses tracking for that long at `--fail vio@T`; `--fail pi@T` kills the Pi |
 | `--vio-fix` / `--vio-scale-err 0.08` / `--vio-yaw-drift 0.5` / `--vio-features 25` | position fixes near the take-off point, VIO scale error, yaw drift (°/min), features tracked |
+| `--radio` / `--rssi-p0 -40` / `--ftm-range 150` | radio link to a ground dongle at the take-off point: link tiers, long-range mode, FTM sessions and RSSI ranges to the navigation; manual frames get through only while the link holds ([radio-link.md](radio-link.md)) |
+| `--pilot random` | during `--manual` windows, a pilot moving the sticks at random (banks, climbs, dives, throttle) instead of holding them centred |
 | `--set roll_kp=1.5` | try a parameter value (same names as the console) |
 | `--realtime --flightgear` | watch it in FlightGear |
 

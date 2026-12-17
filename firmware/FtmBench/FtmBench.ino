@@ -1,0 +1,208 @@
+// Bench test: FTM ranging and telemetry sharing one radio (docs/radio-link.md).
+//
+// Flash firmware/Dongle on one ESP32-S3 (the ground side) and this sketch on
+// the plane's ESP32-S3. Put them a measured distance apart (tape: 2, 5, 10,
+// 20, 50 m...), open this board's serial monitor at 115200 and type the
+// distance in metres ("d 10"), then "run". It cycles through FTM settings
+// while sending telemetry-sized UDP packets at the normal rate, and prints
+// one CSV line per FTM session:
+//
+//   ftm,dist_m,frames_req,period_ms,status,session_ms,dist_est_m,rtt_ns,entries,ping_ms_max
+//
+// and every 10 s a summary of the UDP round trip ("$PING" -> dongle -> back):
+//
+//   tlm,dist_m,frames_req,period_ms,pings,lost,rtt_ms_median,rtt_ms_max
+//
+// What it answers:
+//   * how long a session really takes for each frames x period;
+//   * how many frames come back valid (entries), and the per-session spread
+//     at a fixed distance (run each setting ~20 times: the spread of dist_est);
+//   * the offset to calibrate (dist_est - tape distance);
+//   * whether 8 frames and burst periods below 200 ms or above 1 s are
+//     accepted by this core's ESP-IDF (status / initiateFTM refusing);
+//   * how much FTM delays telemetry (ping times with and without sessions).
+// Copy the serial output into a file and keep it with the flight logs.
+#include <WiFi.h>
+#include <WiFiUdp.h>
+#include <esp_idf_version.h>
+
+static const char* kSsid = "AircraftControl-GS";
+static const char* kPass = "flyplane1";
+static const uint8_t kChannel = 6;
+
+// Settings tried, in order; 0 frames = telemetry only (the baseline).
+static const uint8_t kFrames[] = {0, 8, 16, 24, 32, 64};
+static const uint16_t kPeriodsMs[] = {100, 200, 300, 500, 1000, 2000};
+static const int kSessionsEach = 20;
+
+WiFiUDP gUdp;
+float gDistM = 0.0f;
+bool gRun = false;
+int gFi = 0, gPi = 0, gDone = 0;
+
+volatile bool gReport = false;
+volatile uint8_t gStatus = 0, gEntries = 0;
+volatile uint32_t gDistCm = 0, gRttPs = 0, gEndMs = 0;
+uint32_t gStartMs = 0;
+bool gInSession = false;
+
+// Telemetry stand-in: ~10 frames of 80 bytes every 100 ms (the USB profile's
+// size), plus a ping every 200 ms.
+uint32_t gNextTlmMs = 0, gNextPingMs = 0, gPingSeq = 0;
+uint32_t gPingSentMs[64];
+float gPingMs[256];
+int gPingN = 0, gPingLost = 0;
+float gPingMaxSession = 0.0f;
+uint32_t gNextSummaryMs = 0;
+
+static void onFtm(arduino_event_id_t event, arduino_event_info_t info) {
+  (void)event;
+  const wifi_event_ftm_report_t& r = info.wifi_ftm_report;
+  gStatus = static_cast<uint8_t>(r.status);
+  gDistCm = r.dist_est;
+  gRttPs = r.rtt_est;
+  gEntries = r.ftm_report_num_entries;
+#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 2, 0)
+  free(r.ftm_report_data);
+#endif
+  gEndMs = millis();
+  gReport = true;
+}
+
+static uint8_t frames() { return kFrames[gFi]; }
+static uint16_t periodMs() { return kPeriodsMs[gPi]; }
+
+static void next() {
+  if (++gDone < kSessionsEach) return;
+  gDone = 0;
+  if (++gPi >= static_cast<int>(sizeof(kPeriodsMs) / sizeof(kPeriodsMs[0]))) {
+    gPi = 0;
+    if (++gFi >= static_cast<int>(sizeof(kFrames))) {
+      gFi = 0;
+      gRun = false;
+      Serial.println(F("# done"));
+    }
+  }
+}
+
+static void sendTelemetry(uint32_t ms) {
+  if (ms < gNextTlmMs) return;
+  gNextTlmMs = ms + 100;
+  static char pkt[800];
+  memset(pkt, 'x', sizeof(pkt));
+  for (int i = 79; i < static_cast<int>(sizeof(pkt)); i += 80) pkt[i] = '\n';
+  gUdp.beginPacket(IPAddress(192, 168, 4, 1), 14560);
+  gUdp.write(reinterpret_cast<const uint8_t*>(pkt), sizeof(pkt));
+  gUdp.endPacket();
+  if (ms >= gNextPingMs) {
+    gNextPingMs = ms + 200;
+    char p[32];
+    const int n = snprintf(p, sizeof(p), "$PING,%lu\n", static_cast<unsigned long>(gPingSeq));
+    gPingSentMs[gPingSeq % 64] = ms;
+    ++gPingSeq;
+    gUdp.beginPacket(IPAddress(192, 168, 4, 1), 14560);
+    gUdp.write(reinterpret_cast<const uint8_t*>(p), n);
+    gUdp.endPacket();
+  }
+}
+
+static void readPings(uint32_t ms) {
+  int n = gUdp.parsePacket();
+  while (n > 0) {
+    char buf[64];
+    const int got = gUdp.read(reinterpret_cast<uint8_t*>(buf), sizeof(buf) - 1);
+    if (got > 0) {
+      buf[got] = '\0';
+      unsigned long seq;
+      if (sscanf(buf, "$PING,%lu", &seq) == 1 && seq + 64 > gPingSeq) {
+        const float rtt = static_cast<float>(ms - gPingSentMs[seq % 64]);
+        if (gPingN < 256) gPingMs[gPingN++] = rtt;
+        if (gInSession && rtt > gPingMaxSession) gPingMaxSession = rtt;
+      }
+    }
+    n = gUdp.parsePacket();
+  }
+}
+
+static void summary(uint32_t ms) {
+  if (ms < gNextSummaryMs) return;
+  gNextSummaryMs = ms + 10000;
+  const uint32_t sent = 10000 / 200;
+  gPingLost = static_cast<int>(sent) - gPingN;
+  // median and max (simple sort)
+  for (int i = 1; i < gPingN; ++i)
+    for (int j = i; j > 0 && gPingMs[j - 1] > gPingMs[j]; --j) {
+      const float t = gPingMs[j];
+      gPingMs[j] = gPingMs[j - 1];
+      gPingMs[j - 1] = t;
+    }
+  Serial.printf("tlm,%.1f,%u,%u,%d,%d,%.1f,%.1f\n", gDistM, frames(), periodMs(), gPingN, gPingLost < 0 ? 0 : gPingLost,
+                gPingN ? gPingMs[gPingN / 2] : -1.0f, gPingN ? gPingMs[gPingN - 1] : -1.0f);
+  gPingN = 0;
+}
+
+void setup() {
+  Serial.begin(115200);
+  WiFi.persistent(false);
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.onEvent(onFtm, ARDUINO_EVENT_WIFI_FTM_REPORT);
+  WiFi.begin(kSsid, kPass, kChannel);
+  gUdp.begin(14561);
+  Serial.println(F("# FTM bench: 'd METRES' sets the tape distance, 'run' starts, 'stop' stops"));
+  Serial.println(F("ftm,dist_m,frames_req,period_ms,status,session_ms,dist_est_m,rtt_ns,entries,ping_ms_max"));
+}
+
+void loop() {
+  const uint32_t ms = millis();
+  if (Serial.available()) {
+    static char cmd[32];
+    static int n = 0;
+    const char c = static_cast<char>(Serial.read());
+    if (c == '\n' || c == '\r') {
+      cmd[n] = '\0';
+      if (cmd[0] == 'd' && cmd[1] == ' ') gDistM = atof(cmd + 2);
+      else if (!strcmp(cmd, "run")) { gRun = true; gFi = gPi = gDone = 0; }
+      else if (!strcmp(cmd, "stop")) gRun = false;
+      n = 0;
+    } else if (n < 31) {
+      cmd[n++] = c;
+    }
+  }
+  if (WiFi.status() != WL_CONNECTED) return;
+  sendTelemetry(ms);
+  readPings(ms);
+  if (!gRun) return;
+  summary(ms);
+  if (gInSession) {
+    if (gReport) {
+      gReport = false;
+      gInSession = false;
+      Serial.printf("ftm,%.1f,%u,%u,%u,%lu,%.2f,%.1f,%u,%.0f\n", gDistM, frames(), periodMs(), gStatus,
+                    static_cast<unsigned long>(gEndMs - gStartMs), gDistCm * 0.01f, gRttPs * 0.001f, gEntries,
+                    gPingMaxSession);
+      next();
+    } else if (ms - gStartMs > 20000) {
+      gInSession = false;
+      Serial.printf("ftm,%.1f,%u,%u,timeout,,,,,\n", gDistM, frames(), periodMs());
+      next();
+    }
+    return;
+  }
+  if (frames() == 0) {  // baseline: telemetry only, 10 s per "session"
+    static uint32_t since = 0;
+    if (!since) since = ms;
+    if (ms - since > 10000) { since = 0; gDone = kSessionsEach - 1; next(); }
+    return;
+  }
+  gPingMaxSession = 0.0f;
+  gStartMs = ms;
+  // burst period in units of 100 ms
+  if (WiFi.initiateFTM(frames(), periodMs() / 100)) {
+    gInSession = true;
+  } else {
+    Serial.printf("ftm,%.1f,%u,%u,refused,,,,,\n", gDistM, frames(), periodMs());
+    gDone = kSessionsEach - 1;
+    next();
+  }
+}

@@ -30,6 +30,7 @@ $TYPE,field1,field2,...*HH\r\n
 | USB cable | 115200 | Bench work. The flight controller starts streaming when the ground station sends its first heartbeat. It stops 5 s after the last one, so the Arduino serial monitor stays readable. |
 | Telemetry radio (SiK 433/915 MHz etc.) | 57600 | Set `TELEM_UART 1` in `board_config.h`. Nano ESP32 pins RX0/TX0, ESP32 DevKit RX 39 / TX 15, Mega Serial1. Streams all the time so you can see the plane even if the uplink fails. The XIAO ESP32-S3 has no free pins for this. |
 | Wi-Fi (UDP) | GCS listens on 14560, aircraft on 14561 | `TELEM_UART 2`, ESP32 only: no radio to buy. The plane is an access point "AircraftControl" (password `flyplane1`, change with `wifi ap NEWPASSWORD`), or joins a hotspot with `wifi join SSID PASSWORD`. It broadcasts until it hears the ground station, then sends straight to it. Also used by the PC simulator (`sim/sil.py --gcs`). |
+| Ground dongle (Wi-Fi + ESP-NOW, USB serial on the laptop) | USB serial (any baud) | `TELEM_UART 2` + `GS_DONGLE 1`: the plane joins an ESP32-S3 "dongle" plugged into the laptop ([radio-link.md](radio-link.md)). Same UDP frames as above while joined; at the edge of range the plane switches to long-range mode and the slim set, and frames go over ESP-NOW while it re-joins. The ground station opens the dongle's serial port like a USB link. |
 
 Rate profiles (one frame per control cycle at most, so a slow port can never
 stall the 200 Hz loop):
@@ -46,6 +47,15 @@ stall the 200 Hz loop):
 | SPD | 0.5 Hz | 1 Hz | 0.25 Hz |
 | RED | 1 Hz | 2 Hz | 0.25 Hz |
 | TKO | 1 Hz | 2 Hz | 0.25 Hz |
+| NAV | 2 Hz | 5 Hz | 0.5 Hz |
+| PI | 1 Hz | 2 Hz | 0.25 Hz |
+| LNK | 1 Hz | 2 Hz | 0.5 Hz |
+
+A fourth profile, **slim**, is used by the dongle link when its tier is
+SLIM or LOST (weak signal or heavy loss, [radio-link.md](radio-link.md)):
+only SYS 1 Hz, ATT 4 Hz, ALT 2 Hz, NAV 0.5 Hz and LNK 1 Hz, about
+0.25 kB/s, which fits the long-range rates. The full profile returns when
+the link has been good for 3 s.
 
 The radio profile uses about 2 kB/s of the ~5.7 kB/s a 57600-baud radio
 carries; power saving about 0.6 kB/s. Console commands: `tlm usb` /
@@ -75,6 +85,7 @@ Angles are in degrees with the aerospace sign conventions from
 | `RC` | t_ms, rc_ok, ch1..ch6 (µs) |
 | `NAV` | t_ms, mode (0 off, 1 VIO, 2 dead reckoning, 3 lost), pn, pe (m north/east of the arming point), vn, ve (m/s ground velocity), wn, we (m/s wind estimate), va (m/s air speed estimate), vio_hdg_off (°, VIO frame to north), vio_scale (VIO distance scale estimate), pos_sd (m, 1σ), vio_h (m, VIO height above take-off), features, vio_st (0 off, 1 init, 2 ok, 3 degraded, 4 lost), vio_age_ms, rejects — see [vio.md](vio.md). Not sent while `vio_enable` is 0 |
 | `PI` | t_ms, alive, vio_req (0 off, 1 standby, 2 run), cpu_pct, temp_c, freq_mhz, lag_ms (frame to VIO result, max over the last second), dropped (frames last second), blade_pct (image masked as propeller blades), recording, throttled (hex, Pi firmware flags: 1 under-voltage now, 2 clock capped, 4 throttled, 8 temperature limit; the high nibble = the same since boot), mode (bits 0–3: 0 light, 1 medium; bit 4 (16): Pi too hot, stepped down to light and 15 fps). Not sent while `vio_enable` is 0 |
+| `LNK` | t_ms, tier (0 good, 1 weak, 2 slim, 3 lost), rssi (dBm median, 127 = none), loss (% heartbeats lost), lr (1 = long-range mode), ftm_run (1 = a session is running), frames, period_ms (the FTM setting chosen for the current/last session), reason (why: 0 off, 1 no link, 2 command pending, 3 backing off, 4 fixed, 5 position needed, 6 position good, 7 overhead, 8 weak link, 9 power save, 10 poor quality, 11 on the ground), valid_pct, scatter (m, spread of the last session, `nan` = unknown), range (m, last radio range the navigation used), range_src (0 none, 1 FTM, 2 RSSI, 3 RSSI/link-loss lower bound), range_age_ms — dongle link only, see [radio-link.md](radio-link.md) |
 | `EVT` | t_ms, level (0 info, 1 warn, 2 error), text |
 | `ACK` | cmd, ok, text (reply to a `CMD`) |
 

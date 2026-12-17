@@ -119,3 +119,14 @@ jobs:
       - name: Compile with Wi-Fi telemetry (TELEM_UART 2, ESP32 only)
         if: startsWith(matrix.fqbn, 'esp32:')
         run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DTELEM_UART=2" firmware/AircraftControl
+      # Radio link to the ground dongle (docs/radio-link.md): link tiers,
+      # long-range mode, ESP-NOW and FTM. The S3 and the Nano ESP32 (also an
+      # S3) have FTM; the classic ESP32 builds the RSSI-only variant.
+      - name: Compile with the ground dongle link (GS_DONGLE 1, ESP32 only)
+        if: startsWith(matrix.fqbn, 'esp32:')
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DTELEM_UART=2 -DGS_DONGLE=1" firmware/AircraftControl
+      - name: Compile the ground dongle and the FTM bench sketch (ESP32-S3)
+        if: matrix.fqbn == 'esp32:esp32:XIAO_ESP32S3'
+        run: |
+          arduino-cli compile --warnings default -b ${{ matrix.fqbn }} firmware/Dongle
+          arduino-cli compile --warnings default -b ${{ matrix.fqbn }} firmware/FtmBench

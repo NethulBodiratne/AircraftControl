@@ -22,8 +22,9 @@ const PHASES = {
   GLIDEFS: ["IMU FAILED - GLIDING", "Motor off, surfaces at trim"],
   MANUAL: ["Manual control", "A pilot is flying"], LANDED: ["Landed", ""],
   TUNE: ["Calibrating in flight", "Racetrack while learning trims and gains"],
+  LNKWAIT: ["LINK LOST - WAITING", "Climbing and flying home; take control again, or it circles and lands"],
 };
-const FLYING = new Set(["TOROLL", "CLIMB", "CRUISE", "ORBIT", "TUNE", "APPRCH", "FLARE", "RECOVER", "EMLAND", "GLIDEFS", "MANUAL"]);
+const FLYING = new Set(["TOROLL", "CLIMB", "CRUISE", "ORBIT", "TUNE", "APPRCH", "FLARE", "RECOVER", "EMLAND", "GLIDEFS", "MANUAL", "LNKWAIT"]);
 const MISSIONS = ["None (bench)", "Calibrate", "Taxi", "Circuit", "Orbit", "Calibrate in flight"];
 const FAULTS = [
   ["IMU", "IMU failed or not responding", "crit"],
@@ -831,7 +832,7 @@ function renderTop() {
   lp.className = "pill " + cls; $("#link-text").textContent = text;
   const ph = sys ? sys.phase : null;
   $("#phase-short").textContent = ph ? (PHASES[ph] ? PHASES[ph][0] : ph) : "—";
-  $("#phase-pill").className = "pill " + (ph === "EMLAND" || ph === "GLIDEFS" || ph === "RECOVER" ? "crit" : ph === "MANUAL" ? "warn" : "");
+  $("#phase-pill").className = "pill " + (ph === "EMLAND" || ph === "GLIDEFS" || ph === "RECOVER" || ph === "LNKWAIT" ? "crit" : ph === "MANUAL" ? "warn" : "");
   const ap = $("#armed-pill");
   ap.textContent = sys && sys.armed ? "ARMED" : "DISARMED"; ap.className = "pill " + (sys && sys.armed ? "armed" : "");
   // landing gear: always visible when it retracts
@@ -1069,6 +1070,7 @@ function renderDev() {
       const expect = { SYS: [2, 4], ATT: [10, 25], ALT: [5, 10], OUT: [5, 10], IMU: [5, 25], RC: [2, 5], SEN: [1, 2] };
       setText("rate-table", `<tr><th>Message</th><th>Rate (Hz)</th><th>Expected radio / USB</th><th>Age</th></tr>` +
         Object.keys({ ...expect, ...(L.rates || {}) }).map((k) => `<tr><td class="mono">${k}</td><td class="num">${fmt((L.rates || {})[k] ?? 0, 1)}</td><td class="num">${expect[k] ? expect[k].join(" / ") : "—"}</td><td class="num">${S.age[k] != null ? S.age[k].toFixed(1) + " s" : "—"}</td></tr>`).join(""));
+      renderRadio();
       break;
     }
   }
@@ -1119,6 +1121,28 @@ function renderRedundancy() {
   const p = $("#magcal-bar"); if (p) p.style.width = (r.magcal === 1 ? r.magcal_pct : r.magcal === 2 ? 100 : 0) + "%";
 }
 
+const LINK_TIERS = ["good", "WEAK", "SLIM (essentials only)", "LOST"];
+const FTM_REASONS = ["off", "no link", "command pending", "backing off", "fixed setting", "position needed: fast", "position good: slow",
+  "overhead: slow", "weak link: little airtime", "power save", "poor quality: more frames", "on the ground"];
+const RANGE_SRC = ["none", "FTM", "RSSI", "RSSI lower bound"];
+
+function renderRadio() {
+  const l = msg("LNK");
+  if (!l) { setText("radio-kv", kv([["Radio link", "no LNK message (USB/Wi-Fi link without the dongle, or older firmware)"]])); return; }
+  setText("radio-kv", kv([
+    ["Link tier", `<b>${esc(LINK_TIERS[l.tier] || "?")}</b>${l.lr ? " — long-range mode" : ""}`],
+    ["Signal (median)", l.rssi === 127 ? "—" : `${l.rssi} dBm`], ["Heartbeats lost", `${fmt(l.loss, 0)} %`],
+    ["FTM", l.ftm_run ? `${l.frames} frames, ${l.period_ms} ms apart` : "paused"], ["FTM reason", esc(FTM_REASONS[l.reason] || "?")],
+    ["Last session", num(l.valid_pct) ? `${fmt(l.valid_pct, 0)} % valid, ±${fmt(l.scatter, 1)} m per frame` : "—"],
+    ["Range to dongle", l.range > 0 ? `${fmt(l.range, 1)} m (${esc(RANGE_SRC[l.range_src] || "?")}, ${fmt(l.range_age_ms / 1000, 1)} s ago)` : "—"],
+  ]));
+}
+
+function linkHealth() {
+  const l = msg("LNK"); if (!l) return [];
+  return [["Radio link", l.tier === 0 ? "ok" : l.tier === 1 ? "warn" : "crit", `${LINK_TIERS[l.tier] || "?"}${l.lr ? " (long range)" : ""}, ${l.rssi === 127 ? "—" : l.rssi + " dBm"}`]];
+}
+
 function redundancyHealth() {
   const r = msg("RED"); if (!r) return [];
   const row = (name, v, okLabel) => [name, v === 1 ? "ok" : v === 2 ? "" : "warn", v === 1 ? okLabel : v === 2 ? "not fitted" : "FAILED"];
@@ -1139,6 +1163,7 @@ function renderHealth() {
     ["Calibrated", sys ? (sys.calibrated ? "ok" : "warn") : "", sys ? (sys.calibrated ? "yes" : "NO") : "—"],
     ["GPS", fresh("GPS", 3) ? "ok" : "", fresh("GPS", 3) ? "fix" : "not fitted"],
     ...redundancyHealth(),
+    ...linkHealth(),
     ["Flight computer load", sys && num(sys.cpu_pct) ? (sys.cpu_pct < 60 ? "ok" : "warn") : "", sys && num(sys.cpu_pct) ? sys.cpu_pct.toFixed(0) + " % of each 5 ms cycle" : "n/a"],
     ["Camera", S.camera.status === "streaming" ? "ok" : "", esc(S.camera.status || "off")],
   ];

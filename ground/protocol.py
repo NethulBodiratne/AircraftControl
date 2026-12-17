@@ -39,6 +39,8 @@ AIRCRAFT_MESSAGES = {
             "pos_sd", "vio_h", "features", "vio_st", "vio_age_ms", "rejects"],
     "PI": ["t_ms", "alive", "vio_req", "cpu_pct", "temp_c", "freq_mhz", "lag_ms", "dropped",
            "blade_pct", "recording", "throttled", "mode"],
+    "LNK": ["t_ms", "tier", "rssi", "loss", "lr", "ftm_run", "frames", "period_ms", "reason", "valid_pct",
+            "scatter", "range", "range_src", "range_age_ms"],
     "EVT": ["t_ms", "level", "text"],
     "ACK": ["cmd", "ok", "text"],
     # Reserved for hardware that is not fitted yet. The ground station shows
@@ -70,7 +72,14 @@ PHASES = {
     "MANUAL": "Manual control (pilot)",
     "LANDED": "Landed",
     "TUNE": "Calibrating in flight (racetrack)",
+    "LNKWAIT": "LINK LOST while hand-flown: climbing, heading home, waiting",
 }
+
+# LNK message: link tier, FTM reason and range source names (docs/radio-link.md).
+LINK_TIERS = ["good", "weak", "slim", "lost"]
+FTM_REASONS = ["off", "no link", "command pending", "backing off", "fixed", "need: high", "need: low",
+               "overhead", "weak link", "power save", "poor quality", "on the ground"]
+RANGE_SOURCES = ["none", "FTM", "RSSI", "RSSI bound"]
 
 MISSIONS = {0: "None (bench)", 1: "Calibrate", 2: "Taxi", 3: "Circuit",
             4: "Orbit", 5: "Calibrate in flight"}

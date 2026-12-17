@@ -10,6 +10,7 @@ float asinf(float); float acosf(float); float atanf(float); float atan2f(float, 
 float powf(float, float); float expf(float); float logf(float); float fmodf(float, float);
 double sin(double); double cos(double); double atan2(double, double); double pow(double, double);
 static inline float sqrtf(float x) { return __builtin_sqrtf(x); }
+static inline float log10f(float x) { return logf(x) * 0.4342944819f; }
 static inline double sqrt(double x) { return __builtin_sqrt(x); }
 static inline float fabsf(float x) { return __builtin_fabsf(x); }
 static inline double fabs(double x) { return __builtin_fabs(x); }

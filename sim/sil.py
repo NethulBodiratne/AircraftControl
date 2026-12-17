@@ -60,6 +60,8 @@ AIRCRAFT = {
             "tail_dragger": 1, "wing_area_m2": 0.29, "cl_max": 1.1,
             # 8x6 on the 1400 Kv motor: ~6.2 N static at the 0.85 climb throttle
             "static_thrust_n": 6.2, "prop_speed_mps": 28.0,
+            # In flight (12-22 m/s) the JSBSim 8x6 fits 9.2 N falling to 0 at 50 m/s.
+            "air_thrust_n": 9.2, "air_prop_speed_mps": 50.0,
             "range_dx_m": 0.144, "range_mount_m": 0.105, "main_half_track_m": 0.0955,
             "runway_length_m": 25.0, "runway_mu": 0.05,
         },
@@ -300,6 +302,35 @@ class Sensors:
             frame.baro2_ok = 0
 
 
+class RandomPilot:
+    """A pilot moving the sticks at random (stabilized flying): banks up to
+    +-30 deg either way, climbs and dives, throttle changes, each held for
+    1-4 s. Keeps clear of the ground: pulls up and levels below 6 m."""
+
+    def __init__(self, rng):
+        self.rng = rng
+        self.until = 0.0
+        self.roll = self.pitch = self.yaw = 0.0
+        self.thr = 0.6
+
+    def fill(self, t, frame, st):
+        if t >= self.until:
+            self.until = t + self.rng.uniform(1.0, 4.0)
+            self.roll = self.rng.choice([0.0, 0.0, -0.7, 0.7, -0.4, 0.4])
+            self.pitch = self.rng.choice([0.0, 0.0, 0.4, -0.3])
+            self.yaw = self.rng.choice([0.0, 0.0, 0.0, -0.3, 0.3])
+            self.thr = self.rng.uniform(0.45, 0.85)
+        roll, pitch, thr = self.roll, self.pitch, self.thr
+        if st.altitude_m < 6.0:
+            roll, pitch, thr = 0.0, 0.5, 0.85
+        elif st.altitude_m > 25.0:
+            pitch = min(pitch, -0.2)
+        frame.rc_us[0] = int(1500 + 500 * roll)
+        frame.rc_us[1] = int(1500 + 500 * pitch)
+        frame.rc_us[2] = int(1000 + 1000 * thr)
+        frame.rc_us[3] = int(1500 + 500 * self.yaw)
+
+
 def parse_failures(items):
     out = {}
     for item in items or []:
@@ -394,8 +425,17 @@ def run(args):
     if args.vio:
         from vio_sim import SimPi
         pi = SimPi(random.Random(args.seed + 7), args)
-    elif not any(s.strip().startswith("vio_enable") for s in (args.set or [])):
-        core.set_param("vio_enable", 0)   # no Pi in this run
+    elif not args.radio and not any(s.strip().startswith("vio_enable") for s in (args.set or [])):
+        core.set_param("vio_enable", 0)   # no Pi in this run (the navigation stays on with --radio)
+    if args.radio:
+        # Ground dongle at the take-off point, antenna 1 m up (anchor_* params).
+        core.radio_enable(args.ftm_range, args.seed)
+        # The flight software is told the same signal model (calibrated on
+        # the bench in reality: docs/radio-link.md).
+        core.set_param("rssi_p0_dbm", args.rssi_p0)
+    pilot = RandomPilot(random.Random(args.seed + 11)) if args.pilot == "random" else None
+    radio_heard, radio_lr = False, False
+    radio_rows = {"lr_s": 0.0, "lost_s": 0.0, "min_home_after_loss": None, "max_dist": 0.0}
     battery = Battery(args.battery_mah)
     failures = parse_failures(args.fail)
     frame = SensorFrame()
@@ -449,14 +489,38 @@ def run(args):
             if bridge:
                 bridge.poll(t)
                 bridge.apply(frame, t, args.rc)
-            # Optional scripted RC pilot (only the mode switch).
+            # Optional scripted RC pilot (only the mode switch), or with
+            # --pilot random a pilot moving the sticks at random. With --radio
+            # the ground station's frames arrive only while the link holds.
             if args.rc:
                 frame.rc_ok = 0 if failures.get("rc", 1e9) <= t else 1
+                if args.radio and not radio_heard:
+                    frame.rc_ok = 0
                 manual = any(a <= t < b for a, b in args.manual_windows)
                 frame.rc_us[4] = 2000 if manual else 1000
                 frame.rc_us[2] = 1600 if manual else 1000
+                for ch in (0, 1, 3):
+                    frame.rc_us[ch] = 1500
+                if manual and pilot:
+                    pilot.fill(t, frame, st)
             was_armed = bool(out.armed)
             out, st = core.step(frame, int(t * 1e6) + 1000)
+            if args.radio:
+                h_true = fdm["position/h-agl-ft"] * FT - ac["cg_rest_m"]
+                slant = math.sqrt(true_ne[0] ** 2 + true_ne[1] ** 2 + (h_true - 1.0) ** 2)
+                rssi_mean = args.rssi_p0 - 10.0 * 2.2 * math.log10(max(slant, 1.0))
+                radio_heard, radio_lr = core.radio_step(int(t * 1000) + 1, slant, rssi_mean,
+                                                        math.radians(fdm["attitude/phi-deg"]))
+                dt_c0 = dt_fdm * steps_per_ctrl
+                if radio_lr:
+                    radio_rows["lr_s"] += dt_c0
+                if not radio_heard and st.airborne:
+                    radio_rows["lost_s"] += dt_c0
+                d_home = math.hypot(*true_ne)
+                radio_rows["max_dist"] = max(radio_rows["max_dist"], d_home)
+                if PHASES[st.phase] == "LNKWAIT":
+                    m = radio_rows["min_home_after_loss"]
+                    radio_rows["min_home_after_loss"] = d_home if m is None else min(m, d_home)
             if pi:
                 pi.step(t, fdm, core, failures, true_ne, ac, args.runway_heading, int(t * 1e6) + 1000)
             for ev in core.events():
@@ -524,15 +588,16 @@ def run(args):
                     "airspeed_est": st.airspeed_mps,
                     "north_m": n_m, "east_m": e_m,
                     "throttle": out.throttle, "elev_deg": out.elevator_deg,
+                    "thrust_n": fdm["propulsion/engine/thrust-lbs"] * 4.44822,
                     "ail_l_deg": out.aileron_left_deg,
                     "rud_deg": out.rudder_deg,
                     "battery_v": frame.battery_v,
                     "faults": "|".join(fault_names(st.faults)),
                 })
-                if pi:
+                if pi or args.radio:
                     nv = core.nav()
                     rows[-1].update({"nav_mode": int(nv["mode"]), "nav_n": nv["pn"], "nav_e": nv["pe"],
-                                     "nav_sd": nv["pos_sd"], "nav_wn": nv["wn"], "nav_we": nv["we"],
+                                     "nav_sd": nv["pos_sd"], "nav_va": nv["va"], "nav_wn": nv["wn"], "nav_we": nv["we"],
                                      "nav_h": nv["height"] if nv["height_ok"] else float("nan"),
                                      "nav_features": int(nv["features"])})
                     rows[-1]["airborne"] = int(st.airborne)
@@ -597,6 +662,7 @@ def run(args):
 
     if hasattr(run, "_tail"):
         del run._tail
+    core_radio_info = core.radio_info() if args.radio else None
     if bridge:
         bridge.close()
     if args.verbose:
@@ -606,7 +672,7 @@ def run(args):
     end_n = rows[-1]["north_m"] if rows else 0.0
     end_e = rows[-1]["east_m"] if rows else 0.0
     air = [r for r in rows if r["phase"] in ("CLIMB", "CRUISE", "ORBIT", "TUNE",
-                                             "APPRCH", "EMLAND", "RECOVER")]
+                                             "APPRCH", "EMLAND", "RECOVER", "LNKWAIT")]
     def worst(key_a, key_b, wrap=False):
         m = 0.0
         for r in air:
@@ -631,7 +697,14 @@ def run(args):
         "max_alt_est_err_m": worst("alt_true", "alt_est"),
         "faults_at_end": rows[-1]["faults"] if rows else "",
     }
-    if pi:
+    result["phases_seen"] = sorted({r["phase"] for r in rows})
+    if args.radio:
+        ri = core_radio_info
+        result.update({"radio": ri,
+                       "lr_s": radio_rows["lr_s"], "link_lost_s": radio_rows["lost_s"],
+                       "max_dist_m": radio_rows["max_dist"],
+                       "min_home_in_linkwait_m": radio_rows["min_home_after_loss"]})
+    if pi or args.radio:
         # Navigation is in the flight software's own heading frame (compass
         # or gyro). Compare it with the truth turned by the mean heading
         # error, which is what flying back to the start depends on.
@@ -646,15 +719,26 @@ def run(args):
                 te = sb * r["north_m"] + cb * r["east_m"]
                 return math.hypot(r["nav_n"] - tn, r["nav_e"] - te)
             errs = [nav_err(r) for r in air_nav]
+            # Relative to the distance from the take-off point (radio ranges
+            # are relative): at least 100 m.
+            rel = [e / max(math.hypot(r["north_m"], r["east_m"]), 100.0) for e, r in zip(errs, air_nav)]
+            # Distance from home only: what ranges to one ground antenna can
+            # fix (they say nothing about the bearing).
+            # Reported as the error beyond 25% of the distance: close to home
+            # (passing near overhead) the bearing error turns into distance
+            # error until FTM sorts it out.
+            radial = [abs(math.hypot(r["nav_n"], r["nav_e"]) - math.hypot(r["north_m"], r["east_m"]))
+                      - 0.25 * math.hypot(r["north_m"], r["east_m"]) for r in air_nav]
             last = air_nav[-1]
             result.update({
-                "nav_max_err_m": max(errs), "nav_end_err_m": errs[-1],
+                "nav_max_err_m": max(errs), "nav_end_err_m": errs[-1], "nav_max_rel": max(rel),
+                "nav_radial_excess_m": max(0.0, max(radial)),
                 "nav_heading_offset_deg": math.degrees(beta),
                 "nav_end_mode": last["nav_mode"], "nav_end_sd_m": last["nav_sd"],
-                "vio_frames": pi.frames,
+                "vio_frames": pi.frames if pi else 0,
             })
         else:
-            result.update({"nav_max_err_m": None, "nav_end_err_m": None, "vio_frames": pi.frames})
+            result.update({"nav_max_err_m": None, "nav_end_err_m": None, "vio_frames": pi.frames if pi else 0})
     return result, rows, events
 
 
@@ -777,6 +861,17 @@ def build_parser():
     ap.add_argument("--no-rangefinder", action="store_true")
     ap.add_argument("--rc", action="store_true",
                     help="simulate an RC receiver (needed for --manual)")
+    ap.add_argument("--radio", action="store_true",
+                    help="simulate the radio link to a ground dongle at the take-off point: "
+                         "link quality, long-range mode, FTM ranges and RSSI to the navigation; "
+                         "manual frames get through only while the link holds")
+    ap.add_argument("--rssi-p0", type=float, default=-40.0,
+                    help="dongle signal at 1 m, dBm (with exponent 2.2: -40 loses the normal link "
+                         "around 110-150 m)")
+    ap.add_argument("--ftm-range", type=float, default=150.0, help="FTM sessions fail beyond this, m")
+    ap.add_argument("--pilot", choices=["neutral", "random"], default="neutral",
+                    help="sticks during --manual windows: neutral (straight and level, stabilized) "
+                         "or random stick pulses, climbs and dives")
     ap.add_argument("--manual", action="append", default=[],
                     metavar="START-END",
                     help="pilot override window, e.g. --manual 20-25")

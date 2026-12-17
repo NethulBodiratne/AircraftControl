@@ -17,7 +17,7 @@ from fcsil import MISSIONS, PHASES, TelemetryCodec
 
 # Same intervals as the firmware's USB profile (link/telemetry.cpp), seconds.
 INTERVALS = {"SYS": 0.25, "ATT": 0.04, "ALT": 0.1, "OUT": 0.1, "IMU": 0.04,
-             "RC": 0.2, "SEN": 0.5, "CAL": 0.5}
+             "RC": 0.2, "SEN": 0.5, "CAL": 0.5, "NAV": 0.2, "LNK": 0.5}
 LINK_TIMEOUT_S = 1.0     # matches kGcsLinkTimeoutMs
 MAN_TIMEOUT_S = 0.5      # matches kGcsManTimeoutMs
 
@@ -44,6 +44,8 @@ class GcsBridge:
 
     # ---- uplink -----------------------------------------------------------
     def _send(self, data):
+        if not data:
+            return
         try:
             self.sock.sendto(data, self.peer or self.dest)
         except OSError:

@@ -23,6 +23,8 @@
       "pos_sd", "vio_h", "features", "vio_st", "vio_age_ms", "rejects"],
     PI: ["t_ms", "alive", "vio_req", "cpu_pct", "temp_c", "freq_mhz", "lag_ms", "dropped",
       "blade_pct", "recording", "throttled", "mode"],
+    LNK: ["t_ms", "tier", "rssi", "loss", "lr", "ftm_run", "frames", "period_ms", "reason", "valid_pct",
+      "scatter", "range", "range_src", "range_age_ms"],
     EVT: ["t_ms", "level", "text"],
     ACK: ["cmd", "ok", "text"],
     GPS: ["t_ms", "fix", "sats", "lat", "lon", "alt_msl", "gs", "track"],

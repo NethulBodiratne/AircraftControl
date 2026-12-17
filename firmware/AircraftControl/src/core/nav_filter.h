@@ -24,9 +24,22 @@
 //       the wind observable on straight legs
 //   barometric climb rate (optional)           -> s, from VIO's climb rate
 //   position fix from place recognition (Pi)   -> position (and scale)
-// Without VIO the filter dead-reckons on the attitude heading with the last
-// airspeed and wind; its position uncertainty then grows until the
-// flight controller stops trusting it.
+//   radio range to the ground dongle (FTM)     -> position, through the
+//       velocity and wind states (addRange: slant range at the time it was
+//       measured, up to 10 s late)
+//   signal strength of the dongle (RSSI)       -> position, much more
+//       loosely (a log-distance model), only when no FTM range is recent
+// Airspeed model (no pitot needed): between updates the airspeed follows
+// thrust minus drag and gravity along the flight path,
+//   dVa/dt = (T(throttle, Va) - D(Va, bank)) / m - g * climb / Va,
+// with the take-off thrust model (static_thrust_n, prop_speed_mps) and a
+// drag coefficient that is learned in flight while VIO holds the speed
+// (out().cdAir; starts at cd0_air). Without VIO this keeps the airspeed
+// right through climbs, dives and throttle changes instead of holding the
+// last value.
+// Without VIO or ranges the filter dead-reckons on the attitude heading with
+// the modelled airspeed and the last wind; its position uncertainty then
+// grows until the flight controller stops trusting it.
 //
 // Height: VIO's own height (divided by the scale) is offered to the flight
 // controller, which uses it only when no barometer is available.
@@ -73,6 +86,20 @@ struct NavInputs {
   bool baroOk;
   float climbRate;    // m/s up, fused baro altitude
   bool magOk;         // heading is compass-referenced
+  // Airspeed model (all zero = model off, airspeed held between updates)
+  float roll;         // rad
+  float throttle;     // 0..1 motor command (reverse counts as 0)
+  float thrRef;       // throttle at which static_thrust_n was measured (thr_climb)
+  float rho;          // kg/m^3 air density
+  float massKg, wingArea, wingSpan, staticThrust, propSpeed, cd0Air;
+  // Height above the take-off point (for the slant-range correction)
+  bool heightOk;
+  float height;       // m
+  // Ground dongle (FTM responder): position from the take-off point and
+  // antenna height above the take-off ground; RSSI model.
+  float anchorN, anchorE, anchorUp;
+  float rssiP0;       // dBm at 1 m
+  float rssiExp;      // path-loss exponent
   // Parameters
   float magBlendTauS;
   float timeoutMs;
@@ -95,6 +122,30 @@ struct NavOutput {
   uint8_t vioStatus;  // pilink::VioStatus of the last frame
   uint32_t vioAgeMs;  // since the last accepted VIO update (0xFFFFFFFF = never)
   uint16_t rejects;   // VIO updates rejected by the consistency gate (total)
+  float cdAir;        // drag coefficient learned in flight (0 = not yet)
+  float range;        // m, last radio range used (FTM, RSSI-implied or lower bound), 0 = none
+  uint32_t rangeAgeMs;// since the last radio range used (0xFFFFFFFF = never)
+  uint8_t rangeSrc;   // 0 none, 1 FTM, 2 RSSI, 3 RSSI/link-loss lower bound
+  uint16_t rangeRejects;
+  // The latest radio range as measured (FTM, implied by the RSSI median,
+  // or the link-loss lower bound), used or not: the trend check on the way
+  // home relies on it.
+  float measRange;    // m, 0 = none
+  uint32_t measAgeMs; // since it arrived (0xFFFFFFFF = never)
+};
+
+// One radio range to the ground dongle.
+struct RangeMeas {
+  uint32_t t_us;      // when it was measured (middle of the FTM bursts)
+  float range;        // m, slant range (FTM), or the least range (kind 3)
+  float sd;           // m (FTM)
+  float rssi;         // dBm (RSSI kind: median over a window)
+  uint8_t kind;       // 1 FTM, 2 RSSI, 3 at least `range` away (link lost)
+  // RSSI kind: below this median it is only a bound (0 = never). Near the
+  // receiver's sensitivity only the luckier, stronger packets arrive, so the
+  // median of what was heard reads too strong: the plane is at least that
+  // far away. radio::rssiEdgeDbm() gives it for the radio mode.
+  float edgeDbm;
 };
 
 class NavFilter {
@@ -105,6 +156,7 @@ class NavFilter {
   // Queue a VIO result / position fix (processed in the next step()).
   void addVio(const pilink::Vio& m);
   void addFix(const pilink::Fix& m);
+  void addRange(const RangeMeas& m);
 
   // Advance to in.nowUs and apply the queued measurements.
   void step(const NavInputs& in);
@@ -134,6 +186,10 @@ class NavFilter {
               int angleRow = -1);
   void processVio(const pilink::Vio& v, const NavInputs& in);
   void processFix(const pilink::Fix& f, const NavInputs& in);
+  void processRange(const RangeMeas& r, const NavInputs& in);
+  float airAccel(const NavInputs& in, float va, float* dAdV) const;
+  void learnDrag(const NavInputs& in, float dt);
+  bool posAt(uint32_t t, float* pN, float* pE, float* h) const;
   void fillOut(const NavInputs& in);
 
   float x_[N];
@@ -154,6 +210,18 @@ class NavFilter {
   static const int kHist = 32;  // 50 Hz x 32 = 0.64 s of history
   Hist hist_[kHist];
   int histHead_, histCount_;
+
+  // Coarse history for late radio ranges: 5 Hz for 12 s.
+  struct Hist2 { uint32_t t; float pN, pE, h; };
+  static const int kHist2 = 60;
+  Hist2 hist2_[kHist2];
+  int hist2Head_, hist2Count_;
+  uint32_t hist2LastUs_;
+  RangeMeas rangeQ_[4];
+  int rangeN_;
+  uint32_t lastFtmMs_, lastRangeMs_, lastMeasMs_;
+  float cdLearned_, prevVa_, dvF_;
+  uint8_t rangeRejectRun_[2];  // consecutive rejects: FTM, RSSI (counted apart)
 
   static const int kQ = 4;
   pilink::Vio vioQ_[kQ];
