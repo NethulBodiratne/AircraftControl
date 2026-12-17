@@ -79,6 +79,13 @@ and after every landing (phase ROLLOUT):
 * **Spoilers**: both ailerons trailing edge up by `brake_spoiler_deg` (15°).
   This dumps some lift (more weight on the wheels) and adds drag.
 
+Both wait (they work as one) while the rangefinder says the plane has
+bounced back above 15 cm, and while a wing is down more than 4°: the
+ailerons then need all their travel to level the wings. After a landing more
+than 20° off the runway's heading (a glide-down in a field), the steering
+counts at most 15° of heading error, so it turns back towards the runway's
+heading gently instead of swerving at speed.
+
 V1 uses whichever is fitted. For the default data (0.81 kg, 7.5 N, hard
 10 m strip, μ 0.05, needs 7.7 m):
 

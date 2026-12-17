@@ -573,7 +573,10 @@ void FlightController::update(const FcSensorFrame& raw, uint32_t nowUs,
   // Not while bounced back into the air: ailerons up as spoilers there take
   // away the roll control and drop a wing.
   const bool bounced = aglFromRange_ && agl_ > 0.15f;
-  if (armed_ && phase_ == FC_PHASE_ROLLOUT && brakeActive_ && !bounced) {
+  // Nor while a wing is going down (crosswind gust on the roll-out): the
+  // ailerons need their full travel to hold the wings level.
+  const bool wingDown = absf(att_.roll()) > 4.0f * kDegToRad;
+  if (armed_ && phase_ == FC_PHASE_ROLLOUT && brakeActive_ && !bounced && !wingDown) {
     e.spoiler = 1.0f;
     // taper the reverse thrust off as the plane slows, so it stops rather
     // than backing up while the propeller spins down
@@ -1465,6 +1468,10 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
         emit(EV_TOUCHDOWN, vz);
         tk_.touchdownVz = vz;
         touchdownPitch_ = att_.pitch();
+        // Landed away from the runway's heading (glide-down or emergency
+        // landing in a field): never steer round towards the runway's
+        // heading at speed (a ground loop drops a wingtip).
+        rolloutOwnHeading_ = absf(wrapPi(headingRef_ - att_.yaw())) > 20.0f * kDegToRad;
         quietSinceMs_ = 0;
         setPhase(FC_PHASE_ROLLOUT);
       }
@@ -2244,7 +2251,11 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
 
   // ---- Directional ----
   if (yawMode_ == YAW_STEER) {
-    const float err = wrapPi(headingRef_ - att_.yaw());
+    float err = wrapPi(headingRef_ - att_.yaw());
+    // On the roll-out after landing well off the runway's heading (a
+    // glide-down in a field), steer back towards it only gently: a full
+    // rudder swerve at speed is a ground loop that drops a wingtip.
+    if (phase_ == FC_PHASE_ROLLOUT && rolloutOwnHeading_) err = clampf(err, -0.26f, 0.26f);
     e.yaw = clampf(p_.steer_kp * err - p_.yaw_kd * r, -1.0f, 1.0f);
   } else if (yawMode_ == YAW_DAMPER) {
     // Coordinated-turn yaw rate: r = g * sin(phi) / V.

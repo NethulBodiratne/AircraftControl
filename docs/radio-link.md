@@ -254,7 +254,12 @@ dongle), at taped distances from 2 to 50 m, outdoors:
   intended.
 * Per-frame FTM spread: newer ESP-IDF versions give it through a separate
   call; the plane uses the change between sessions as a stand-in.
-* Landing after a random hand-flown stretch in gusty crosswind: two of the
-  Monte-Carlo runs touched a wingtip after a bounce. Spoilers are now held
-  off while bounced (that fixed one); the other is a flare/bounce issue in
-  turbulence, not a radio one.
+* Found by the new hand-flown radio runs and fixed: after a glide-down
+  landing in a field, the roll-out steered round towards the *runway's*
+  heading at speed (a 36° swerve in under a second: a ground loop that
+  dropped a wingtip). When it touches down more than 20° off the runway's
+  heading, the steering now counts at most 15° of heading error (gentle
+  rudder), and the spoilers wait while the plane is bounced or a wing is
+  going down. (Holding the touchdown heading instead, or a slow turn of the
+  target, made the browser simulator's glide landings nose over or tipped a
+  wing in JSBSim: not kept.)

@@ -175,7 +175,8 @@ class FlightController {
   bool homeDoubt_ = false;
   uint32_t linkLostMs_ = 0;      // LINK_RECOVER: when the link was lost
   bool rcWasHealthy_ = false;
-  bool linkRecoverUsed_ = false;  // LINK_RECOVER already used since the pilot last flew
+  bool linkRecoverUsed_ = false;
+  bool rolloutOwnHeading_ = false;   // landed > 20 deg off the runway heading: gentle steering  // LINK_RECOVER already used since the pilot last flew
   uint32_t linkBackSinceMs_ = 0; // LINK_RECOVER: link healthy again since
   void runControllers(const FcSensorFrame& s, float dt, Efforts& e);
   void runInflightCal(float dt, Efforts& e);
