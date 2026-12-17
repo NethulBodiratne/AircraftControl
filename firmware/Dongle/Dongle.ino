@@ -25,6 +25,10 @@
 #include <esp_idf_version.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
+// Channel widths: HT20 / HT40 (ESP-IDF renamed the constants WIFI_BW20 /
+// WIFI_BW40 in 5.x; both mean 1 and 2).
+static const wifi_bandwidth_t kBw20 = static_cast<wifi_bandwidth_t>(1);
+static const wifi_bandwidth_t kBw40 = static_cast<wifi_bandwidth_t>(2);
 
 static const char* kSsid = "AircraftControl-GS";
 static const char* kPass = "flyplane1";  // change it, and on the plane ("wifi ap PASSWORD")
@@ -84,12 +88,12 @@ static void toLaptop(const char* text, size_t len) {
 
 static void setWidth(uint8_t mhz, const char* why) {
   if (mhz == gBw) return;
-  esp_wifi_set_bandwidth(WIFI_IF_AP, mhz == 40 ? WIFI_BW_HT40 : WIFI_BW_HT20);
-  wifi_bandwidth_t now = WIFI_BW_HT20;
+  esp_wifi_set_bandwidth(WIFI_IF_AP, mhz == 40 ? kBw40 : kBw20);
+  wifi_bandwidth_t now = kBw20;
   esp_wifi_get_bandwidth(WIFI_IF_AP, &now);
   gBw = mhz;
   Serial.printf("# dongle: channel width %u MHz (%s), driver reports %s\n", mhz, why,
-                now == WIFI_BW_HT40 ? "HT40" : "HT20");
+                now == kBw40 ? "HT40" : "HT20");
 }
 
 // "$BW,40,seq" from the plane: set the width, answer. True when handled.
@@ -115,7 +119,7 @@ void setup() {
   WiFi.softAP(kSsid, kPass, kChannel, 0, 2, true);
   // 20 MHz to start with (the ESP32-S3 defaults to 40): the plane asks for
   // 40 MHz only when the link and FTM allow it.
-  esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20);
+  esp_wifi_set_bandwidth(WIFI_IF_AP, kBw20);
   WiFi.setSleep(false);
   gUdp.begin(kUdpGcsPort);
   gNowOk = esp_now_init() == ESP_OK;

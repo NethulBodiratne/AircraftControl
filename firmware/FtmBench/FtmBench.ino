@@ -38,6 +38,10 @@
 #include <WiFiUdp.h>
 #include <esp_idf_version.h>
 #include <esp_wifi.h>
+// Channel widths: HT20 / HT40 (ESP-IDF renamed the constants WIFI_BW20 /
+// WIFI_BW40 in 5.x; both mean 1 and 2).
+static const wifi_bandwidth_t kBw20 = static_cast<wifi_bandwidth_t>(1);
+static const wifi_bandwidth_t kBw40 = static_cast<wifi_bandwidth_t>(2);
 
 static const char* kSsid = "AircraftControl-GS";
 static const char* kPass = "flyplane1";
@@ -108,7 +112,7 @@ static void next() {
 static void requestBw(uint8_t mhz, uint32_t ms) {
   gBwFrom = gBw;
   gBwTo = mhz;
-  esp_wifi_set_bandwidth(WIFI_IF_STA, mhz == 40 ? WIFI_BW_HT40 : WIFI_BW_HT20);
+  esp_wifi_set_bandwidth(WIFI_IF_STA, mhz == 40 ? kBw40 : kBw20);
   char p[32];
   const int n = snprintf(p, sizeof(p), "$BW,%u,%lu\n", mhz, static_cast<unsigned long>(++gBwSeq));
   gUdp.beginPacket(IPAddress(192, 168, 4, 1), 14560);
@@ -124,10 +128,10 @@ static void bwReport(uint32_t ms) {
   // Reported 3 s after the request (to see the whole blip).
   if (!gBwWaiting || ms - gBwReqMs < 3000) return;
   gBwWaiting = false;
-  wifi_bandwidth_t now = WIFI_BW_HT20;
+  wifi_bandwidth_t now = kBw20;
   esp_wifi_get_bandwidth(WIFI_IF_STA, &now);
   Serial.printf("bw,%u,%u,%ld,%d,%lu,%s\n", gBwFrom, gBwTo, gBwAckMs ? static_cast<long>(gBwAckMs - gBwReqMs) : -1L,
-                gBwJoinedAll ? 1 : 0, static_cast<unsigned long>(gBwGapMax), now == WIFI_BW_HT40 ? "HT40" : "HT20");
+                gBwJoinedAll ? 1 : 0, static_cast<unsigned long>(gBwGapMax), now == kBw40 ? "HT40" : "HT20");
   if (gBwAckMs) gBw = gBwTo;
   gBwAckMs = 0;
 }
@@ -198,7 +202,7 @@ void setup() {
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
-  esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);  // the dongle starts at 20 MHz too
+  esp_wifi_set_bandwidth(WIFI_IF_STA, kBw20);  // the dongle starts at 20 MHz too
   WiFi.onEvent(onFtm, ARDUINO_EVENT_WIFI_FTM_REPORT);
   WiFi.begin(kSsid, kPass, kChannel);
   gUdp.begin(14561);

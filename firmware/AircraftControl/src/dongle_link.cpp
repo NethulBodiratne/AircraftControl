@@ -8,6 +8,10 @@
 #include <esp_idf_version.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
+// Channel widths: HT20 / HT40 (ESP-IDF renamed the constants WIFI_BW20 /
+// WIFI_BW40 in 5.x; both mean 1 and 2).
+static const wifi_bandwidth_t kBw20 = static_cast<wifi_bandwidth_t>(1);
+static const wifi_bandwidth_t kBw40 = static_cast<wifi_bandwidth_t>(2);
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,7 +40,7 @@ bool gCtlPending = false;
 
 void queueBw(int bw) {
   // Station capability first when going up; at once when going down.
-  esp_wifi_set_bandwidth(WIFI_IF_STA, bw ? WIFI_BW_HT40 : WIFI_BW_HT20);
+  esp_wifi_set_bandwidth(WIFI_IF_STA, bw ? kBw40 : kBw20);
   snprintf(gCtl, sizeof(gCtl), "$BW,%d,%u\n", bw ? 40 : 20, static_cast<unsigned>(gBw.seq()));
   gCtlPending = true;
 }
@@ -121,7 +125,7 @@ void begin(const char* pass) {
                         WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N | WIFI_PROTOCOL_LR);
   // Both ends start at 20 MHz (the ESP32-S3's default is 40); 40 MHz is
   // asked for only when the link and FTM allow it.
-  esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);
+  esp_wifi_set_bandwidth(WIFI_IF_STA, kBw20);
   WiFi.setAutoReconnect(true);
   // A fixed channel: reconnecting never scans away from ESP-NOW.
   WiFi.begin(kSsid, pass && pass[0] ? pass : "flyplane1", kChannel);
