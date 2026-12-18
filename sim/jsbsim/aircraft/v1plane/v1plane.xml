@@ -68,22 +68,22 @@
       <location unit="M"> <x> 0.275 </x> <y> -0.0955 </y> <z> -0.141 </z> </location>
       <static_friction> 0.8 </static_friction>
       <dynamic_friction> 0.6 </dynamic_friction>
-      <rolling_friction> 0.05 </rolling_friction>
+      <rolling_friction> 0.10 </rolling_friction>  <!-- short grass -->
       <spring_coeff unit="N/M"> 1640 </spring_coeff>
       <damping_coeff unit="N/M/SEC"> 10 </damping_coeff>
       <max_steer unit="DEG"> 0 </max_steer>
-      <brake_group> NONE </brake_group>
+      <brake_group> LEFT </brake_group>
       <retractable> 1 </retractable>
     </contact>
     <contact type="BOGEY" name="RIGHT_MAIN">
       <location unit="M"> <x> 0.275 </x> <y> 0.0955 </y> <z> -0.141 </z> </location>
       <static_friction> 0.8 </static_friction>
       <dynamic_friction> 0.6 </dynamic_friction>
-      <rolling_friction> 0.05 </rolling_friction>
+      <rolling_friction> 0.10 </rolling_friction>  <!-- short grass -->
       <spring_coeff unit="N/M"> 1640 </spring_coeff>
       <damping_coeff unit="N/M/SEC"> 10 </damping_coeff>
       <max_steer unit="DEG"> 0 </max_steer>
-      <brake_group> NONE </brake_group>
+      <brake_group> RIGHT </brake_group>
       <retractable> 1 </retractable>
     </contact>
     <!-- Fixed 15 mm tail wheel on a wire spring under the fin, steered with
@@ -92,7 +92,7 @@
       <location unit="M"> <x> 0.905 </x> <y> 0.0 </y> <z> -0.030 </z> </location>
       <static_friction> 0.8 </static_friction>
       <dynamic_friction> 0.6 </dynamic_friction>
-      <rolling_friction> 0.06 </rolling_friction>
+      <rolling_friction> 0.10 </rolling_friction>  <!-- short grass -->
       <spring_coeff unit="N/M"> 700 </spring_coeff>
       <damping_coeff unit="N/M/SEC"> 6 </damping_coeff>
       <max_steer unit="DEG"> 25 </max_steer>

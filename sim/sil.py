@@ -161,6 +161,13 @@ class Sensors:
         acc = [fdm["accelerations/a-pilot-x-ft_sec2"] * FT,
                fdm["accelerations/a-pilot-y-ft_sec2"] * FT,
                fdm["accelerations/a-pilot-z-ft_sec2"] * FT]
+        if fdm["forces/hold-down"] > 0.5:
+            # Held still on the ground (parked): JSBSim reports no
+            # acceleration then, but a resting accelerometer reads 1 g.
+            ph, th = fdm["attitude/phi-rad"], fdm["attitude/theta-rad"]
+            g = 9.80665
+            acc = [g * math.sin(th), -g * math.sin(ph) * math.cos(th), -g * math.cos(ph) * math.cos(th)]
+            gyro = [0.0, 0.0, 0.0]
         for i in range(3):
             frame.gyro[i] = gyro[i] + self.gyro_bias[i] + n(0, 0.003 + 0.02 * vib)
             frame.accel[i] = acc[i] + self.accel_bias[i] + n(0, 0.04 + 1.5 * vib)
@@ -556,6 +563,17 @@ def run(args):
             dt_c = dt_fdm * steps_per_ctrl
             motor_dead = failures.get("motor", 1e9) <= t
             fdm["fcs/throttle-cmd-norm"] = 0.0 if motor_dead else max(0.0, out.throttle)
+            # Grass holds a plane that is nearly still with the motor off
+            # (JSBSim's rolling friction alone lets a parked plane creep
+            # downwind): the main-wheel "brakes" stand in for that, only
+            # below walking pace. The flight code knows nothing of them.
+            hold = 1.0 if (fdm["velocities/vg-fps"] * FT < 0.5 and out.throttle < 0.05
+                           and fdm["gear/unit[0]/WOW"] > 0.5 and not out.armed) else 0.0
+            fdm["fcs/left-brake-cmd-norm"] = hold
+            fdm["fcs/right-brake-cmd-norm"] = hold
+            # Parked (disarmed, nearly still, motor off): it stays where it
+            # was put, as a real plane sitting in grass does.
+            fdm["forces/hold-down"] = hold
             # Reverse thrust: the propeller stops and turns backwards
             # (~0.3 s), then pushes about half as hard as forwards.
             want = 0.0
@@ -891,6 +909,8 @@ def build_parser():
     ap.add_argument("--log-rate", type=float, default=50.0)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--runway-heading", type=float, default=0.0)
+    ap.add_argument("--tailwind-takeoff", action="store_true",
+                    help="keep --runway-heading even with the wind from behind (otherwise the plane is turned round, as a pilot would)")
     ap.add_argument("--wind", type=float, default=0.0, help="m/s")
     ap.add_argument("--wind-dir", type=float, default=0.0,
                     help="deg, direction the wind blows FROM")
@@ -974,6 +994,13 @@ def finish_args(args):
         args.mass = AIRCRAFT[args.aircraft]["default_mass"]
     if args.airspeed:
         args.pitot_baro = False  # a differential sensor instead
+    # A pilot puts a tail-dragger down facing into or across the wind, never
+    # with the wind from behind (it lifts the tail and tips it onto its
+    # nose): turn it round on the same line when the wind would be behind.
+    if args.wind > 0 and not args.tailwind_takeoff:
+        rel = (args.wind_dir - args.runway_heading + 540.0) % 360.0 - 180.0
+        if abs(rel) > 90.0:
+            args.runway_heading = (args.runway_heading + 180.0) % 360.0
     return args
 
 
