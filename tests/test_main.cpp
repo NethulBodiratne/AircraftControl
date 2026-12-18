@@ -1834,6 +1834,14 @@ static void testRadioLink() {
     li.ftmScatter = NAN;
     const size_t n = tlm::encodeLnk(buf, sizeof(buf), st, li);
     CHECK(n > 0 && strncmp(buf, "$LNK,0,1,-78,", 13) == 0);
+    // Every field at its widest still fits one line.
+    st.time_ms = 4000000000u;
+    li.tier = 3; li.rssi = -100; li.lossPct = 100.0f; li.longRange = 1; li.ftmFrames = 64; li.ftmPeriodMs = 2000;
+    li.ftmReason = 15; li.ftmValidPct = 100.0f; li.ftmScatter = 12.75f; li.range = 1234.5f; li.rangeSrc = 3;
+    li.rangeAgeMs = 99999; li.bw = 40; li.bwReason = 12; li.bwSwitching = 1; li.dlState = 3; li.dlN = -1234.5f;
+    li.dlE = -1234.5f; li.dlSd = 123.4f; li.dlR0 = 150.5f; li.dlCands = 24; li.dlClusters = 12; li.dlLeadPct = 100.0f;
+    li.dlRechecks = 12; li.reach = 1000.0f; li.reachRange = 1234.0f; li.reachState = 3;
+    CHECK(tlm::encodeLnk(buf, sizeof(buf), st, li) > 0);
   }
   {
     FtmController f;
@@ -2018,7 +2026,48 @@ static void testRadioLink() {
   }
 }
 
+// FTM reach learned in flight (ftm_reach.h): three countable failures in a
+// row shrink it to 1.1 x the last good range (never under 40 m); successes
+// beyond 90 % grow it 10 % at a time up to the setting; "out" after 5 s
+// without a success while sessions fail.
+static void testFtmReach() {
+  printf("FTM reach\n");
+  FtmReach r;
+  r.reset(150.0f);
+  CHECK(!r.out(10000) && !r.any);
+  r.session(1000, true, 80.0f, true, 150.0f);
+  CHECK(r.any && r.reach == 150.0f);
+  CHECK(!r.session(1200, false, 0, true, 150.0f) && !r.session(1400, false, 0, true, 150.0f));
+  CHECK(r.session(1600, false, 0, true, 150.0f));  // third in a row
+  CHECK(fabsf(r.reach - 88.0f) < 0.01f);
+  CHECK(!r.out(5000) && r.out(6100));               // 5 s without a success
+  // Failures that are not about distance (link down) do not count.
+  FtmReach q;
+  q.reset(150.0f);
+  q.session(0, true, 100.0f, true, 150.0f);
+  for (int i = 0; i < 5; ++i) q.session(100 + i, false, 0, false, 150.0f);
+  CHECK(q.reach == 150.0f && !q.out(20000));
+  // A success in between resets the count.
+  q.session(200, false, 0, true, 150.0f);
+  q.session(300, false, 0, true, 150.0f);
+  q.session(400, true, 100.0f, true, 150.0f);
+  q.session(500, false, 0, true, 150.0f);
+  CHECK(q.reach == 150.0f);
+  // Grows back 10 % per success beyond 90 %, up to the setting.
+  r.session(7000, true, 85.0f, true, 150.0f);
+  CHECK(fabsf(r.reach - 96.8f) < 0.01f && !r.out(7100));
+  for (int i = 0; i < 20; ++i) r.session(8000 + i, true, 0.95f * r.reach, true, 150.0f);
+  CHECK(r.reach == 150.0f);
+  // Floor: 40 m.
+  FtmReach f;
+  f.reset(150.0f);
+  f.session(0, true, 10.0f, true, 150.0f);
+  for (int i = 0; i < 3; ++i) f.session(10 + i, false, 0, true, 150.0f);
+  CHECK(f.reach == 40.0f);
+}
+
 int main() {
+  testFtmReach();
   testRangeGeometry();
   testSensorManager();
   testTakeoffAndFbw();

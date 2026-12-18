@@ -31,7 +31,7 @@ sys.path.insert(0, HERE)
 
 import sil  # noqa: E402
 
-BASE = "--mission orbit --radio --no-pitot --rssi-p0 -30 --arm-at 30 --duration 200"
+BASE = "--mission orbit --radio --no-pitot --rssi-p0 -30 --arm-at 30 --duration 330"  # search up to 120 s
 # name, extra arguments, criteria
 #   lock:      must locate the dongle, within this many seconds of lift-off
 #              (without it, locating is optional: the plane then flies on
@@ -57,8 +57,12 @@ SCENARIOS = [
     # Hand-flown with a random pilot, then the ground station dies (laptop):
     # LNKWAIT climbs and heads for the take-off point whatever the dongle's
     # state.
-    ("link_lost_hand_flown", "--vio --manual 45-100 --pilot random --fail rc@70 --duration 240",
+    ("link_lost_hand_flown", "--vio --manual 45-100 --pilot random --fail rc@70 --duration 330",
      {"phase": "LNKWAIT", "dl_err": 25}),
+    # FTM reaches 90 m, not the 150 m set (ftm_reach_m): the plane must learn
+    # the shorter reach and still locate the dongle (placed within 80 m, so
+    # the ground ring is measured).
+    ("short_reach", "--vio --ftm-range 90", {"dl_err": 20, "rel_med": 25, "dmax": 80}),
 ]
 
 
@@ -147,7 +151,7 @@ def main():
           "'old' = the same flight with the dongle assumed at the take-off point.")
     print(f"\n{'scenario':22s} {'seed':>4s} {'dongle m':>8s} {'lock s':>6s} {'dl err':>6s} "
           f"{'rel med':>7s} {'rel max':>7s} {'home max':>8s} | {'old rel med':>11s} {'old rel max':>11s} "
-          f"{'old home max':>12s} | {'bw sw/fb':>8s} {'tainted':>7s}  result")
+          f"{'old home max':>12s} | {'bw sw/fb':>8s} {'tainted':>7s} {'out %':>5s} {'search':>6s}  result")
     for name, seed, baseline, dongle, res, problems in results:
         if baseline:
             continue
@@ -160,7 +164,8 @@ def main():
               f"{fmt(res.get('nav_max_err_m')):>8s} | "
               f"{fmt(b.get('rel_err_after_lock_med_m') if b else None):>11s} {fmt(b.get('rel_err_max_m') if b else None):>11s} "
               f"{fmt(b.get('nav_max_err_m') if b else None):>12s} | "
-              f"{res.get('bw_switches', 0):>3d}/{res.get('bw_fallbacks', 0):<4d} {res.get('ftm_tainted', 0):>7d}  "
+              f"{res.get('bw_switches', 0):>3d}/{res.get('bw_fallbacks', 0):<4d} {res.get('ftm_tainted', 0):>7d} "
+              f"{100 * res.get('out_of_reach_frac', 0):5.0f} {res.get('search_s', 0):6.0f}  "
               f"{'PASS' if ok else 'FAIL: ' + '; '.join(problems)}")
     if a.median:
         fails = 0
@@ -207,7 +212,20 @@ def main():
         return 0 if fails == 0 else 1
     n = sum(1 for r in results if not r[2])
     located = sum(1 for r in results if not r[2] and r[4].get("dl_lock_s") is not None)
+    own = [r for r in results if not r[2]]
+    outs = sorted(r[4].get("out_of_reach_frac", 0.0) for r in own)
     print(f"\nlocated in {located}/{n} flights; {n - fails}/{n} cold-start flights passed")
+    if outs:
+        circ = [r[4].get("circuit_out_of_reach_frac", 0.0) for r in own]
+        print(f"search/orbit beyond FTM's reach: mean {100 * sum(outs) / len(outs):.0f} %, "
+              f"median {100 * outs[len(outs) // 2]:.0f} %, worst {100 * outs[-1]:.0f} %; "
+              f"landing circuit (full downwind leg): mean {100 * sum(circ) / len(circ):.0f} %")
+        for name, _, _ in SCENARIOS:
+            fl = [r for r in own if r[0] == name]
+            if fl:
+                loc = sum(1 for r in fl if r[4].get("dl_lock_s") is not None)
+                print(f"  {name:22s} located {loc}/{len(fl)}, beyond reach mean "
+                      f"{100 * sum(r[4].get('out_of_reach_frac', 0.0) for r in fl) / len(fl):.0f} %")
     return 0 if fails == 0 else 1
 
 

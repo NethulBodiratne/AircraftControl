@@ -67,7 +67,9 @@ if (fs.existsSync(sample)) {
   check(!bt || !bt.ok || bt.margin < lt.margin, "a roll reversal costs time in the plan");
 }
 
-async function fly(mission, cal, opts, seconds) {
+// (above: extra commands sent with the mission, e.g. a height clear of the
+// field's 12-18 m trees for tests that are not about obstacles)
+async function fly(mission, cal, opts, seconds, above = []) {
   const phases = [], evts = []; let crash = null, last = {};
   const sim = await BrowserSim.create((line) => {
     const [t, d] = Protocol.parseLine(line);
@@ -80,7 +82,11 @@ async function fly(mission, cal, opts, seconds) {
   for (let i = 0; i < 20 * seconds && !done; i++) {
     sim.advance(0.05);
     if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++));
-    if (i === 60) { if (cal) sim.rx(Protocol.command("set cal_mask " + cal)); sim.rx(Protocol.command("mission " + mission)); }
+    if (i === 60) {
+      for (const c of above) sim.rx(Protocol.command(c));
+      if (cal) sim.rx(Protocol.command("set cal_mask " + cal));
+      sim.rx(Protocol.command("mission " + mission));
+    }
     if (i === 70) sim.rx(Protocol.command("arm yes"));
     if (crash) break;
     done = i > 200 && last.SYS && !last.SYS.armed && phases.includes("ROLLOUT");
@@ -137,7 +143,7 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
   const c = await fly(3, 0, {}, 200);
   check(!c.crash && c.phases.includes("CRUISE") && c.phases.includes("ROLLOUT") && !c.last.SYS.armed,
     "circuit: " + c.phases.join(">") + (c.crash ? " crash " + c.crash : ""));
-  const t = await fly(5, 15, { ailEffect: 0.5, elevEffect: 0.6, rollAsym: 0.004 }, 260);
+  const t = await fly(5, 15, { ailEffect: 0.5, elevEffect: 0.6, rollAsym: 0.004 }, 260, ["set target_alt_m 25"]);
   check(!t.crash && t.last.CAL && t.last.CAL.done === 15, "calibration flight completes: " + JSON.stringify(t.last.CAL));
   check(t.last.CAL && t.last.CAL.roll_ratio > 1.3 && t.last.CAL.pitch_ratio > 1.3, "weak controls detected (gains scaled up)");
   // manual take-over through the protocol, then hand back
@@ -208,7 +214,8 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
     let crash = null, st = {};
     const sim = await BrowserSim.create((l) => { const [t, d] = Protocol.parseLine(l); st[t] = d; }, (e) => { crash = e.text; });
     let hb = 0; const run = (s) => { for (let i = 0; i < s * 20; i++) { sim.advance(0.05); if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++)); } };
-    run(3); sim.rx(Protocol.command("set cal_mask 16")); sim.rx(Protocol.command("set cruise_obj 1")); run(0.5);
+    run(3); sim.rx(Protocol.command("set target_alt_m 25"));  // clear of the field's trees
+    sim.rx(Protocol.command("set cal_mask 16")); sim.rx(Protocol.command("set cruise_obj 1")); run(0.5);
     sim.rx(Protocol.command("mission 5")); run(0.5); sim.rx(Protocol.command("arm yes"));
     for (let i = 0; i < 260 && !(st.SYS && !st.SYS.armed && i > 30); i++) run(1);
     const s = st.SPD;
@@ -331,8 +338,9 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
   }
   {
     // main IMU freezes in flight: backup takes over, the flight goes on
+    // (no dongle search: the check is timed for the orbit)
     const r = await rig();
-    r.run(3); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(30);
+    r.run(3); r.cmd("set ftm_acquire_s 0"); r.cmd("set target_alt_m 25"); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(30);
     r.sim.setOptions({ fail: { imuFreeze: true } }); r.run(25);
     const ok = !r.crash && r.st.RED.imu_act === 2 && r.st.SYS.armed && /CRUISE|ORBIT/.test(r.st.SYS.phase) && (r.st.SYS.faults & (1 << 13)) &&
       r.evts.some((e) => /backup IMU/.test(e)) && Math.abs(r.st.ATT.roll - r.sim.ac.euler()[0] / D2R) < 5;
@@ -347,8 +355,9 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
   }
   {
     // static barometer fails in flight: the pitot barometer keeps the altitude
+    // (no dongle search: the check is timed for the orbit)
     const r = await rig();
-    r.run(3); r.cmd("set target_alt_m 25"); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(35);
+    r.run(3); r.cmd("set ftm_acquire_s 0"); r.cmd("set target_alt_m 25"); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(35);
     r.sim.setOptions({ fail: { baro: true } }); r.run(30);
     const h = -r.sim.ac.pos[2];
     check(!r.crash && r.st.RED.baro_src === 2 && /CRUISE|ORBIT|APPRCH|FLARE/.test(r.st.SYS.phase) && Math.abs(h - 25) < 6,

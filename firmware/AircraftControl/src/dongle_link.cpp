@@ -213,10 +213,15 @@ tlm::Profile service(uint32_t nowMs, fc::FlightController& fc, tlm::Profile base
         gPrevRange = range;
         const radio::FtmRange fr = radio::ftmToRange(gSessStartMs, gSessEndMs, static_cast<float>(gSessDistCm),
                                                      gSessValid, scatter == scatter && scatter < 5.0f ? scatter : 2.0f);
-        fc.pushRange(radio::ftmMeas(p, fr, gSessBw));
+        const fc::RangeMeas fm = radio::ftmMeas(p, fr, gSessBw);
+        fc.pushRange(fm);
+        fc.ftmSession(true, fm.range, true);
         gLastValidPct = gSessFrames ? 100.0f * gSessValid / gSessFrames : NAN;
         gLastScatter = scatter;
       }
+      // A failure says the plane may be out of FTM's reach only if the link
+      // itself is fine (dongle heard, not long range).
+      if (!ok) fc.ftmSession(false, 0.0f, gLq.heardWithin(nowMs, 500) && !gLrOn);
       gFtm.report(nowMs, ok, gSessFrames, ok ? gSessValid : 0, gSessEndMs - gSessStartMs, scatter, gSessBw);
     }
   }

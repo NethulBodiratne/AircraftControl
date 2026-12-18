@@ -41,7 +41,7 @@ AIRCRAFT_MESSAGES = {
            "blade_pct", "recording", "throttled", "mode"],
     "LNK": ["t_ms", "tier", "rssi", "loss", "lr", "ftm_run", "frames", "period_ms", "reason", "valid_pct",
             "scatter", "range", "range_src", "range_age_ms", "bw", "bw_reason", "bw_sw", "dl_st", "dl_n", "dl_e",
-            "dl_sd", "dl_r0", "dl_cands", "dl_clusters", "dl_lead", "dl_rechecks"],
+            "dl_sd", "dl_r0", "dl_cands", "dl_clusters", "dl_lead", "dl_rechecks", "reach", "reach_range", "reach_st"],
     "EVT": ["t_ms", "level", "text"],
     "ACK": ["cmd", "ok", "text"],
     # DLC (candidate dongle positions: t_ms, n, then n x north, east, weight
@@ -77,6 +77,7 @@ PHASES = {
     "LANDED": "Landed",
     "TUNE": "Calibrating in flight (racetrack)",
     "LNKWAIT": "LINK LOST while hand-flown: climbing, heading home, waiting",
+    "SEARCH": "Searching for the ground station (FTM ranging), then the mission",
 }
 
 # LNK message: link tier, FTM reason and range source names (docs/radio-link.md).

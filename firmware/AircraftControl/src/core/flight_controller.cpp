@@ -155,6 +155,7 @@ void FlightController::emit(EventId id, float value) {
 }
 
 void FlightController::setPhase(uint8_t phase) {
+  if (phase == FC_PHASE_ORBIT) handoffHome_ = false;
   if (phase == FC_PHASE_ROLLOUT && phase_ != FC_PHASE_ROLLOUT) {
     // after a landing: the landing heading; an aborted take-off: the runway's
     rolloutHdg_ = phase_ == FC_PHASE_TAKEOFF_ROLL ? headingRef_ : landHdg_;
@@ -189,7 +190,7 @@ bool FlightController::requestAvoid(int kind) {
   }
   const bool ok = armed_ && airborne_ && !manual_ && kind >= 1 && kind <= 3 &&
                   (phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_CRUISE ||
-                   phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE);
+                   phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE || phase_ == FC_PHASE_SEARCH);
   if (!ok) {
     emit(EV_AVOID_REFUSED, static_cast<float>(kind));
     return false;
@@ -209,7 +210,7 @@ void FlightController::applyAvoidance() {
   if (!avoidKind_) return;
   const bool stillOk = armed_ && airborne_ && !manual_ &&
                        (phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_CRUISE ||
-                        phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE);
+                        phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE || phase_ == FC_PHASE_SEARCH);
   if (!stillOk || static_cast<int32_t>(nowMs_ - avoidUntilMs_) >= 0) {
     avoidKind_ = 0;
     emit(EV_AVOID_DONE);
@@ -379,7 +380,8 @@ void FlightController::updateGear(const FcSensorFrame& s) {
   }
   // Up once clear of the ground in the climb or a holding pattern - unless
   // a retraction has already jammed this flight (then it stays down).
-  if ((phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE) &&
+  if ((phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE ||
+       phase_ == FC_PHASE_SEARCH) &&
       h > p_.gear_up_agl_m && !landingStarted_ && !gearJammed_)
     gearCmdDown_ = false;
   bool down;
@@ -472,6 +474,7 @@ bool FlightController::isFlyingPhase(uint8_t ph) const {
     case FC_PHASE_CRUISE:
     case FC_PHASE_ORBIT:
     case FC_PHASE_TUNE:
+    case FC_PHASE_SEARCH:
     case FC_PHASE_LINK_RECOVER:
     case FC_PHASE_APPROACH:
     case FC_PHASE_FLARE:
@@ -1059,6 +1062,7 @@ void FlightController::runSafetyChecks(const FcSensorFrame& s) {
   }
 #if FC_NAV
   checkFence();
+  updateReach();
 #endif
   if (manual_) return;
 
@@ -1240,6 +1244,239 @@ void FlightController::checkFence() {
 }
 #endif
 
+// After the climb, or after the dongle search: the selected mission.
+void FlightController::enterMission() {
+  if (mission_ == FC_MISSION_ORBIT) {
+    setPhase(FC_PHASE_ORBIT);
+  } else if (mission_ == FC_MISSION_TUNE) {
+    tuneTurning_ = false;
+    tuneHdg_ = headingRef_;
+    tuneLegMs_ = nowMs_;
+    setPhase(FC_PHASE_TUNE);
+  } else {
+    // Circuit: fly the downwind leg first, then land.
+    startLandingCircuit();
+  }
+}
+
+#if FC_NAV
+// Search when there is a dongle (an FTM session has succeeded this flight)
+// that is not located yet, and searching is allowed (ftm_acquire_s > 0).
+// Only before the orbit: the circuit and the tuning racetrack start from the
+// climb-out on the runway line, and after a search they would not (an
+// approach not lined up with the runway, a racetrack among the trees).
+bool FlightController::wantSearch() const {
+  const bool flightMission = mission_ == FC_MISSION_ORBIT;
+  return flightMission && p_.ftm_acquire_s > 0.0f && ftmReach_.any && nav_.out().dlState != DL_LOCKED;
+}
+
+// Clockwise circle of radius R round (cN, cE), as a bank command: the
+// track wanted is the tangent, turned in or out by the distance from the
+// circle (fully toward the centre 25 m+ outside); the bank is what that
+// circle needs at the ground speed now (v^2 / gR, faded out away from the
+// circle) plus hdg_kp x the ground-track error. At most 30 deg (roll_max_deg
+// if lower): at 20 deg a 50 m circle cannot be held downwind in 4 m/s.
+float FlightController::circleRoll(float cN, float cE, float R) const {
+  const NavOutput& no = nav_.out();
+  const float dN = no.pN - cN, dE = no.pE - cE;
+  const float d = sqrtf(dN * dN + dE * dE);
+  const float th = atan2f(dE, dN);
+  const float corr = clampf(atan2f(d - R, 25.0f), -0.5f * kPi, 0.5f * kPi);
+  const float chiWant = wrapPi(th + 0.5f * kPi + corr);
+  const float vg = sqrtf(no.vN * no.vN + no.vE * no.vE);
+  const float chi = vg > 3.0f ? atan2f(no.vE, no.vN) : att_.yaw();
+  const float ff = atan2f(vg * vg, kGravity * maxf(R, 10.0f)) * cosf(corr);
+  const float lim = minf(30.0f, p_.roll_max_deg) * kDegToRad;
+  return clampf(ff + p_.hdg_kp * wrapPi(chiWant - chi), -lim, lim);
+}
+
+// The centre of a circle of radius R that touches (n, e) and lies on the
+// circuit side (right of the take-off heading: the circuit turns right, and
+// that is the side kept clear of obstacles).
+void FlightController::sideCentre(float n, float e, float R, float* cN, float* cE) const {
+  *cN = n - R * sinf(headingRef_);
+  *cE = e + R * cosf(headingRef_);
+}
+
+// Where to loiter (the search, the orbit). Every circle lies on the circuit
+// side of the point it is about (sideCentre). 1 = a circle (*hdg is the bank
+// command, radius *R):
+// round the located dongle (orbit_r_m); before the lock, with VIO and a
+// ground ring, round the take-off point - in the search the largest circle
+// keeping a dongle anywhere on the ring within 70 % of the reach (at least
+// 40 m), in the orbit orbit_r_m if the ring is under 60 % of the reach.
+// 2 = the range band [search_rmin_m, search_rmax_frac x reach] steers
+// (*hdg). 0 = a plain constant-bank circle (inside the band, or no dongle).
+int8_t FlightController::loiter(float* hdg, float* R, bool search) {
+  const NavOutput& no = nav_.out();
+  *R = 0.0f;
+  if (!ftmReach_.any) return 0;  // no dongle this flight: the plain orbit
+  const float reach = ftmReach_.reach;
+  float cN, cE;
+  if (no.dlState == DL_LOCKED && no.mode != NAV_LOST) {
+    *R = p_.orbit_r_m;
+    sideCentre(no.dlN, no.dlE, *R, &cN, &cE);
+    *hdg = circleRoll(cN, cE, *R);
+    return 1;
+  }
+  if (no.mode == NAV_VIO && no.dlR0 > 0.0f) {
+    if (search) {
+      // The circle touches the take-off point and lies on the circuit
+      // side: its far side is 2R from the take-off point, so a dongle
+      // anywhere on the ring stays within 70 % of the reach if 2R + r0 is.
+      const float dz = alt_.altitude() - p_.anchor_up_m;
+      const float slant = 0.7f * reach;
+      const float horiz = slant > absf(dz) ? sqrtf(slant * slant - dz * dz) : 0.0f;
+      *R = 0.5f * (horiz - no.dlR0);
+      if (*R < 40.0f) *R = 0.0f;
+    } else if (no.dlR0 < 0.6f * reach) {
+      *R = p_.orbit_r_m;
+    }
+    if (*R > 0.0f) {
+      sideCentre(0.0f, 0.0f, *R, &cN, &cE);
+      *hdg = circleRoll(cN, cE, *R);
+      return 1;
+    }
+  }
+  // Range band: circle while inside; close in by the range rate above it;
+  // fly straight out below it.
+  float r;
+  const float rMax = p_.search_rmax_frac * reach;
+  const float rMin = minf(p_.search_rmin_m, 0.5f * rMax);
+  if (ftmReach_.fresh(nowMs_, &r)) {
+    if (searchBand_ == 0 && r > rMax) searchBand_ = 1;
+    else if (searchBand_ == 1 && r < 0.5f * (rMin + rMax)) searchBand_ = 0;
+    else if (searchBand_ == 0 && r < rMin) {
+      searchBand_ = 2;
+      searchHold_ = att_.yaw();
+    } else if (searchBand_ == 2 && r > rMin + 10.0f) searchBand_ = 0;
+  }
+  if (searchBand_ == 1 && rateValid_ && no.measAgeMs < 3000u) {
+    *hdg = rateRangeRate_ < -1.0f ? att_.yaw() : wrapPi(att_.yaw() + 1.0f);
+    return 2;
+  }
+  if (searchBand_ == 2) {
+    *hdg = searchHold_;
+    return 2;
+  }
+  return 0;
+}
+
+void FlightController::ftmSession(bool ok, float range, bool countable) {
+  if (ftmReach_.session(nowMs_, ok, range, countable && airborne_, p_.ftm_reach_m))
+    emit(EV_REACH_SHORT, ftmReach_.reach);
+}
+
+// The range judged against the reach (slant): to the located dongle, else
+// the last FTM range (at most 5 s old). Out of reach (sessions failing, none
+// good for 5 s) counts as beyond it. Turn back past 80 %, resume under 60 %.
+void FlightController::updateReach() {
+  const NavOutput& no = nav_.out();
+  if (ftmReach_.reach > p_.ftm_reach_m) ftmReach_.reach = p_.ftm_reach_m;
+  float r = 0.0f;
+  bool have = false;
+  if (no.dlState == DL_LOCKED && no.dlHoriz >= 0.0f) {
+    const float dz = alt_.altitude() - p_.anchor_up_m;
+    r = sqrtf(no.dlHoriz * no.dlHoriz + dz * dz);
+    have = true;
+  } else {
+    have = ftmReach_.fresh(nowMs_, &r);
+  }
+  reachRange_ = have ? r : 0.0f;
+  reachOut_ = airborne_ && ftmReach_.out(nowMs_);
+  if (!armed_ || !airborne_) {
+    reachBack_ = false;
+    return;
+  }
+  const float reach = ftmReach_.reach;
+  if (!reachBack_) {
+    if ((reachOut_ || (have && r > 0.8f * reach))) {
+      reachBack_ = true;
+      const bool autonomous = phase_ == FC_PHASE_SEARCH || phase_ == FC_PHASE_ORBIT ||
+                              phase_ == FC_PHASE_CRUISE || phase_ == FC_PHASE_TUNE;
+      if (autonomous && !manualWasActive_) emit(EV_REACH_BACK, have ? r : reach);
+    }
+  } else if (!reachOut_ && have && r < 0.6f * reach) {
+    reachBack_ = false;
+  } else if (!reachOut_ && no.dlState != DL_LOCKED && have && r < 0.8f * reach && nearTakeoff() &&
+             (no.mode == NAV_VIO || no.mode == NAV_DEADRECKON)) {
+    // Before the lock, circling the take-off point with ranges arriving:
+    // the search (or the orbit's band) takes over again.
+    reachBack_ = false;
+  }
+}
+
+// Which way is back into reach (1 = *v a heading, 2 = *v a bank command,
+// 0 = nothing usable). The located dongle. Before the lock: the locator's
+// leading guess once it holds half the weight, while FTM ranges arrive
+// (out of reach nothing would correct a wrong one - a mirror image - and
+// the plane could chase it); else, with a position (VIO or dead
+// reckoning), the take-off point - FTM reached the dongle from there on the
+// ground - circling it (orbit_r_m) once there; with no position at all,
+// the range rate.
+int8_t FlightController::reachSteer(float* v) const {
+  const NavOutput& no = nav_.out();
+  float rf;
+  const bool ftmFresh = ftmReach_.fresh(nowMs_, &rf);
+  float cN, cE;
+  if (no.mode != NAV_LOST && no.dlState == DL_LOCKED) {
+    sideCentre(no.dlN, no.dlE, p_.orbit_r_m, &cN, &cE);   // the orbit's circle
+    *v = atan2f(cE - no.pE, cN - no.pN);
+    return 1;
+  }
+  if (no.mode != NAV_LOST && no.dlState == DL_ACQUIRE && no.dlLeadW >= 0.5f && ftmFresh) {
+    *v = atan2f(no.dlE - no.pE, no.dlN - no.pN);
+    return 1;
+  }
+  if (no.mode == NAV_VIO || no.mode == NAV_DEADRECKON) {
+    fallbackCentre(&cN, &cE);
+    if (nearTakeoff()) {
+      *v = circleRoll(cN, cE, p_.orbit_r_m);
+      return 2;
+    }
+    *v = atan2f(cE - no.pE, cN - no.pN);
+    return 1;
+  }
+  if (rateValid_ && no.measAgeMs < 3000u) {
+    *v = rateRangeRate_ < -1.0f ? att_.yaw() : wrapPi(att_.yaw() + 1.0f);
+    return 1;
+  }
+  return 0;
+}
+
+// The out-of-reach fallback's circle (orbit_r_m) by the take-off point: on
+// the circuit side while the ground ring is under half the reach (a dongle
+// anywhere on it is then still in reach of that circle) or there is no ring
+// (nothing says the dongle is on the far side), else centred on the take-off
+// point (a far-side dongle 150 m out was beyond reach of an offset circle and
+// never located).
+void FlightController::fallbackCentre(float* cN, float* cE) const {
+  const NavOutput& no = nav_.out();
+  if (no.dlR0 < 0.5f * ftmReach_.reach) {
+    sideCentre(0.0f, 0.0f, p_.orbit_r_m, cN, cE);
+  } else {
+    *cN = 0.0f;
+    *cE = 0.0f;
+  }
+}
+
+// Near the out-of-reach fallback's circle.
+bool FlightController::nearTakeoff() const {
+  const NavOutput& no = nav_.out();
+  float cN, cE;
+  fallbackCentre(&cN, &cE);
+  const float lim = p_.orbit_r_m + 15.0f;
+  return sqf(no.pN - cN) + sqf(no.pE - cE) < lim * lim;
+}
+
+void FlightController::applySteer(int8_t kind, float v) {
+  useHeading_ = kind == 1;
+  if (kind == 1) hdgSp_ = v;
+  else if (kind == 2) rollSp_ = v;
+  else rollSp_ = p_.orbit_bank_deg * kDegToRad;
+}
+#endif
+
 bool FlightController::homeHeading(float* hdg) const {
 #if FC_NAV
   const NavOutput& no = nav_.out();
@@ -1278,6 +1515,40 @@ void FlightController::checkHoming(bool homing) {
 #if FC_NAV
   const NavOutput& no = nav_.out();
   if (no.mode == NAV_VIO) homeDoubt_ = false;
+  if (!homing) {
+    homeWindSet_ = false;
+    boundSinceMs_ = 0;
+  } else if (no.mode != NAV_VIO && !homeDoubt_) {
+    // Without VIO: the wind estimate jumping while homing means the filter
+    // is explaining something else (a wrong bearing) as wind - stop.
+    if (!homeWindSet_) {
+      homeWindSet_ = true;
+      homeWindN_ = no.wN;
+      homeWindE_ = no.wE;
+    } else if (sqf(no.wN - homeWindN_) + sqf(no.wE - homeWindE_) > sqf(3.0f)) {
+      homeDoubt_ = true;
+      emit(EV_HOME_DOUBT);
+    }
+    // A lower bound ("at least this far": link lost, weak signal) staying
+    // more than 20 % beyond the range the estimate expects for 15 s: the
+    // estimate is wrong - stop.
+    if (!homeDoubt_) {
+      const float dz = st_.altitude_m - p_.anchor_up_m;
+      const float d = sqrtf(no.pN * no.pN + no.pE * no.pE);
+      const float expect = no.dlState == DL_LOCKED
+                               ? sqrtf(sqf(no.pN - no.dlN) + sqf(no.pE - no.dlE) + dz * dz)
+                               : d + no.dlR0;
+      const bool above = no.measSrc == 3 && no.measAgeMs < 5000u && no.measRange > 1.2f * expect;
+      if (!above) {
+        boundSinceMs_ = 0;
+      } else if (!boundSinceMs_) {
+        boundSinceMs_ = nowMs_ ? nowMs_ : 1;
+      } else if (nowMs_ - boundSinceMs_ >= 15000u) {
+        homeDoubt_ = true;
+        emit(EV_HOME_DOUBT);
+      }
+    }
+  }
   const bool fresh = no.measRange > 0.0f && no.measAgeMs < 5000u;
   if (!homing || !fresh) {
     homeCheckMs_ = 0;
@@ -1371,6 +1642,13 @@ void FlightController::startLandingCircuit() {
 }
 
 void FlightController::disarm() {
+#if FC_NAV
+  // Cold start every flight: the reach is learned again.
+  ftmReach_.reset(p_.ftm_reach_m);
+  reachBack_ = reachOut_ = false;
+  reachRange_ = 0.0f;
+  searchMode_ = -1;
+#endif
   glideForced_ = false;
   gearRetries_ = 0;
   gearCmdDown_ = gearPilotDown_ = true;
@@ -1396,7 +1674,7 @@ void FlightController::disarm() {
 void FlightController::checkCrash(const FcSensorFrame& s) {
   const bool flyingPhase = phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_CRUISE ||
                            phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE ||
-                           phase_ == FC_PHASE_LINK_RECOVER ||
+                           phase_ == FC_PHASE_LINK_RECOVER || phase_ == FC_PHASE_SEARCH ||
                            phase_ == FC_PHASE_APPROACH || phase_ == FC_PHASE_RECOVERY ||
                            phase_ == FC_PHASE_EMERGENCY_LAND || phase_ == FC_PHASE_GLIDE_FAILSAFE ||
                            phase_ == FC_PHASE_MANUAL;
@@ -1870,19 +2148,59 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       pitchMinLim_ = 0.0f;  // never point the nose down in the climb-out
       thrTarget_ = p_.thr_climb;
       if (alt >= p_.target_alt_m - 0.5f) {
-        if (mission_ == FC_MISSION_ORBIT) {
-          setPhase(FC_PHASE_ORBIT);
-        } else if (mission_ == FC_MISSION_TUNE) {
-          tuneTurning_ = false;
-          tuneHdg_ = headingRef_;
-          tuneLegMs_ = nowMs_;
-          setPhase(FC_PHASE_TUNE);
-        } else {
-          // Circuit: fly the downwind leg first, then land.
-          startLandingCircuit();
+#if FC_NAV
+        // The ground dongle not located yet: search for it first.
+        if (wantSearch()) {
+          searchMode_ = -1;
+          searchBand_ = 0;
+          setPhase(FC_PHASE_SEARCH);
+          break;
         }
+#endif
+        enterMission();
       }
       break;
+
+#if FC_NAV
+    case FC_PHASE_SEARCH: {
+      // Fly where FTM ranges can locate the ground dongle: a circle round
+      // the take-off point when VIO holds the position and the circle fits
+      // the reach, else hold the measured range in a band. Ends on the lock
+      // or after ftm_acquire_s; the mission follows either way.
+      controlsActive_ = true;
+      yawMode_ = YAW_DAMPER;
+      useAlt_ = true;
+      altSp_ = minf(maxf(p_.target_alt_m, p_.search_alt_m), p_.max_alt_m - 1.0f);
+      useSpeed_ = airspeedHealthy_;
+      thrTarget_ = p_.thr_cruise + 0.05f;
+      const NavOutput& no = nav_.out();
+      const bool located = no.dlState == DL_LOCKED;
+      if (located || tp >= p_.ftm_acquire_s) {
+        emit(EV_SEARCH_DONE, located ? 1.0f : 0.0f);
+        enterMission();
+        break;
+      }
+      float h, R;
+      const int8_t mode = loiter(&h, &R, true);
+      if (mode != searchMode_) {
+        searchMode_ = mode;
+        emit(EV_SEARCH, mode == 1 ? R : 0.0f);
+      }
+      int8_t k;
+      if (reachBack_ && (k = reachSteer(&h)) != 0) {
+        applySteer(k, h);
+      } else if (mode == 1) {
+        useHeading_ = false;
+        rollSp_ = h;
+      } else if (mode == 2) {
+        useHeading_ = true;
+        hdgSp_ = h;
+      } else {
+        rollSp_ = p_.orbit_bank_deg * kDegToRad;
+      }
+      break;
+    }
+#endif
 
     case FC_PHASE_ORBIT: {
       controlsActive_ = true;
@@ -1894,14 +2212,48 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       // point instead of where the pilot let go.
       float home;
       // At most a minute: a position that is wrong must not lead it away.
-      const bool homing = manualWasActive_ && tp < 60.0f && homeHeading(&home);
+#if FC_NAV
+      // Home reached once (within link_home_r_m + 10 m): no more homing in
+      // this orbit - flying "home" again after passing over it turned into
+      // a U-turn out of the fence and back, over and over.
+      if (manualWasActive_ && tp < 60.0f) {
+        const NavOutput& no = nav_.out();
+        const bool posOk = no.mode == NAV_VIO || no.mode == NAV_DEADRECKON;
+        if (posOk && no.pN * no.pN + no.pE * no.pE < sqf(p_.link_home_r_m + 10.0f)) handoffHome_ = true;
+      }
+#endif
+      const bool homing = manualWasActive_ && !handoffHome_ && tp < 60.0f && homeHeading(&home);
       checkHoming(homing);
+      float back, R;
+      int8_t lm = 0;
+      (void)lm;
+      // The mission's orbit, or the hand-off orbit once home (its homing
+      // minute over or not needed) with the position trusted: circle the
+      // located dongle and stay within FTM reach like any autonomous orbit.
+      const bool autoOrbit = !manualWasActive_ || (!homeDoubt_ && (handoffHome_ || tp >= 60.0f));
+      (void)autoOrbit;
       if (homing) {
         useHeading_ = true;
         hdgSp_ = home;
+#if FC_NAV
+      } else if (autoOrbit && reachBack_ && (lm = reachSteer(&back)) != 0) {
+        // Near the edge of FTM ranging: fly back into reach first.
+        applySteer(lm, back);
+      } else if (autoOrbit && (lm = loiter(&back, &R, false)) >= 1) {
+        // A circle round the located dongle (or the take-off point), or the
+        // range band: stays where FTM keeps correcting the position. The
+        // mission's orbit flies it at least search_alt_m up (it sweeps a
+        // wider area than the old drifting orbit: clear of trees).
+        useHeading_ = lm == 2;
+        if (lm == 2) hdgSp_ = back;
+        else rollSp_ = back;
+        if (!manualWasActive_) altSp_ = minf(maxf(p_.target_alt_m, p_.search_alt_m), p_.max_alt_m - 1.0f);
+#endif
       } else {
         rollSp_ = p_.orbit_bank_deg * kDegToRad;
       }
+      (void)back;
+      (void)R;
       useSpeed_ = airspeedHealthy_;
       thrTarget_ = p_.thr_cruise + 0.05f;
       if (tp >= p_.orbit_time_s) missionTimeUp_ = true;
@@ -1912,10 +2264,15 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
           // more), else where it is (position unknown).
           if (!homing) enterEmergencyLand();
         } else {
-          // Leave the orbit when pointing downwind (reciprocal heading).
+          // Leave the orbit when pointing downwind (reciprocal heading) -
+          // once back within FTM reach if it was turning back.
           chooseLandingHeading();
           const float err = wrapPi(landHdg_ + kPi - att_.yaw());
-          if (absf(err) < 10.0f * kDegToRad) {
+          bool backInReach = true;
+#if FC_NAV
+          backInReach = !reachBack_;
+#endif
+          if (absf(err) < 10.0f * kDegToRad && backInReach) {
             leg_ = LEG_DOWNWIND;
             legStartMs_ = nowMs_;
             setPhase(FC_PHASE_CRUISE);
@@ -2005,6 +2362,9 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
           tuneLegMs_ = nowMs_;
         }
       } else if (legT >= legS && !cal_.testRunning()) {
+        // (Not limited by FTM reach: the racetrack, like the circuit, stays
+        // on the runway line - moved back into reach, the landing circuit
+        // after it started elsewhere and clipped a tree.)
         tuneTurning_ = true;
         tuneHdg_ = wrapPi(tuneHdg_ + kPi);
         tuneLegMs_ = nowMs_;
@@ -2054,6 +2414,9 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
         hdgSp_ = wrapPi(landHdg_ + kPi);
         const float legLen = missionTimeUp_ ? minf(p_.cruise_time_s, 8.0f)
                                             : p_.cruise_time_s;
+        // (The full leg even beyond FTM reach: the approach is flown from
+        // where the final turn ends, and a shorter leg put the touchdown
+        // 220-270 m down the runway line.)
         if (legT >= legLen) {
           leg_ = LEG_TURN_FINAL;
           legStartMs_ = nowMs_;
@@ -2226,7 +2589,7 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
           uint8_t next = phaseBeforeUpset_;
           if (next == FC_PHASE_FLARE) next = FC_PHASE_APPROACH;
           if (next == FC_PHASE_CLIMB || next == FC_PHASE_CRUISE ||
-              next == FC_PHASE_ORBIT || next == FC_PHASE_TUNE ||
+              next == FC_PHASE_ORBIT || next == FC_PHASE_TUNE || next == FC_PHASE_SEARCH ||
               next == FC_PHASE_LINK_RECOVER || next == FC_PHASE_APPROACH ||
               next == FC_PHASE_EMERGENCY_LAND) {
             if (next == FC_PHASE_CRUISE) legStartMs_ = nowMs_;
@@ -2529,7 +2892,7 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
   // the throttle goes to climb power whatever was asked, manual included.
   const bool poweredPhase = phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_CRUISE ||
                             phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE ||
-                            phase_ == FC_PHASE_LINK_RECOVER ||
+                            phase_ == FC_PHASE_LINK_RECOVER || phase_ == FC_PHASE_SEARCH ||
                             (phase_ == FC_PHASE_MANUAL && fbwCmd_.stabilized);
   if (poweredPhase && airborne_ && airspeedHealthy_ && !motorOffLanding &&
       airspeed_ < 1.1f * tk_.speeds.vs * sqrtf(1.0f / maxf(cosf(att_.roll()), 0.5f))) {

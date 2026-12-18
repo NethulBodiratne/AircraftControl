@@ -528,6 +528,7 @@ def run(args):
                     radio_rows["baseline_set"] = True
                 if not out.armed:
                     radio_rows["baseline_set"] = False
+                radio_rows["slant"] = slant
                 rssi_mean = args.rssi_p0 - 10.0 * 2.2 * math.log10(max(slant, 1.0))
                 radio_heard, radio_lr = core.radio_step(int(t * 1000) + 1, slant, rssi_mean,
                                                         math.radians(fdm["attitude/phi-deg"]))
@@ -639,7 +640,9 @@ def run(args):
                 if args.radio:
                     ri = core.radio_info()
                     rows[-1].update({k: ri[k] for k in ("dl_state", "dl_n", "dl_e", "dl_sd", "dl_r0", "dl_cands",
-                                                         "dl_clusters", "dl_lead", "dl_rechecks", "bw", "bw_reason")})
+                                                         "dl_clusters", "dl_lead", "dl_rechecks", "bw", "bw_reason",
+                                                         "reach", "reach_range", "reach_st")})
+                    rows[-1]["slant_true"] = radio_rows.get("slant", 0.0)
                     if st.airborne and radio_rows["liftoff_t"] is None:
                         radio_rows["liftoff_t"] = t
                     if ri["dl_state"] == 3 and radio_rows["lock_t"] is None and st.airborne:
@@ -721,7 +724,7 @@ def run(args):
     core.close()
     end_n = rows[-1]["north_m"] if rows else 0.0
     end_e = rows[-1]["east_m"] if rows else 0.0
-    air = [r for r in rows if r["phase"] in ("CLIMB", "CRUISE", "ORBIT", "TUNE",
+    air = [r for r in rows if r["phase"] in ("CLIMB", "CRUISE", "ORBIT", "TUNE", "SEARCH",
                                              "APPRCH", "EMLAND", "RECOVER", "LNKWAIT")]
     def worst(key_a, key_b, wrap=False):
         m = 0.0
@@ -759,6 +762,17 @@ def run(args):
                        "dl_state_end": int(ri["dl_state"]), "dl_rechecks": int(ri["dl_rechecks"]),
                        "bw_switches": int(ri["bw_switches"]), "bw_fallbacks": int(ri["bw_fallbacks"]),
                        "ftm_tainted": int(ri["sessions_tainted"]), "dongle_true": list(dongle_ne)})
+        # Autonomous flight beyond the simulator's true FTM reach (staying
+        # within reach: search, orbit, tuning), the landing circuit's
+        # downwind leg (flown in full, beyond reach if need be) apart, and
+        # time spent searching.
+        def beyond(phases):
+            rs = [r for r in rows if r["phase"] in phases and "slant_true" in r]
+            return sum(1 for r in rs if r["slant_true"] > args.ftm_range) / len(rs) if rs else 0.0
+        result["out_of_reach_frac"] = beyond(("SEARCH", "ORBIT", "TUNE"))
+        result["circuit_out_of_reach_frac"] = beyond(("CRUISE",))
+        srch = [float(r["t"]) for r in rows if r["phase"] == "SEARCH"]
+        result["search_s"] = (srch[-1] - srch[0]) if srch else 0.0
     if pi or args.radio:
         # Navigation is in the flight software's own heading frame (compass
         # or gyro). Compare it with the truth turned by the mean heading

@@ -126,6 +126,10 @@ struct LnkInfo {
   uint8_t dlCands, dlClusters;
   float dlLeadPct;     // weight of the leading cluster, %
   uint8_t dlRechecks;
+  // Staying within FTM's reach (ftm_reach.h)
+  float reach;         // m, FTM reach now
+  float reachRange;    // m, the range judged against it (0 = none)
+  uint8_t reachState;  // bit 0 turning back, bit 1 out of reach
 };
 // Copies the navigation's dongle fields into an LnkInfo.
 template <class Nav>
@@ -139,6 +143,14 @@ inline void fillDongle(LnkInfo& li, const Nav& n) {
   li.dlClusters = n.dlClusters;
   li.dlLeadPct = n.dlLeadW * 100.0f;
   li.dlRechecks = n.dlRechecks;
+}
+// Copies the flight controller's FTM-reach fields into an LnkInfo.
+template <class Fc>
+inline void fillReach(LnkInfo& li, const Fc& fc) {
+  const auto ri = fc.reachInfo();
+  li.reach = ri.reach;
+  li.reachRange = ri.range;
+  li.reachState = ri.state;
 }
 // Candidate dongle positions while the bearing is unresolved (DLC
 // message): up to kDlcMax, strongest first.

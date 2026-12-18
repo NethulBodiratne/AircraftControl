@@ -23,8 +23,9 @@ const PHASES = {
   MANUAL: ["Manual control", "A pilot is flying"], LANDED: ["Landed", ""],
   TUNE: ["Calibrating in flight", "Racetrack while learning trims and gains"],
   LNKWAIT: ["LINK LOST - WAITING", "Climbing and flying home; take control again, or it circles and lands"],
+  SEARCH: ["Searching", "Circling where FTM ranging can locate the ground station; the mission follows"],
 };
-const FLYING = new Set(["TOROLL", "CLIMB", "CRUISE", "ORBIT", "TUNE", "APPRCH", "FLARE", "RECOVER", "EMLAND", "GLIDEFS", "MANUAL", "LNKWAIT"]);
+const FLYING = new Set(["TOROLL", "CLIMB", "CRUISE", "ORBIT", "TUNE", "APPRCH", "FLARE", "RECOVER", "EMLAND", "GLIDEFS", "MANUAL", "LNKWAIT", "SEARCH"]);
 const MISSIONS = ["None (bench)", "Calibrate", "Taxi", "Circuit", "Orbit", "Calibrate in flight"];
 const FAULTS = [
   ["IMU", "IMU failed or not responding", "crit"],

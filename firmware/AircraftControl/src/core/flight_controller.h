@@ -22,6 +22,7 @@
 #include "pid.h"
 #include "sensor_manager.h"
 #include "fly_by_wire.h"
+#include "ftm_reach.h"
 #include "takeoff_perf.h"
 
 namespace fc {
@@ -135,6 +136,15 @@ class FlightController {
   // A radio range to the ground dongle (FTM session, or an RSSI median),
   // applied in the next navigation step.
   void pushRange(const RangeMeas& m) { nav_.addRange(m); }
+  // Every finished FTM session, good or not (ftm_reach.h): ok with its slant
+  // range, or a failure; countable = the link itself was fine (dongle heard
+  // in the last 0.5 s, not long-range mode, no width change).
+  void ftmSession(bool ok, float range, bool countable);
+  // For telemetry: the FTM reach now, the range judged against it (0 =
+  // none), state bit 0 = turning back, bit 1 = out of reach (sessions
+  // failing).
+  struct ReachInfo { float reach, range; uint8_t state; };
+  ReachInfo reachInfo() const { return ReachInfo{ftmReach_.reach, reachRange_, static_cast<uint8_t>((reachBack_ ? 1 : 0) | (reachOut_ ? 2 : 0))}; }
 #endif
 
   // The sensor readings the controller actually used last cycle (after the
@@ -181,6 +191,10 @@ class FlightController {
   uint32_t homeCheckMs_ = 0;
   float homeCheckRange_ = 0.0f;
   bool homeDoubt_ = false;
+  bool handoffHome_ = false;     // hand-off orbit: home reached once
+  bool homeWindSet_ = false;     // wind when homing started (no VIO)
+  float homeWindN_ = 0.0f, homeWindE_ = 0.0f;
+  uint32_t boundSinceMs_ = 0;    // a lower bound beyond the estimate since
   // Geofence and homing helpers
   uint32_t fenceSinceMs_ = 0;
   bool fenceReturn_ = false;     // LINK_RECOVER phase flown because of the fence
@@ -368,7 +382,26 @@ class FlightController {
   uint8_t navModePrev_ = NAV_OFF;
   void runNav(float dt);
   bool vioHeightUsable() const;
+  // Staying within FTM reach in autonomous flight (search, orbit, circuit,
+  // tune): turn back past 80 % of the reach, resume under 60 %.
+  FtmReach ftmReach_;
+  bool reachBack_ = false, reachOut_ = false;
+  float reachRange_ = 0.0f;
+  void updateReach();
+  int8_t reachSteer(float* v) const;
+  bool nearTakeoff() const;
+  void fallbackCentre(float* cN, float* cE) const;
+  void applySteer(int8_t kind, float v);
+  float circleRoll(float cN, float cE, float R) const;
+  int8_t loiter(float* hdg, float* R, bool search);
+  void sideCentre(float n, float e, float R, float* cN, float* cE) const;
+  // The dongle search (SEARCH phase)
+  bool wantSearch() const;
+  int8_t searchMode_ = -1;      // -1 not started, 0 range band, 1 circle
+  uint8_t searchBand_ = 0;      // band: 0 circling, 1 closing in, 2 opening out
+  float searchHold_ = 0.0f;     // heading held while opening out
 #endif
+  void enterMission();          // after the climb (or the search): orbit, tune or circuit
 
   FcStatus st_;
 };

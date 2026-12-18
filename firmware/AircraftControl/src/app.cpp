@@ -768,6 +768,7 @@ void pollTelemetry() {
     case tlm::MSG_LNK: {
       tlm::LnkInfo li;
       dongle::fillLnk(li, gFc.nav(), ms);
+      tlm::fillReach(li, gFc);
       n = tlm::encodeLnk(buf, sizeof(buf), s, li);
       break;
     }

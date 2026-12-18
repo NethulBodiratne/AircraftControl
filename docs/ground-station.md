@@ -222,6 +222,15 @@ milliseconds of delay and drops out at the edge of its range (50–150 m), so
 fly by hand close in. If an RC receiver is ever fitted, it always has
 priority over the screen.
 
+**FTM ranging reach while flying by hand.** The plane does not limit you,
+but the warnings do: a caution "Near the edge of FTM ranging" past 80 % of
+the reach the plane has measured this flight, and "OUT OF FTM RANGING REACH
+— fly back toward the ground station" beyond it (ranging stops there, so the
+position is no longer corrected). In autonomous flight it turns back by
+itself, and after the climb it first searches for the ground station (phase
+**SEARCH**, "Searching") before the mission; see
+[radio-link.md](radio-link.md#searching-for-the-dongle-and-staying-within-ftm-reach).
+
 **Link lost while flying by hand (LNKWAIT).** If the ground station's frames
 stop for 1 s while you are flying, the plane does not land at once any more.
 It climbs to at least `link_alt_m` (15 m), flies towards the take-off point

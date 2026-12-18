@@ -390,7 +390,7 @@ bool NavFilter::histAt(uint32_t t, Hist* h) const {
 }
 
 bool NavFilter::update(int m, const float* z, const float* hx, const float (*H)[N], const float* R,
-                       float gate, int angleRow) {
+                       float gate, int angleRow, uint16_t only) {
   float y[2];
   for (int r = 0; r < m; ++r) {
     y[r] = z[r] - hx[r];
@@ -437,7 +437,7 @@ bool NavFilter::update(int m, const float* z, const float* hx, const float (*H)[
     for (int r = 0; r < m; ++r) {
       float acc = 0.0f;
       for (int q = 0; q < m; ++q) acc += PHt[i][q] * Si[q][r];
-      K[i][r] = acc;
+      K[i][r] = (only & (1u << i)) ? acc : 0.0f;
     }
   for (int i = 0; i < N; ++i)
     for (int r = 0; r < m; ++r) x_[i] += K[i][r] * y[r];
@@ -678,7 +678,11 @@ uint8_t NavFilter::processRange(const RangeMeas& r, const NavInputs& in, float* 
     H[0][AN] = -dN / rs;
     H[0][AE] = -dE / rs;
     Rv[0] = sqf(0.2f * atLeast);
-    if (update(1, z, hx, H, Rv, 0.0f)) {
+    // Position (and the dongle) only: a bound says where the plane is not,
+    // nothing about the wind or the airspeed. Letting it move the wind once
+    // turned a wrong bearing into a 15 m/s "wind" that froze the estimate
+    // while the plane flew away from home.
+    if (update(1, z, hx, H, Rv, 0.0f, -1, (1u << PN) | (1u << PE) | (1u << AN) | (1u << AE))) {
       lastRangeMs_ = in.nowUs / 1000u;
       out_.range = atLeast;
       out_.rangeSrc = 3;
@@ -1171,6 +1175,18 @@ void NavFilter::step(const NavInputs& in) {
     const float z[1] = {in.airspeed};
     const float hx[1] = {x_[VA]};
     update(1, z, hx, H, R, 25.0f);
+  }
+  // Without VIO nothing measures the wind directly: an estimate above
+  // 10 m/s is the filter explaining something else (a bearing error) and is
+  // capped.
+  {
+    const uint32_t nowMs = in.nowUs / 1000u;
+    const bool vioFresh = lastVioMs_ != kNever && nowMs - lastVioMs_ < 2000u;
+    const float w = sqrtf(x_[WN] * x_[WN] + x_[WE] * x_[WE]);
+    if (!vioFresh && w > kWindCapNoVio) {
+      x_[WN] *= kWindCapNoVio / w;
+      x_[WE] *= kWindCapNoVio / w;
+    }
   }
   fillOut(in);
 }

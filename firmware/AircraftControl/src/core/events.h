@@ -114,7 +114,11 @@
   X(EV_DONGLE_LOCK, 0, "ground dongle located, m from the take-off point") \
   X(EV_DONGLE_RECHECK, 1, "ground dongle position doubted: finding it again") \
   X(EV_FENCE, 2, "GEOFENCE: outside the boundary - flying back (pilot: release manual, then take it again), m") \
-  X(EV_FENCE_BACK, 0, "back inside the geofence: hand-off orbit, take control again")
+  X(EV_FENCE_BACK, 0, "back inside the geofence: hand-off orbit, take control again") \
+  X(EV_SEARCH, 0, "searching for the ground station: circle radius, m (0 = holding a range band)") \
+  X(EV_SEARCH_DONE, 0, "search over, mission next: 1 = ground station located, 0 = time up") \
+  X(EV_REACH_BACK, 1, "near the edge of FTM ranging: turning back, m") \
+  X(EV_REACH_SHORT, 1, "FTM ranging reaches less far than set: reach now, m")
 
 namespace fc {
 

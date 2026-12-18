@@ -105,8 +105,22 @@ to be found.
 * **CI and local results differ** for some seeds (vio_dropout seeds 2 and 3;
   1, 4 and 5 match), repeatably on each machine: likely floating-point
   differences in the compiled simulator. Relying on the 5-flight median.
-* **fence_radio_range** sometimes loops out of the fence and back in (the
-  hand-off orbit is 20% inside the fence).
+* (Fixed since: fence_radio_range looping out of the fence and back - the
+  hand-off orbit's homing now ends for good once home, then it circles.)
+* **The browser simulator's tests are random** (no fixed seed): the old code
+  also fails one test in about two runs of five (cruise-speed sweep spinner
+  strike, range rings); the new code about one in three (those, plus once
+  dead reckoning and once the gear cycle's spinner strike). Seed them.
+* **Out of FTM reach in the search's first seconds**: when the climb heads
+  away from a far dongle (ring 120–150 m with a 150 m reach) the search starts
+  beyond reach and needs 10–20 s to get back (you chose to keep the climb
+  straight). It is most of the 8 % mean out-of-reach time; 30–55 % of such a
+  search.
+* **No-VIO cold starts lock later** with the search (median 34 → 42 s on
+  flights both versions locate), although more of them lock.
+* **No-VIO recovery from far out** is weak (flyaway test: 118–399 m over six
+  seeds; old code up to 528 m): dead reckoning with only range bounds cannot
+  find the bearing.
 * The browser simulator's "best cruise speed sweep" test once nosed over on
   landing in CI (spinner hit at 4.2 m/s); 6 local runs and a CI rerun
   passed. Unseeded randomness; look at it with the roll-out work.

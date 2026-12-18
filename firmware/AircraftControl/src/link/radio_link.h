@@ -67,6 +67,8 @@ class LinkQuality {
   int rssi(uint32_t nowMs) const { return rssi_.median(nowMs); }
   float loss() const { return loss_; }
   bool longRange() const { return lr_; }
+  // Heard anything from the dongle within the last ms milliseconds.
+  bool heardWithin(uint32_t nowMs, uint32_t ms) const { return heard_ && nowMs - lastRxMs_ < ms; }
   const RssiMedian& rssiMedian() const { return rssi_; }
   LinkThresholds th;
 

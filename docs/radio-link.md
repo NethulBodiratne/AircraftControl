@@ -352,7 +352,11 @@ restores the immediate landing.
 | `ftm_frames`, `ftm_period_ms` | 32, 200 | fixed-mode setting |
 | `ftm_airtime_pct` | 3 | airtime budget on a good link |
 | `anchor_up_m` | 1 | dongle antenna height above the take-off ground (its position is found every flight) |
-| `ftm_acquire_s` | 120 | fastest FTM while the dongle's bearing is unresolved, at most this long |
+| `ftm_acquire_s` | 120 | fastest FTM while the dongle's bearing is unresolved, at most this long; also the search's time limit (0 = no search) |
+| `ftm_reach_m` | 150 | FTM reach (slant): autonomous flight turns back at 80 %; shortened in flight when sessions fail closer |
+| `search_rmin_m`, `search_rmax_frac` | 30, 0.6 | the search's range band: turn away below, turn back above this fraction of the reach |
+| `orbit_r_m` | 50 | orbit radius beside the located dongle (or the take-off point), on the circuit side |
+| `search_alt_m` | 0 | lowest height for the search and the orbit's circles (0 = `target_alt_m`); set above the trees where there are some |
 | `radio_bw` | 1 | 0 = 20 MHz only, 1 = 40 MHz on a strong link when FTM is no worse there, 2 = 40 MHz whenever the link allows |
 | `ftm_off20_m`, `ftm_off40_m` | 0, 0 | FTM offset per width (bench; subtracted) |
 | `ftm_sd20_m`, `ftm_sd40_m` | 1.5, 1.5 | FTM error floor per width (bench) |
@@ -497,12 +501,130 @@ dongle), at taped distances from 2 to 50 m, outdoors:
 
 ## FTM reach in practice
 
-In the browser simulator's orbit the plane spends most of its time 100–170 m
-from the dongle: beyond FTM's assumed 150 m and on a WEAK link. Only ~13 FTM
-sessions succeed in the first 35 s of flight, so the dongle is often located
-only when the plane comes back closer (signal-strength ranges, every 0.5 s,
-are shown all flight but are too rough for a bearing). The real reach comes
-from the bench test; antenna placement matters most (see hardware.md).
+Before the search below, the orbit drifted downwind and the plane spent
+25–60 % of a cold-start flight beyond FTM's assumed 150 m, so the dongle was
+often located only when it came back closer. The real reach comes from the
+bench test; antenna placement matters most (see hardware.md).
+
+## Searching for the dongle and staying within FTM reach
+
+**The reach** (`core/ftm_reach.h`) starts at `ftm_reach_m` (150 m until the
+bench says otherwise) and is learned again on every flight. Three FTM
+sessions in a row that fail in the air while the link itself is fine (the
+dongle heard in the last 0.5 s, not long-range mode, no width change) make
+it the last good range × 1.1, never under 40 m (event "FTM ranging reaches
+less far than set"). Each success beyond 90 % of the reach raises it by
+10 %, up to `ftm_reach_m`. No success for 5 s, with failures since, means
+the plane is out of reach now.
+
+**The range judged against it**: the distance to the located dongle, or
+before the lock the last FTM range (at most 5 s old); out of reach counts as
+beyond it.
+
+**Turning back** (the search and the orbit; not hand-flying, and not the
+circuit or the tuning racetrack, which stay on the runway line): past 80 % of the reach the plane flies back, and
+resumes its pattern under 60 % (event "near the edge of FTM ranging"). Back
+toward:
+
+1. the located dongle (the centre of the orbit's circle round it);
+2. before the lock, the locator's leading guess once it holds half the
+   weight, but only while FTM ranges arrive: out of reach nothing would
+   correct a wrong guess (a mirror image), and one flight chased one 420 m
+   out;
+3. otherwise, with a position (VIO or dead reckoning), the take-off point,
+   where FTM reached the dongle on the ground, circling by it (`orbit_r_m`)
+   until ranges come in (the pattern resumes then, even above 60 %). The
+   circle is on the circuit side unless the ground ring is at least half the
+   reach (then centred: a far-side dongle 147 m out was beyond reach of an
+   offset circle and never located);
+4. with no position at all, the range rate.
+
+The circuit's downwind leg is always flown in full, even beyond reach: the
+approach is flown from where the final turn ends, and ending the leg early
+put the touchdown 220–270 m down the runway line. The tuning racetrack is
+not limited either: moved back into reach, the landing circuit after it
+started elsewhere and clipped a tree. The orbit is not left for the circuit
+while turning back.
+
+**The search** (phase SEARCH): after the climb of an orbit mission, when
+FTM has worked this flight and the dongle is not located yet, the plane
+searches first, for at most `ftm_acquire_s` (120 s), at `target_alt_m` or
+`search_alt_m` if that is higher (set it above the trees on a field that has
+them; at 25 m by default it climbed through the time before VIO dropped out
+and 3 of 20 such flights never located the dongle); the orbit follows on the lock or when the time is up (event
+"search over"). Not before a circuit or the tuning racetrack: both start
+from the climb-out on the runway line, and after a search the approach would
+not line up with the runway (and the racetrack ran into trees). It flies:
+
+* with VIO and a ground ring: a circle beside the take-off point on the
+  circuit side, the largest (at least 40 m radius) with 2R + ring ≤ 70 % of
+  the reach, so a dongle anywhere on the ring stays within it;
+* otherwise (no VIO, no ring, or a ring too large for such a circle): a
+  range band, `search_rmin_m` (30 m) to `search_rmax_frac` × reach (0.6):
+  circle while inside, close in by the range rate above it, fly straight
+  out below it.
+
+**The orbit** (the mission's, and the hand-off orbit once home): a circle
+of `orbit_r_m` (50 m) beside the located dongle; before the lock, beside the
+take-off point if the ring is under 60 % of the reach (with VIO), else the
+range band. The mission's orbit flies at least `search_alt_m` up too. Without a
+dongle this flight, the plain 20° orbit as before.
+
+**On the circuit side**: every circle's centre is one radius to the right of
+the take-off heading (the circuit turns right, and that side is the one kept
+clear), so the circle touches the point it is about and lies wholly on that
+side; the plane passes over the dongle once a lap and stays within 2 × 50 m
+of it. In the browser simulator's field all the trees are on the other
+side; centred circles, and turn-backs across it, glided into them.
+Circles are flown as a bank command: the bank the circle needs at the ground
+speed now (v²/gR) plus a ground-track correction, at most 30° (at 20° a 50 m
+circle cannot be held downwind in 4 m/s of wind; the plain drifting orbit
+went out to 170 m every lap).
+
+**Hand-off orbit** (after a pilot lets go, or after the geofence brought the
+plane back): its homing minute ends for good once it has reached home
+(within `link_home_r_m` + 10 m); then it circles like the mission's orbit.
+Flying "home" again after passing over it was a U-turn out of a 120 m
+radio-range fence and back, six times in two minutes.
+
+**Hand-flying** is not limited: the ground station warns at 80 % of the
+reach ("Near the edge of FTM ranging") and beyond it ("OUT OF FTM RANGING
+REACH").
+
+Results (160 cold starts: the 140 below plus 20 with a 90 m real reach):
+
+| | Before | Now |
+|---|---|---|
+| dongle located | 111 / 140 | 130 / 140 (149 / 160) |
+| flights passing all their checks | 110 / 140 | 115 / 140 |
+| median time to lock, flights both versions locate | 25.5 s | 27 s (no VIO: 34.5 → 42.5 s; multipath 25 → 22.5 s) |
+| search and orbit beyond the real reach | — | mean 10 %, median 3.5 %; most of it is the search's first seconds after a climb away from a far dongle |
+| landing circuit beyond the real reach | — | about 45 % of its time (the full downwind leg) |
+| real reach 90 m, set 150 m | — | 19 / 20 located, ~48 % beyond reach while it learns |
+
+## A fly-away without VIO, found and fixed
+
+With no VIO and the link nearly gone, the only radio information was a fixed
+"at least 246 m away" bound from the link loss. The estimate sat at ~200 m
+with its bearing wrong; homing from it flew the plane away (500 → 1440 m).
+Each bound pushed the estimate out and the filter explained that as wind
+(2 → 15 m/s), so the estimated ground speed was zero and the estimate stayed
+put, and the "range grows while homing" check never fired (the bound never
+changed). Fixed by:
+
+* "at least" bounds correct the position (and the dongle) only, never the
+  wind or airspeed;
+* without VIO the wind estimate is capped at 10 m/s;
+* without VIO, homing is doubted (stopped: range rate if ranges arrive, else
+  circling where it is) when the wind estimate moves more than 3 m/s since
+  homing began, or when a lower bound stays more than 20 % beyond the range
+  the estimate expects for 15 s.
+
+That flight now lands 548 m out. The regression's flyaway test (no VIO,
+flown ~450 m out by hand) is now handed over at the end of the climb and
+judged on six seeds: where the plane was when the pilot took over changed
+the result more than the recovery did (the old code with the orbit at 18°
+instead of 20° landed 89–542 m).
 
 ## Keeping the filter's covariance valid
 

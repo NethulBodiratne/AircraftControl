@@ -496,14 +496,17 @@ size_t encodeLnk(char* buf, size_t cap, const FcStatus& s, const LnkInfo& l) {
   w.addUInt(l.bwReason);
   w.addUInt(l.bwSwitching);
   w.addUInt(l.dlState);
-  w.addFloat(l.dlN, 1);
-  w.addFloat(l.dlE, 1);
-  w.addFloat(l.dlSd, 1);
-  w.addFloat(l.dlR0, 1);
+  w.addFloat(l.dlN, 0);   // whole metres: keeps the widest line inside kMaxLine
+  w.addFloat(l.dlE, 0);
+  w.addFloat(l.dlSd, 0);
+  w.addFloat(l.dlR0, 0);
   w.addUInt(l.dlCands);
   w.addUInt(l.dlClusters);
   w.addFloat(l.dlLeadPct, 0);
   w.addUInt(l.dlRechecks);
+  w.addFloat(l.reach, 0);
+  w.addFloat(l.reachRange, 0);
+  w.addUInt(l.reachState);
   return w.finish();
 }
 

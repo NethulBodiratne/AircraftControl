@@ -75,6 +75,8 @@
   X(cruise_time_s, 20.0f, 1.0f, 300.0f, "level flight duration")              \
   X(orbit_bank_deg, 20.0f, 5.0f, 35.0f, "orbit bank angle")                   \
   X(orbit_time_s, 30.0f, 1.0f, 300.0f, "orbit duration")                      \
+  X(search_alt_m, 0.0f, 0.0f, 60.0f, "lowest height for the dongle search and the orbit's circles, m (0 = target_alt_m; set it above the trees on a field that has them)") \
+  X(orbit_r_m, 50.0f, 30.0f, 200.0f, "orbit radius round the located ground dongle (or the take-off point), m") \
   X(taxi_time_s, 5.0f, 1.0f, 60.0f, "taxi duration")                          \
   X(tune_time_s, 100.0f, 20.0f, 300.0f, "max time of the in-flight calibration") \
   X(tune_leg_s, 12.0f, 4.0f, 30.0f, "straight leg length while calibrating")   \
@@ -205,6 +207,9 @@
   X(ftm_period_ms, 200.0f, 200.0f, 2000.0f, "FTM time between bursts when fixed, ms (steps of 100)") \
   X(ftm_airtime_pct, 3.0f, 0.5f, 15.0f, "FTM airtime budget on a good link, % of the radio's time") \
   X(ftm_acquire_s, 120.0f, 0.0f, 600.0f, "FTM at its fastest while the dongle's bearing is not resolved, at most this long after take-off (0 = never)") \
+  X(ftm_reach_m, 150.0f, 40.0f, 1000.0f, "FTM ranging reach (slant), m: autonomous flight turns back at 80 %; shortened in flight when sessions fail closer") \
+  X(search_rmin_m, 30.0f, 10.0f, 200.0f, "dongle search, range band: turn away below this range, m") \
+  X(search_rmax_frac, 0.6f, 0.3f, 0.8f, "dongle search, range band: turn back above this fraction of the FTM reach") \
   X(rssi_bank, 0.0f, 0.0f, 2.0f, "Experiment (A/B test): signal strength in the dongle search. 0 = a capped nudge every 2 s, 1 = every range (capped), 2 = every range, full weight") \
   X(nav_exp, 0.0f, 0.0f, 7.0f, "Experiment (A/B test), add: 1 = distrust the airspeed model while manoeuvring, 2 = floors on VIO scale (3 %) and heading offset (2 deg), 4 = ranges correct the VIO scale once located") \
   X(radio_bw, 1.0f, 0.0f, 2.0f, "dongle link channel width: 0 = 20 MHz only, 1 = 40 MHz when the link is strong and FTM is no worse, 2 = 40 MHz whenever the link allows") \

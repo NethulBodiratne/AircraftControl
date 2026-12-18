@@ -221,6 +221,7 @@ class NavFilter {
   void setDongleForTest(float n, float e, float sd);
 
   enum { N = 9, PN = 0, PE = 1, VA = 2, WN = 3, WE = 4, A = 5, S = 6, AN = 7, AE = 8 };
+  static constexpr float kWindCapNoVio = 10.0f;  // m/s
 
  private:
   struct Hist {
@@ -235,8 +236,10 @@ class NavFilter {
   bool histAt(uint32_t t, Hist* h) const;
   // Generic EKF update for 1 or 2 measurements. H is m x N, R diagonal.
   // gate = chi-square limit (0 = no gate). Returns false if rejected.
+  // only: bit i set = state i may change (the others' gains are zeroed; the
+  // Joseph form keeps P right for any gain).
   bool update(int m, const float* z, const float* hx, const float (*H)[N], const float* R, float gate,
-              int angleRow = -1);
+              int angleRow = -1, uint16_t only = 0xFFFF);
   void processVio(const pilink::Vio& v, const NavInputs& in);
   void processFix(const pilink::Fix& f, const NavInputs& in);
   // Returns REC_USED / REC_REJECTED / REC_UNUSED and where the plane was

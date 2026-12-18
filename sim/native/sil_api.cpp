@@ -337,13 +337,14 @@ FC_EXPORT int fc_radio_step(void* h, uint32_t now_ms, float slant_m, float rssi_
 // source, range age ms, range rejects, learned drag coefficient, channel
 // width (20/40), width reason, width switches, fall-backs, sessions thrown
 // away (overlapped a change), dongle state, dongle N, E, sd, ring radius,
-// candidates, clusters, leading weight, re-checks (28 floats).
+// candidates, clusters, leading weight, re-checks, FTM reach now, the range
+// judged against it, reach state (31 floats).
 FC_EXPORT void fc_radio_info(void* h, float* o) {
   Sim* s = static_cast<Sim*>(h);
   radiosim::RadioSim& r = s->radio;
   const uint32_t now = s->fc.status().time_ms;
   const fc::NavOutput& n = s->fc.nav();
-  const float v[28] = {static_cast<float>(r.lq.tier()), static_cast<float>(r.lq.rssi(now)), r.lq.loss(),
+  const float v[31] = {static_cast<float>(r.lq.tier()), static_cast<float>(r.lq.rssi(now)), r.lq.loss(),
                        r.lq.longRange() ? 1.0f : 0.0f, static_cast<float>(r.ch.frames),
                        static_cast<float>(r.ch.period100ms * 100), static_cast<float>(r.ch.reason),
                        static_cast<float>(r.sessions), static_cast<float>(r.sessionsOk), n.range,
@@ -353,6 +354,7 @@ FC_EXPORT void fc_radio_info(void* h, float* o) {
                        static_cast<float>(r.bwc.switches()), static_cast<float>(r.bwc.fallbacks()),
                        static_cast<float>(r.sessionsTainted), static_cast<float>(n.dlState), n.dlN, n.dlE, n.dlSd,
                        n.dlR0, static_cast<float>(n.dlCands), static_cast<float>(n.dlClusters), n.dlLeadW,
-                       static_cast<float>(n.dlRechecks)};
-  for (int i = 0; i < 28; ++i) o[i] = v[i];
+                       static_cast<float>(n.dlRechecks), s->fc.reachInfo().reach, s->fc.reachInfo().range,
+                       static_cast<float>(s->fc.reachInfo().state)};
+  for (int i = 0; i < 31; ++i) o[i] = v[i];
 }

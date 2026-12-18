@@ -107,6 +107,12 @@ python3 sim/coldstart.py --flights 1   # quick
 python3 sim/coldstart.py --flights 5 --no-baseline --median   # what CI runs
 ```
 
+Each cold start now flies 330 s (the search may take up to 120 s). The
+table adds "out %" (autonomous flight beyond the simulator's true FTM reach,
+`--ftm-range`, default 150 m) and "search" (s in the SEARCH phase); the end
+summarises both per scenario. `short_reach` flies with a real reach of
+90 m while the plane is set for 150 m: it must learn the shorter reach.
+
 CI judges each cold-start scenario on the median of 5 flights (lock time,
 dongle error, position-relative-to-dongle error; located in at least half
 when a lock is required). A crash or a runaway estimate fails on any single
@@ -133,9 +139,14 @@ a take-off more than 90° off the wind is turned round).
 
 See [radio-link.md](radio-link.md) for what each scenario checks.
 A scenario can fly several seeds (`"seeds": 8` in its criteria) and be
-judged on the median and the worst flight: `radio_random_pilot_vio` does,
-because a random pilot makes any single flight a coin toss (median
-distance-from-home error ≤ 40 m, worst ≤ 150 m).
+judged on the median and the worst flight: `radio_random_pilot_vio` does
+(16 seeds), because a random pilot makes any single flight a coin toss
+(median distance-from-home error ≤ 40 m, worst ≤ 150 m), and so does
+`radio_flyaway_link_lost` (6 seeds; landing distance median ≤ 400 m,
+distance-from-home error median ≤ 150 m; the pilot takes over at the end of
+the climb). Nudging the orbit before the pilot took over from 20° to 18° bank
+moved the random pilot's 8-seed median from 18 to 25 m and the flyaway's
+landings from 86–397 m to 89–542 m: judge these on many seeds.
 
 `--extra "--set name=value"` adds sil.py arguments to every flight, for A/B
 tests (e.g. `--extra "--set rssi_bank=1"`).

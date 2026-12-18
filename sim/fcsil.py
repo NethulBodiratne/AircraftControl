@@ -11,7 +11,7 @@ FC_RC_CHANNELS = 6
 
 PHASES = ["BOOT", "CALIB", "DISARM", "ARMING", "TAXI", "TOROLL", "CLIMB",
           "CRUISE", "ORBIT", "APPRCH", "FLARE", "ROLLOUT", "RECOVER", "EMLAND",
-          "GLIDEFS", "MANUAL", "LANDED", "TUNE", "LNKWAIT"]
+          "GLIDEFS", "MANUAL", "LANDED", "TUNE", "LNKWAIT", "SEARCH"]
 PHASE = {name: i for i, name in enumerate(PHASES)}
 
 MISSIONS = {"none": 0, "calibrate": 1, "taxi": 2, "circuit": 3, "orbit": 4,
@@ -286,7 +286,7 @@ class FlightCore:
                     "sessions_ok", "range", "range_src", "range_age_ms", "range_rejects", "cd_air",
                     "bw", "bw_reason", "bw_switches", "bw_fallbacks", "sessions_tainted",
                     "dl_state", "dl_n", "dl_e", "dl_sd", "dl_r0", "dl_cands", "dl_clusters", "dl_lead",
-                    "dl_rechecks")
+                    "dl_rechecks", "reach", "reach_range", "reach_st")
 
     def radio_config(self, mp_amp=0.0, outlier_pct=0.0, ftm40_gain=0.6, bias40=0.5, sw_min_ms=150, sw_max_ms=900):
         """Radio error model: ground reflections, outlier sessions, 40 MHz FTM quality, width-change blip."""
@@ -298,7 +298,7 @@ class FlightCore:
         self._lib.fc_nav_dongle_known(self._h, float(n), float(e), float(sd))
 
     def radio_info(self):
-        buf = (ctypes.c_float * 28)()
+        buf = (ctypes.c_float * 31)()
         self._lib.fc_radio_info(self._h, buf)
         return dict(zip(self.RADIO_FIELDS, list(buf)))
 

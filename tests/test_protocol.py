@@ -52,9 +52,10 @@ def main():
                        "ACK", "CAL", "SPD", "RED", "TKO", "NAV", "PI", "LNK", "DLC", "RNG"}, f"message set {sorted(got)}")
     lk = got["LNK"]
     check(lk["tier"] == 1 and lk["rssi"] == -78 and lk["reason"] == 12 and lk["range"] == 84.5 and lk["bw"] == 40 and
-          lk["bw_reason"] == 2 and lk["dl_st"] == 2 and lk["dl_n"] == -35.2 and lk["dl_e"] == 30.4 and
-          lk["dl_sd"] == 6.3 and lk["dl_r0"] == 46.1 and lk["dl_cands"] == 9 and lk["dl_clusters"] == 2 and
-          lk["dl_lead"] == 64 and lk["dl_rechecks"] == 1, f"LNK {lk}")
+          lk["bw_reason"] == 2 and lk["dl_st"] == 2 and lk["dl_n"] == -35 and lk["dl_e"] == 30 and
+          lk["dl_sd"] == 6 and lk["dl_r0"] == 46 and lk["dl_cands"] == 9 and lk["dl_clusters"] == 2 and
+          lk["dl_lead"] == 64 and lk["dl_rechecks"] == 1 and lk["reach"] == 132 and lk["reach_range"] == 108 and
+          lk["reach_st"] == 1, f"LNK {lk}")
     dl = [float(x) for x in got["DLC"]["raw"]]
     check(dl[1] == 2 and dl[2:5] == [-35, 30, 64] and dl[5:8] == [12, -44, 33], f"DLC {dl}")
     rg = [float(x) for x in got["RNG"]["raw"]]

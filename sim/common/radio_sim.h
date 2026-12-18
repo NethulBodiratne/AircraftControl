@@ -184,11 +184,18 @@ inline int step(RadioSim& r, fc::FlightController& fc, uint32_t now_ms, float sl
           float meas = r.sessTruth + r.bias + (w ? r.bias40 : 0.0f) + mp + scatter / sqrtf(fmaxf(valid, 1)) * r.gauss();
           if (r.outlierPct > 0.0f && r.uni() * 100.0f < r.outlierPct) meas += 5.0f + 10.0f * r.uni();
           const radio::FtmRange fr = radio::ftmToRange(r.sessStart, now_ms, meas * 100.0f, valid, scatter);
-          fc.pushRange(radio::ftmMeas(pp, fr, r.sessBw));
+          const fc::RangeMeas fm = radio::ftmMeas(pp, fr, r.sessBw);
+          fc.pushRange(fm);
+          fc.ftmSession(true, fm.range, true);
           ++r.sessionsOk;
           r.lastValidPct = 100.0f * valid / r.ch.frames;
           r.lastScatter = scatter;
         }
+        // A failure says the plane may be out of FTM's reach only if the
+        // link itself is fine (heard, not long range, same width).
+        if (!ok)
+          fc.ftmSession(false, 0.0f, r.heardEver && (now_ms - r.lastHeardMs) < 500 && !r.lq.longRange() &&
+                                         r.apBw == r.sessBw);
         r.ftm.report(now_ms, ok, r.ch.frames, valid, now_ms - r.sessStart, scatter, r.sessBw);
       }
     }
@@ -233,6 +240,7 @@ inline void lnkInfo(const RadioSim& r, fc::FlightController& fc, uint32_t now, t
   li.bwReason = r.bwc.reason();
   li.bwSwitching = r.bwc.switching() ? 1 : 0;
   tlm::fillDongle(li, n);
+  tlm::fillReach(li, fc);
 }
 
 }  // namespace radiosim

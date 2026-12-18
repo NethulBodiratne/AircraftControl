@@ -88,7 +88,7 @@ int main() {
   lk.ftmReason = 12; lk.ftmValidPct = 88.0f; lk.ftmScatter = 1.25f; lk.range = 84.5f; lk.rangeSrc = 1;
   lk.rangeAgeMs = 700; lk.bw = 40; lk.bwReason = 2; lk.bwSwitching = 0; lk.dlState = 2; lk.dlN = -35.2f;
   lk.dlE = 30.4f; lk.dlSd = 6.3f; lk.dlR0 = 46.1f; lk.dlCands = 9; lk.dlClusters = 2; lk.dlLeadPct = 64.0f;
-  lk.dlRechecks = 1;
+  lk.dlRechecks = 1; lk.reach = 132.0f; lk.reachRange = 108.4f; lk.reachState = 1;
   tlm::encodeLnk(buf, sizeof(buf), st, lk); fputs(buf, stdout);
   tlm::DlcInfo dc;
   memset(&dc, 0, sizeof(dc));

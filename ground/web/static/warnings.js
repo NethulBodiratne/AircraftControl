@@ -210,7 +210,7 @@ function collectAlerts() {
 
   // ---- altitude ----
   if (alt && alt.alt > ws("max_alt_m")) add("ceiling", "warning", `ALTITUDE LIMIT ${alt.alt.toFixed(0)} m (max ${ws("max_alt_m")})`, { say: "Altitude", every: 8, pfd: "ALTITUDE" });
-  if (alt && phaseIn(phase, ["CRUISE", "ORBIT", "TUNE"]) && Math.abs(alt.alt - alt.alt_sp) > 8)
+  if (alt && phaseIn(phase, ["CRUISE", "ORBIT", "TUNE", "SEARCH"]) && Math.abs(alt.alt - alt.alt_sp) > 8)
     add("altdev", "caution", `ALTITUDE deviation ${(alt.alt - alt.alt_sp).toFixed(0)} m from target`, { say: "Altitude", every: 10 });
 
   // ---- power ----
@@ -240,6 +240,16 @@ function collectAlerts() {
     if (lk.tier >= 2 || far)
       add("gsfar", "caution", `Far from the ground station${lk.range > 0 ? ` (${lk.range >= 1000 ? (lk.range / 1000).toFixed(1) + " km" : lk.range.toFixed(0) + " m"}${lk.range_src === 2 || lk.range_src === 3 ? " by signal" : ""})` : ""}` +
         ` — ${lk.tier >= 2 ? "weak link, FTM paused: " : ""}carry the plane back before take-off, or it starts without the dongle's ring`, { say: "Far from the ground station", every: 60 });
+  }
+  // Hand-flown near the edge of FTM ranging (the plane does not intervene;
+  // autonomous flight turns back by itself at 80 %).
+  if (lk && airborne && phase === "MANUAL" && lk.reach > 0) {
+    const out = ((lk.reach_st | 0) & 2) !== 0, rr = lk.reach_range || 0;
+    if (out || rr > lk.reach)
+      add("reachout", "warning", `OUT OF FTM RANGING REACH${rr > 0 ? ` (${rr.toFixed(0)} m, reach ${lk.reach.toFixed(0)} m)` : ""} — fly back toward the ground station`,
+        { say: "Out of ranging reach", every: 20 });
+    else if (rr > 0.8 * lk.reach)
+      add("reachnear", "caution", `Near the edge of FTM ranging: ${rr.toFixed(0)} m of ${lk.reach.toFixed(0)} m`, { say: "Near ranging edge", every: 45 });
   }
   if (lk && airborne && lk.dl_rechecks && (lk.dl_st | 0) === 2)
     add("dlcheck", "info", "Ground station position doubted — finding it again (homing uses the take-off point)", { every: 120 });
