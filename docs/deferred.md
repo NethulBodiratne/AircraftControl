@@ -89,8 +89,21 @@ to be found.
 
 ## Found while testing, not yet looked at
 
-* (Fixed since: the covariance runaway; see radio-link.md. Being worked on:
-  roll-out wingtip strikes, dongle never located, the 40 MHz test.)
+* (Fixed since: the covariance runaway; see radio-link.md. Roll-out wingtip
+  strikes: none in 140 cold-start flights now, see takeoff-landing.md.
+  Being worked on: dongle never located, the 40 MHz test.)
+* **Map frame without VIO.** After a lock the plane's uncertainty reads
+  ~17 m, which matches its error relative to the dongle, but its position
+  in take-off coordinates can be ~60 m off (no_vio seed 2). The ground
+  station centres the map on this flight's take-off, so the take-off point
+  and the track could be drawn ~60 m off with no warning. Look at what the
+  map should show (or warn) without VIO.
+* **Tailwind landing without VIO**: 12 of 72 reversed-wind landings nosed
+  over (propeller strike, abrupt flip at ~3.6 m/s); gone with rolling
+  friction 0.05, so partly the grass model. No wind estimate, so the
+  reciprocal is not chosen.
+* **fence_radio_range** sometimes loops out of the fence and back in (the
+  hand-off orbit is 20% inside the fence).
 * The browser simulator's "best cruise speed sweep" test once nosed over on
   landing in CI (spinner hit at 4.2 m/s); 6 local runs and a CI rerun
   passed. Unseeded randomness; look at it with the roll-out work.

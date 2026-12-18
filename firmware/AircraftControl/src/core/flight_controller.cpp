@@ -155,6 +155,12 @@ void FlightController::emit(EventId id, float value) {
 }
 
 void FlightController::setPhase(uint8_t phase) {
+  if (phase == FC_PHASE_ROLLOUT && phase_ != FC_PHASE_ROLLOUT) {
+    // after a landing: the landing heading; an aborted take-off: the runway's
+    rolloutHdg_ = phase_ == FC_PHASE_TAKEOFF_ROLL ? headingRef_ : landHdg_;
+    steerSatSinceMs_ = 0;
+    prevSteerErr_ = 0.0f;
+  }
   if (phase == phase_) return;
   if (phase == FC_PHASE_ROLLOUT) {  // ground speed to brake from
     brakeV_ = phase_ == FC_PHASE_TAKEOFF_ROLL
@@ -570,6 +576,61 @@ void FlightController::update(const FcSensorFrame& raw, uint32_t nowUs,
     e.pitch += p_.trim_pitch;
   }
   runInflightCal(dt, e);
+  // Roll-out, tail dragger, slower than 3/4 of the rotate speed (it cannot
+  // fly off again): full up elevator over half a second, pressing the tail
+  // wheel down so it steers.
+  // Near walking pace with a tailwind the air flows over the tail from
+  // behind and up elevator would lift the tail (a nose-over): then neutral,
+  // and stick forward once the tailwind is stronger than the ground speed.
+  // Without a wind estimate (no VIO) it cannot tell: neutral below 3 m/s.
+  if (armed_ && phase_ == FC_PHASE_ROLLOUT && p_.tail_dragger > 0.5f && brakeV_ < 0.75f * tk_.speeds.vr) {
+    float tgt = brakeV_ > 3.0f ? 1.0f : 0.0f;
+#if FC_NAV
+    if (nav().mode >= 1) {
+      const float yaw = att_.yaw();
+      const float tail = nav().wN * cosf(yaw) + nav().wE * sinf(yaw);  // wind along the nose, + = from behind
+      tgt = brakeV_ > tail + 1.0f ? 1.0f : (tail > brakeV_ ? -0.6f : 0.0f);
+    }
+#endif
+    if (tailDownSinceMs_ == 0) { tailDownSinceMs_ = nowMs_ ? nowMs_ : 1; rolloutElev_ = maxf(e.pitch, 0.0f); }
+    rolloutElev_ += clampf(tgt - rolloutElev_, -2.0f * dt, 2.0f * dt);   // 0.5 s end to end
+    e.pitch = rolloutElev_ > 0.0f ? maxf(e.pitch, rolloutElev_) : rolloutElev_;
+  } else if (phase_ != FC_PHASE_ROLLOUT) {
+    tailDownSinceMs_ = 0;
+  }
+  // Arming: only the rudder / tail wheel works (heading hold); ailerons and
+  // elevator stay neutral unless the wind tips the plane (below).
+  if (phase_ == FC_PHASE_ARMING) e.roll = e.pitch = 0.0f;
+  // On the ground (arming, the roll before rotating, the roll-out): the
+  // ailerons have little bite at these speeds, so a wing that starts to
+  // go down gets the aileron against it, full at 6 deg; while arming, a
+  // tail that lifts (wind from behind) gets up elevator, full 6 deg below
+  // the attitude it was armed in.
+  if (armed_ && !airborne_ &&
+      (phase_ == FC_PHASE_ARMING || phase_ == FC_PHASE_ROLLOUT || phase_ == FC_PHASE_TAXI ||
+       (phase_ == FC_PHASE_TAKEOFF_ROLL && !rotated_))) {
+    const float roll = att_.roll();
+    const bool bouncedUp = aglFromRange_ && agl_ > 0.15f;
+    // Roll-out in a crosswind (the navigation's wind estimate): hold the
+    // upwind wing down a little, half aileron at 2 m/s across.
+    float into = 0.0f;
+#if FC_NAV
+    if (phase_ == FC_PHASE_ROLLOUT && nav().mode >= 1) {
+      const float yaw = att_.yaw();
+      const float toRight = -nav().wN * sinf(yaw) + nav().wE * cosf(yaw);  // wind blowing towards the right wing
+      into = clampf(-toRight / 4.0f, -0.5f, 0.5f);
+    }
+#endif
+    if (absf(roll) > 1.5f * kDegToRad && !bouncedUp)
+      e.roll = clampf(into - roll / (6.0f * kDegToRad) - 0.05f * gyro_[0], -1.0f, 1.0f);
+    else if (phase_ == FC_PHASE_ROLLOUT && !bouncedUp)
+      e.roll = into;
+    // (Only while arming: after a landing the tail is still up at first,
+    // which is not the wind lifting it.)
+    const float lift = armPitch_ - att_.pitch();
+    if (phase_ == FC_PHASE_ARMING && p_.tail_dragger > 0.5f && lift > 2.0f * kDegToRad)
+      e.pitch = maxf(e.pitch, clampf((lift - 2.0f * kDegToRad) / (4.0f * kDegToRad), 0.0f, 1.0f));
+  }
   // Not while bounced back into the air: ailerons up as spoilers there take
   // away the roll control and drop a wing.
   const bool bounced = aglFromRange_ && agl_ > 0.15f;
@@ -1279,9 +1340,31 @@ void FlightController::enterLinkRecover(bool fence) {
   if (!fence) emit(EV_LINK_RECOVER, p_.link_wait_s);
 }
 
+// Landing direction: the take-off heading, or its reciprocal when the wind
+// (the navigation's estimate) would be behind on the take-off heading by
+// more than 2 m/s (clear of the estimate's own error, 1-1.5 m/s). Chosen
+// once per landing, as the circuit is joined;
+// without a wind estimate it stays the take-off heading.
+void FlightController::chooseLandingHeading() {
+  if (landChosen_) return;
+  landChosen_ = true;
+  landHdg_ = headingRef_;
+#if FC_NAV
+  const NavOutput& n = nav();
+  if (n.mode >= 1) {
+    const float head = -(n.wN * cosf(headingRef_) + n.wE * sinf(headingRef_));  // headwind on the take-off heading
+    if (head < -2.0f) {
+      landHdg_ = wrapPi(headingRef_ + kPi);
+      emit(EV_LAND_RECIPROCAL, -head);
+    }
+  }
+#endif
+}
+
 void FlightController::startLandingCircuit() {
-  // From cruise/orbit: turn to the reciprocal of the runway heading
+  // From cruise/orbit: turn to the reciprocal of the landing heading
   // (downwind), fly back, then turn onto final.
+  chooseLandingHeading();
   leg_ = LEG_TURN_DOWNWIND;
   legStartMs_ = nowMs_;
   setPhase(FC_PHASE_CRUISE);
@@ -1440,6 +1523,9 @@ bool FlightController::tryArm(const FcSensorFrame& s) {
   mission_ = s.mission_select;
   headingRef_ = att_.yaw();
   hdgSp_ = headingRef_;
+  armPitch_ = att_.pitch();
+  landHdg_ = headingRef_;
+  landChosen_ = false;
   missionTimeUp_ = false;
   landingStarted_ = false;
   manualWasActive_ = false;
@@ -1585,7 +1671,7 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
         // Landed away from the runway's heading (glide-down or emergency
         // landing in a field): never steer round towards the runway's
         // heading at speed (a ground loop drops a wingtip).
-        rolloutOwnHeading_ = absf(wrapPi(headingRef_ - att_.yaw())) > 20.0f * kDegToRad;
+        rolloutOwnHeading_ = absf(wrapPi(landHdg_ - att_.yaw())) > 20.0f * kDegToRad;
         quietSinceMs_ = 0;
         setPhase(FC_PHASE_ROLLOUT);
       }
@@ -1609,8 +1695,13 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
 
   switch (phase_) {
     case FC_PHASE_ARMING:
-      // Motor armed but idle: warning period before anything moves.
+      // Motor armed but idle: warning period before anything moves. The
+      // rudder (and the tail wheel linked to it) already holds the heading
+      // it was armed on, so a crosswind cannot swing the plane round.
       thrTarget_ = 0.0f;
+      controlsActive_ = true;
+      yawMode_ = YAW_STEER;
+      rollSp_ = 0.0f;
 #if FC_REDUNDANCY
       // Two-barometer airspeed: re-zero over the warning period (the two
       // sensors drift apart as they warm up). Kept only if the readings
@@ -1641,6 +1732,14 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       yawMode_ = YAW_STEER;
       thrTarget_ = p_.thr_climb;
       if (tp < dt * 1.5f) {  // first cycle of the roll
+        // The roll starts the way the plane points now, if the wind has
+        // turned it a little while arming (more than the abort limit:
+        // the veer check below stops it).
+        if (absf(wrapPi(headingRef_ - att_.yaw())) < 35.0f * kDegToRad) {
+          headingRef_ = att_.yaw();
+          hdgSp_ = headingRef_;
+          landHdg_ = headingRef_;
+        }
         tk_.rollSpeed = tk_.rollDist = 0.0f;
         rollAccelSum_ = rollPredSum_ = 0.0f;
         rollAccelN_ = 0;
@@ -1814,7 +1913,8 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
           if (!homing) enterEmergencyLand();
         } else {
           // Leave the orbit when pointing downwind (reciprocal heading).
-          const float err = wrapPi(headingRef_ + kPi - att_.yaw());
+          chooseLandingHeading();
+          const float err = wrapPi(landHdg_ + kPi - att_.yaw());
           if (absf(err) < 10.0f * kDegToRad) {
             leg_ = LEG_DOWNWIND;
             legStartMs_ = nowMs_;
@@ -1918,8 +2018,9 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
           missionTimeUp_ = true;
       }
       // Finished: join the landing circuit when heading downwind.
+      if (missionTimeUp_ && !tuneTurning_) chooseLandingHeading();
       if (missionTimeUp_ && !tuneTurning_ &&
-          absf(wrapPi(headingRef_ + kPi - att_.yaw())) < 10.0f * kDegToRad) {
+          absf(wrapPi(landHdg_ + kPi - att_.yaw())) < 10.0f * kDegToRad) {
         leg_ = LEG_DOWNWIND;
         legStartMs_ = nowMs_;
         setPhase(FC_PHASE_CRUISE);
@@ -1937,7 +2038,7 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       useHeading_ = true;
       const float legT = static_cast<float>(nowMs_ - legStartMs_) * 0.001f;
       if (leg_ == LEG_TURN_DOWNWIND) {
-        hdgSp_ = wrapPi(headingRef_ + kPi);
+        hdgSp_ = wrapPi(landHdg_ + kPi);
         // Always turn the same way (right) for a predictable circuit.
         const float err = wrapPi(hdgSp_ - att_.yaw());
         if (absf(err) > 30.0f * kDegToRad) {
@@ -1950,7 +2051,7 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
         }
       } else if (leg_ == LEG_DOWNWIND) {
         gearCmdDown_ = true;  // lower the gear on downwind: time to confirm it
-        hdgSp_ = wrapPi(headingRef_ + kPi);
+        hdgSp_ = wrapPi(landHdg_ + kPi);
         const float legLen = missionTimeUp_ ? minf(p_.cruise_time_s, 8.0f)
                                             : p_.cruise_time_s;
         if (legT >= legLen) {
@@ -1958,7 +2059,7 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
           legStartMs_ = nowMs_;
         }
       } else {  // LEG_TURN_FINAL
-        hdgSp_ = headingRef_;
+        hdgSp_ = landHdg_;
         const float err = wrapPi(hdgSp_ - att_.yaw());
         if (absf(err) > 30.0f * kDegToRad) {
           useHeading_ = false;
@@ -1991,7 +2092,7 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       controlsActive_ = true;
       yawMode_ = YAW_DAMPER;
       useHeading_ = true;
-      hdgSp_ = headingRef_;
+      hdgSp_ = landHdg_;
       useVz_ = true;
       vzSp_ = -p_.approach_sink_mps;
       // Glide slope: aim to arrive at flare height; above 3 m allow faster.
@@ -2023,7 +2124,10 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
 
     case FC_PHASE_FLARE: {
       controlsActive_ = true;
-      yawMode_ = YAW_DAMPER;
+      // Wings level; the rudder holds the landing heading so the plane
+      // touches down lined up with where it will roll (a crab or a yaw
+      // taken into the roll-out starts a ground loop).
+      yawMode_ = YAW_FLARE;
       useHeading_ = false;
       rollSp_ = 0.0f;
       useVz_ = true;
@@ -2374,12 +2478,32 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
 
   // ---- Directional ----
   if (yawMode_ == YAW_STEER) {
-    float err = wrapPi(headingRef_ - att_.yaw());
+    const bool rollout = phase_ == FC_PHASE_ROLLOUT;
+    float err = wrapPi((rollout ? rolloutHdg_ : headingRef_) - att_.yaw());
     // On the roll-out after landing well off the runway's heading (a
     // glide-down in a field), steer back towards it only gently: a full
     // rudder swerve at speed is a ground loop that drops a wingtip.
-    if (phase_ == FC_PHASE_ROLLOUT && rolloutOwnHeading_) err = clampf(err, -0.26f, 0.26f);
-    e.yaw = clampf(p_.steer_kp * err - p_.yaw_kd * r, -1.0f, 1.0f);
+    if (rollout && rolloutOwnHeading_) err = clampf(err, -0.26f, 0.26f);
+    const float u = p_.steer_kp * err - p_.yaw_kd * r;
+    e.yaw = clampf(u, -1.0f, 1.0f);
+    // Weathervaning that full steering cannot hold: stop fighting it (a
+    // full-rudder fight at speed ends in a ground loop). After 0.4 s at
+    // full deflection with the error still growing, the roll-out heading
+    // becomes where the plane points now.
+    if (rollout) {
+      const bool sat = absf(u) >= 1.0f && absf(err) > absf(prevSteerErr_) + 1e-4f;
+      if (!sat) steerSatSinceMs_ = 0;
+      else if (steerSatSinceMs_ == 0) steerSatSinceMs_ = nowMs_ ? nowMs_ : 1;
+      else if (nowMs_ - steerSatSinceMs_ > 400) {
+        rolloutHdg_ = att_.yaw();
+        steerSatSinceMs_ = 0;
+      }
+      prevSteerErr_ = err;
+    }
+  } else if (yawMode_ == YAW_FLARE) {
+    const float err = clampf(wrapPi(hdgSp_ - att_.yaw()), -0.26f, 0.26f);
+    const float rSp = kGravity * sinf(roll) / vForTurn;
+    e.yaw = clampf(1.0f * err + p_.yaw_kd * (rSp - r), -1.0f, 1.0f);
   } else if (yawMode_ == YAW_DAMPER) {
     // Coordinated-turn yaw rate: r = g * sin(phi) / V.
     const float rSp = kGravity * sinf(roll) / vForTurn;

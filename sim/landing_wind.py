@@ -34,12 +34,17 @@ def main():
     ap.add_argument("--speeds", default="0,2,4")
     ap.add_argument("--jobs", type=int, default=max(1, os.cpu_count() or 2))
     ap.add_argument("--extra", default="")
+    ap.add_argument("--reverse", action="store_true",
+                    help="the wind swings round 180 deg after take-off (35 s, before the landing direction is chosen), so landing on the take-off heading would be downwind")
     a = ap.parse_args()
     jobs = []
     for sp in [float(x) for x in a.speeds.split(",")]:
         for wd in (range(0, 360, 30) if sp > 0 else [0]):
             for s in range(1, a.seeds + 1):
-                jobs.append((sp, wd, s, a.extra))
+                ex = a.extra
+                if a.reverse and sp > 0:
+                    ex += f" --wind-shift 35:{(wd + 180) % 360}"
+                jobs.append((sp, wd, s, ex))
     with mp.Pool(a.jobs) as pool:
         out = pool.map(one, jobs, chunksize=1)
     bad = [o for o in out if o[3]]

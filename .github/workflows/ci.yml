@@ -26,8 +26,8 @@ jobs:
           python3 tests/test_gcs_server.py
       - name: Flight regression (fixed scenarios + 20 random)
         run: python3 sim/regression.py --monte-carlo 20
-      - name: Cold starts (the dongle somewhere new each flight)
-        run: python3 sim/coldstart.py --flights 1 --no-baseline
+      - name: Cold starts (the dongle somewhere new each flight; median of 5)
+        run: python3 sim/coldstart.py --flights 5 --no-baseline --median
       - name: Ground-station link against the simulator
         run: python3 tests/test_gcs_link.py
       - name: Browser simulator (flight core compiled to WebAssembly)

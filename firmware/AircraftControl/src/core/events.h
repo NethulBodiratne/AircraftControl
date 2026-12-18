@@ -80,6 +80,7 @@
   X(EV_V2, 0, "V2 - safe climb speed reached, m/s") \
   X(EV_TO_WEAK_ACCEL, 2, "take-off aborted: acceleration too low (ratio)") \
   X(EV_TO_NO_CURRENT, 2, "take-off aborted: motor gives no current") \
+  X(EV_LAND_RECIPROCAL, 0, "landing the other way: tailwind on the take-off heading, m/s") \
   X(EV_TO_VEER, 2, "take-off aborted: veering off the runway, deg") \
   X(EV_RUNWAY_END, 1, "runway length passed before lift-off, m") \
   X(EV_GEAR_UP, 0, "gear up") \

@@ -384,6 +384,10 @@ direction, a random runway heading and wind, ~25 s still on the ground
 before arming. Scenarios: clean, reflections + outliers, VIO dropping out,
 no VIO, 40 MHz on a strong link, 40 MHz worse for FTM (must stay at 20), link
 lost while hand-flown (LNKWAIT). Each is also flown with the old assumption.
+`no_vio` is judged on the position relative to the dongle only: without
+VIO the plane's own position drifts ~60 m from take-off in 30 s, so the
+dongle's place in take-off coordinates mostly measures that drift (a lock
+13–17 m off relative to the plane showed as 54 m "dongle error").
 
 First results, 2 flights per scenario (seeds 1–2), 14 fresh flights. "Rel"
 is the error of the plane's position *relative to the dongle* after the lock,

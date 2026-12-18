@@ -467,6 +467,7 @@ def run(args):
     dt_fdm = 1.0 / args.fdm_rate
     t = 0.0
     wind_on = False
+    shifted = False
     k = 0
     log_every = max(1, int(round(args.rate / args.log_rate)))
     rows, events = [], []
@@ -564,6 +565,12 @@ def run(args):
             dt_c = dt_fdm * steps_per_ctrl
             motor_dead = failures.get("motor", 1e9) <= t
             fdm["fcs/throttle-cmd-norm"] = 0.0 if motor_dead else max(0.0, out.throttle)
+            # The wind swings to a new direction mid-flight (--wind-shift T:DEG).
+            if args.wind > 0 and args.wind_shift and not shifted and t >= args.wind_shift[0]:
+                shifted = True
+                wd = math.radians(args.wind_shift[1])
+                fdm["atmosphere/wind-north-fps"] = -args.wind * math.cos(wd) / FT
+                fdm["atmosphere/wind-east-fps"] = -args.wind * math.sin(wd) / FT
             if args.wind > 0 and not wind_on and t >= 1.0:
                 wind_on = True
                 wd = math.radians(args.wind_dir)
@@ -915,6 +922,8 @@ def build_parser():
     ap.add_argument("--log-rate", type=float, default=50.0)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--runway-heading", type=float, default=0.0)
+    ap.add_argument("--wind-shift", default=None, metavar="T:DEG",
+                    help="at T seconds the wind swings to blow from DEG (same strength)")
     ap.add_argument("--tailwind-takeoff", action="store_true",
                     help="keep --runway-heading even with the wind from behind (otherwise the plane is turned round, as a pilot would)")
     ap.add_argument("--wind", type=float, default=0.0, help="m/s")
@@ -1000,6 +1009,9 @@ def finish_args(args):
         args.mass = AIRCRAFT[args.aircraft]["default_mass"]
     if args.airspeed:
         args.pitot_baro = False  # a differential sensor instead
+    if isinstance(args.wind_shift, str):
+        a, b = args.wind_shift.split(":")
+        args.wind_shift = (float(a), float(b))
     # A pilot puts a tail-dragger down facing into or across the wind, never
     # with the wind from behind (it lifts the tail and tips it onto its
     # nose): turn it round on the same line when the wind would be behind.

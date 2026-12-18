@@ -149,7 +149,7 @@ class FlightController {
   }
 
  private:
-  enum YawMode { YAW_NONE, YAW_DAMPER, YAW_STEER };
+  enum YawMode { YAW_NONE, YAW_DAMPER, YAW_STEER, YAW_FLARE };
   enum CircuitLeg { LEG_TURN_DOWNWIND, LEG_DOWNWIND, LEG_TURN_FINAL };
 
   // --- helpers ---
@@ -164,6 +164,7 @@ class FlightController {
   void handleDisarmed(const FcSensorFrame& s, float dt);
   bool tryArm(const FcSensorFrame& s);
   void disarm();
+  void chooseLandingHeading();
   void startLandingCircuit();
   void enterEmergencyLand();
   void enterLinkRecover(bool fence = false);
@@ -238,6 +239,14 @@ class FlightController {
   uint32_t rollAccelN_;
   bool v1Passed_, v2Reached_, accelChecked_, runwayEndWarned_;
   float touchdownPitch_;
+  float landHdg_ = 0.0f;         // landing direction (take-off heading or its reciprocal, into wind)
+  bool landChosen_ = false;
+  float rolloutHdg_ = 0.0f;      // roll-out steering target (moves if weathervaning wins)
+  uint32_t steerSatSinceMs_ = 0;
+  float prevSteerErr_ = 0.0f;
+  float rolloutElev_ = 0.0f;     // roll-out elevator (tail-dragger), slewed
+  uint32_t tailDownSinceMs_ = 0;  // roll-out: full up elevator since
+  float armPitch_ = 0.0f;       // attitude it was armed in (resting on its wheels)
   bool gearCmdDown_, gearPilotDown_;
   uint32_t gearMoveMs_;
   uint8_t gearRetries_;

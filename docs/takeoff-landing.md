@@ -165,6 +165,50 @@ steer by them: that is the next step (phase 6 of the VIO plan).
   rotation and no acceleration along the runway for 1.5 s, with the gravity
   part of the sitting pitch taken off.
 
+### Landing direction
+
+The plane lands on the take-off heading, or on its reciprocal when the wind
+estimate shows more than 2 m/s of tailwind on the take-off heading (event
+"landing the other way: tailwind on the take-off heading"). The choice is
+made once, when the landing circuit starts, and the circuit, approach and
+roll-out all use it. Without a wind estimate (no VIO, no ranges) it lands on
+the take-off heading. Take off into the wind or across it: the landing then
+never has more than a crosswind.
+
+### On the ground (tail dragger, short grass)
+
+* **Arming**: the rudder/tail wheel holds the heading the plane had when
+  armed; the take-off roll starts from wherever it points then, if that is
+  within 35° of the take-off heading.
+* **Wings level on the ground** (arming, take-off roll before rotation,
+  roll-out, taxi): if a gust tilts the plane more than 1.5°, the ailerons
+  push the low wing back up. While armed and waiting, a tail lifted more
+  than 2° gets up elevator to hold it down.
+* **Flare**: the rudder holds the landing heading (not the turn rate) so the
+  wheels touch pointing down the strip.
+* **Roll-out**:
+  * ailerons into the wind (with a wind estimate): a quarter of full
+    deflection per m/s of crosswind, at most half (reached at 2 m/s);
+  * elevator, once below 3/4 of the rotate speed: full up (tail wheel
+    pressed down) while the air still flows over the tail from the front,
+    i.e. ground speed more than 1 m/s above the tailwind component; 0.6
+    forward once the tailwind is faster than the ground speed (up elevator
+    would lift the tail over); neutral in between. Without a wind estimate:
+    full up above 3 m/s ground speed, neutral below. Changes take 0.5 s;
+  * the tail wheel steers for the landing heading; if it is at full
+    deflection and the error keeps growing for 0.4 s (the plane is
+    weathervaning) it lets the plane turn and holds the new heading
+    instead of fighting it.
+
+Simulator results (`sim/landing_wind.py`, the orbit mission, 0–4 m/s from 12
+directions, 3 seeds; take-offs into or across the wind): 75 of 75 landings
+without a wingtip, nose or propeller strike. With the wind swinging round
+180° mid-flight (a tailwind on the take-off heading): 72 of 72 with VIO.
+**Without VIO, 12 of 72 tailwind landings ended in a propeller strike**
+(nosed over at about 3.6 m/s, the reciprocal not chosen because there is
+no wind estimate): land into the wind by hand, or fly with VIO, when the
+wind has turned.
+
 Results in the simulator (the v1 airframe, 1.0-1.25 kg, 52 scenarios):
 touchdown sink 0.0-0.2 m/s on normal landings, 0.42 m/s on the gear-up belly
 landing - inside the carbon legs' 0.6 m/s.
