@@ -89,6 +89,7 @@ void NavFilter::reset() {
   rechecks_ = 0;
   dzLast_ = 0.0f;
   flown_m_ = 0.0f;
+  besideLock_ = false;
   out_.dlHoriz = -1.0f;
 }
 
@@ -630,8 +631,14 @@ void NavFilter::processRange(const RangeMeas& r, const NavInputs& in) {
       if (vioGood && sinceStage_ >= 10 && nisEw_ > 6.0f) {
         nisEw_ = 1.0f;
         sinceStage_ = 0;
-        reopenDongle(pN, pE, sqrtf(maxf(sqf(r.range) - dz * dz, 0.0f)), nowMs);
-        return;
+        // Located from a ring beside the take-off point: the dongle was
+        // measured, so it is the plane's own path that has drifted.
+        // (Located from a ring beside the take-off point: the dongle was
+        // measured; the rejections below handle the plane's own drift.)
+        if (!besideLock_) {
+          reopenDongle(pN, pE, sqrtf(maxf(sqf(r.range) - dz * dz, 0.0f)), nowMs);
+          return;
+        }
       }
     }
     lastRangeMs_ = in.nowUs / 1000u;
@@ -655,15 +662,25 @@ void NavFilter::processRange(const RangeMeas& r, const NavInputs& in) {
     if (r.kind == 1) {
       const uint32_t nowMs = in.nowUs / 1000u;
       const bool vioGood = lastVioMs_ != kNever && nowMs - lastVioMs_ < 2000u;
-      if (vioGood || (stage1Ms_ != 0 && nowMs - stage1Ms_ < 60000u)) {
+      const bool measuredBeside = besideLock_;
+      if (!measuredBeside && (vioGood || (stage1Ms_ != 0 && nowMs - stage1Ms_ < 60000u))) {
         reopenDongle(pN, pE, sqrtf(maxf(sqf(r.range) - dz * dz, 0.0f)), nowMs);
         return;
       }
       stage1Ms_ = nowMs ? nowMs : 1;
       sinceStage_ = 0;
     }
-    P_[PN][PN] += y * y;
-    P_[PE][PE] += y * y;
+    // Widen along the line of sight only: a range says nothing about the
+    // other direction, and widening that too lets a range taken near the
+    // dongle swing the estimate sideways.
+    {
+      const float hN = dN, hE = dE, hh = sqrtf(hN * hN + hE * hE);
+      const float uN = hh > 1.0f ? hN / hh : 0.7071f, uE = hh > 1.0f ? hE / hh : 0.7071f;
+      P_[PN][PN] += y * y * uN * uN + 1.0f;
+      P_[PE][PE] += y * y * uE * uE + 1.0f;
+      P_[PN][PE] += y * y * uN * uE;
+      P_[PE][PN] = P_[PN][PE];
+    }
     conditionP();
     if (update(1, z, hx, H, Rv, 0.0f)) {
       lastRangeMs_ = in.nowUs / 1000u;
@@ -882,6 +899,7 @@ void NavFilter::seedFromRing(float anchorUp) {
     x_[AN] = x_[AE] = 0.0f;
     P_[AN][AN] = P_[AE][AE] = sqf(med + sd);
     dlState_ = DL_LOCKED;
+    besideLock_ = true;
     ringN_ = 0;
     return;
   }

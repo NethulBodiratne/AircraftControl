@@ -284,7 +284,8 @@ class NavFilter {
   uint8_t sinceStage_;
   uint8_t rechecks_;
   float dzLast_;
-  float flown_m_;              // distance flown since the candidates were seeded
+  float flown_m_;
+  bool besideLock_;            // located from a ring beside the take-off point (never re-opened)              // distance flown since the candidates were seeded
 
   NavOutput out_;
   pilink::Vio last_;
