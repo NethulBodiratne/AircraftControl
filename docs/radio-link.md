@@ -528,6 +528,37 @@ Cold-start suite, 20 flights per scenario (140 flights):
 The cold-start suite now fails any flight whose position estimate ends up
 more than 1 km off.
 
+## Overconfidence far from home (experiment `nav_exp`)
+
+Without a pitot the airspeed comes from the thrust–drag model, which knows
+nothing of steep banks, pull-ups and throttle slams. Flown hard (the random
+pilot), airspeed, wind, VIO scale and heading offset trade off against each
+other confidently and wrongly: in one flight the scale went 0.74–1.08 while
+claiming ±1–3 %, and the heading offset jumped 7° while claiming ±0.5°. Far
+from home the estimate was 100+ m off while claiming ±15 m. For about half
+of the airborne time the error is more than 3× the claimed uncertainty.
+
+`nav_exp` (experiment, default 0) adds: 1 = widen the airspeed model's
+noise in steep banks, pull-ups and big throttle changes; 2 = floors on the
+VIO scale (3 %) and heading offset (2°); 4 = once located, ranges also
+correct the VIO scale. Random pilot, 12 flights each:
+
+| nav_exp | home error median / worst | time error > 3× claimed | nav error median / max |
+|---|---|---|---|
+| 0 | 28 / 117 m | 52 % | 31 / 271 m |
+| 1 | 34 / 109 m | 44 % | 25 / 187 m |
+| 2 | 21 / 269 m | 30 % | 46 / 335 m |
+| 4 | 29 / 99 m | 64 % | 38 / 190 m |
+| 1+2 | 28 / 169 m | 44 % | 47 / 239 m |
+| 1+4 | 36 / 109 m | 49 % | 26 / 185 m |
+| 2+4 | 54 / 233 m | 38 % | 54 / 351 m |
+| all | 24 / 187 m | 45 % | 57 / 332 m |
+
+Cold starts (140 flights): 0 = 104 passed, dongle error median 8.2 m; 1 =
+101, 6.5 m; 1+4 = 99, 7.3 m. None removes the overconfidence. 1 helps most,
+but on CI's own seeds it fails two checks by a little, so it stays an
+experiment for real flights.
+
 ## Range rings round the plane (map)
 
 Each range puts the dongle on a circle round where the plane was when it

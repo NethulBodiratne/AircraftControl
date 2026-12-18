@@ -39,7 +39,7 @@ float ftmSd(const RangeMeas& r, float dz) {
 }  // namespace
 
 NavFilter::NavFilter()
-    : cdLearned_(0.0f), ringN_(0), lastMoveUs_(0), moveSeen_(false), recN_(0), recHead_(0), recSeq_(0) {
+    : cdLearned_(0.0f), ringN_(0), lastMoveUs_(0), moveSeen_(false), recN_(0), recHead_(0), recSeq_(0), prevThr_(0.0f) {
   reset();
 }
 
@@ -307,10 +307,26 @@ void NavFilter::predict(const NavInputs& in, float dt) {
   P_[PN][PN] += qPos * dt;
   P_[PE][PE] += qPos * dt;
   P_[VA][VA] += sqf(kQVa) * dt;
+  // nav_exp bit 1: the thrust-drag model knows nothing of steep banks,
+  // pull-ups and throttle slams: let the airspeed wander there.
+  if (in.navExp & 1) {
+    const float bank = clampf((fabsf(in.roll) - 0.35f) / 0.35f, 0.0f, 1.0f);
+    const float pull = clampf((fabsf(in.climbRate) - 2.0f) / 2.0f, 0.0f, 1.0f);
+    const float slam = clampf(fabsf(in.throttle - prevThr_) / (dt > 1e-3f ? dt : 1e-3f) / 2.0f, 0.0f, 1.0f);
+    const float m = maxf(bank, maxf(pull, slam));
+    P_[VA][VA] += sqf(2.0f) * m * dt;
+  }
+  prevThr_ = in.throttle;
   P_[WN][WN] += sqf(kQWind) * dt;
   P_[WE][WE] += sqf(kQWind) * dt;
   P_[A][A] += sqf(kQAngle) * dt;
   P_[S][S] += sqf(kQScale) * dt;
+  // nav_exp bit 2: VIO's scale and heading offset are never known better
+  // than about 3 % and 2 deg (honest growth of the position uncertainty).
+  if (in.navExp & 2) {
+    if (P_[S][S] < sqf(0.03f)) P_[S][S] = sqf(0.03f);
+    if (P_[A][A] < sqf(2.0f * kDeg)) P_[A][A] = sqf(2.0f * kDeg);
+  }
   conditionP();
 }
 
@@ -677,6 +693,9 @@ uint8_t NavFilter::processRange(const RangeMeas& r, const NavInputs& in, float* 
     H[0][PE] = dE / rs;
     H[0][AN] = -dN / rs;
     H[0][AE] = -dE / rs;
+    // nav_exp bit 4: the path from the take-off point scales with VIO's
+    // scale, so a range also says something about it.
+    if ((in.navExp & 4) && x_[S] > 0.3f) H[0][S] = (dN * pN + dE * pE) / (rs * x_[S]);
     // The FTM noise has a floor (reflections, calibration: measured per
     // channel width on the bench) that averaging does not remove; near
     // overhead the height error shows up in the range.

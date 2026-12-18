@@ -111,6 +111,7 @@ struct NavInputs {
   float rssiP0;       // dBm at 1 m
   float rssiExp;      // path-loss exponent
   uint8_t rssiBank;   // signal strength in the dongle search (rssi_bank experiment, 0 = as before)
+  uint8_t navExp;     // nav_exp experiment bits (0 = as before)
   // Parameters
   float magBlendTauS;
   float timeoutMs;
@@ -282,7 +283,8 @@ class NavFilter {
   int rangeN_;
   uint32_t lastFtmMs_, lastRangeMs_, lastMeasMs_, lastFtmMeasMs_;
   float cdLearned_, prevVa_, dvF_;
-  uint8_t rangeRejectRun_[2];  // consecutive rejects: FTM, RSSI (counted apart)
+  uint8_t rangeRejectRun_[2];
+  float prevThr_;  // consecutive rejects: FTM, RSSI (counted apart)
 
   static const int kQ = 4;
   pilink::Vio vioQ_[kQ];

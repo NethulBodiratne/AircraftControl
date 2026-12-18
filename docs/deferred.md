@@ -79,6 +79,14 @@ affected (the located dongle sits in the same frame). Left for now by the
 owner's choice; likely sources to test first are the compass-calibration
 residual and VIO's frame alignment.
 
+## Overconfidence far from home
+
+After hard manoeuvres without a pitot the estimate can be 100+ m off while
+claiming ±15 m (radio-link.md, "Overconfidence far from home"). The
+experiment `nav_exp` (1 = distrust the airspeed model while manoeuvring)
+helps but does not cure it and stays off by default. A better fix is still
+to be found.
+
 ## Found while testing, not yet looked at
 
 * (Fixed since: the covariance runaway; see radio-link.md. Being worked on:
