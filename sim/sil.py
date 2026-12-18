@@ -374,10 +374,10 @@ def setup_fdm(args):
     fdm["gear/gear-cmd-norm"] = 1.0
     # (wind must be set after run_ic, which resets the atmosphere)
     # Wind: direction it blows FROM (meteorological).
-    if args.wind > 0:
-        wd = math.radians(args.wind_dir)
-        fdm["atmosphere/wind-north-fps"] = -args.wind * math.cos(wd) / FT
-        fdm["atmosphere/wind-east-fps"] = -args.wind * math.sin(wd) / FT
+    # (the plane is put down calm and settles on its wheels for 1 s; then
+    # the wind starts: see the control loop)
+    fdm["atmosphere/wind-north-fps"] = 0.0
+    fdm["atmosphere/wind-east-fps"] = 0.0
     if args.turbulence > 0:
         fdm["atmosphere/turb-type"] = 3  # MIL-F-8785C / MIL-HDBK-1797
         fdm["atmosphere/turbulence/milspec/windspeed_at_20ft_AGL-fps"] = \
@@ -466,6 +466,7 @@ def run(args):
     steps_per_ctrl = max(1, int(round(args.fdm_rate / args.rate)))
     dt_fdm = 1.0 / args.fdm_rate
     t = 0.0
+    wind_on = False
     k = 0
     log_every = max(1, int(round(args.rate / args.log_rate)))
     rows, events = [], []
@@ -563,12 +564,17 @@ def run(args):
             dt_c = dt_fdm * steps_per_ctrl
             motor_dead = failures.get("motor", 1e9) <= t
             fdm["fcs/throttle-cmd-norm"] = 0.0 if motor_dead else max(0.0, out.throttle)
+            if args.wind > 0 and not wind_on and t >= 1.0:
+                wind_on = True
+                wd = math.radians(args.wind_dir)
+                fdm["atmosphere/wind-north-fps"] = -args.wind * math.cos(wd) / FT
+                fdm["atmosphere/wind-east-fps"] = -args.wind * math.sin(wd) / FT
             # Grass holds a plane that is nearly still with the motor off
             # (JSBSim's rolling friction alone lets a parked plane creep
             # downwind): the main-wheel "brakes" stand in for that, only
             # below walking pace. The flight code knows nothing of them.
             hold = 1.0 if (fdm["velocities/vg-fps"] * FT < 0.5 and out.throttle < 0.05
-                           and fdm["gear/unit[0]/WOW"] > 0.5 and not out.armed) else 0.0
+                           and fdm["gear/unit[0]/WOW"] > 0.5 and not out.armed and t >= 1.0) else 0.0
             fdm["fcs/left-brake-cmd-norm"] = hold
             fdm["fcs/right-brake-cmd-norm"] = hold
             # Parked (disarmed, nearly still, motor off): it stays where it
