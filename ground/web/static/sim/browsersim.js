@@ -14,7 +14,7 @@
   // name, MsgId, interval s (USB profile), interval s (power saving) - as tlm::Scheduler
   const TLM = [["SYS", 0, 0.25, 1.0], ["ATT", 1, 0.04, 0.25], ["ALT", 2, 0.1, 0.5], ["OUT", 3, 0.1, 1.0],
     ["IMU", 4, 0.04, 2.0], ["RC", 5, 0.2, 2.0], ["SEN", 6, 0.5, 4.0], ["CAL", 7, 0.5, 4.0], ["SPD", 8, 1.0, 4.0], ["RED", 9, 0.5, 4.0], ["TKO", 10, 0.5, 4.0],
-    ["NAV", 11, 0.2, 2.0], ["PI", 12, 0.5, 4.0], ["LNK", 13, 0.5, 2.0], ["DLC", 14, 1.0, 4.0], ["RNG", 15, 0.25, 2.0]];
+    ["NAV", 11, 0.1, 2.0], ["PI", 12, 0.5, 4.0], ["LNK", 13, 0.5, 2.0], ["DLC", 14, 1.0, 4.0], ["RNG", 15, 0.25, 2.0]];
   // Sensor periods (s), normal / power saving - as app.cpp kRatesNormal / kRatesSave
   const RATES = { normal: { baro: 0.02, range: 0.01, aspd: 0.02, imu2: 0.01 }, save: { baro: 0.1, range: 0.1, aspd: 0.1, imu2: 0.1 },
     // on the ground with nothing to do: just above the health timeouts
@@ -445,13 +445,17 @@ class BrowserSim {
       ac.cmd.ail_l = X.fc_out(0) * D2R; ac.cmd.ail_r = X.fc_out(1) * D2R;
       ac.cmd.elev = X.fc_out(2) * D2R; ac.cmd.rud = X.fc_out(3) * D2R; ac.cmd.thr = X.fc_out(4);
       let len;
-      while ((len = X.fc_tx())) this._send(this.fc.read(len));
-      // Telemetry (same encoder as the board)
+      const T = Math.floor(t * 1000);
+      while ((len = X.fc_tx())) { X.fc_tlm_note(T, len, 0); this._send(this.fc.read(len)); }
+      // Telemetry (same encoder as the board). NAV goes out as often as the
+      // radio's airtime budget allows (2-10 Hz; 10 Hz without the dongle,
+      // as on the USB cable), like the plane.
       for (const [name, id, iv, ivSave] of TLM) {
         if (t >= (this.next[name] || 0)) {
-          this.next[name] = t + (this.powerSave ? ivSave : iv);
+          const navIv = name === "NAV" && !this.powerSave ? X.fc_nav_interval_ms(T, o.fitDongle ? 0 : 1) / 1000 : 0;
+          this.next[name] = t + (navIv || (this.powerSave ? ivSave : iv));
           const l = X.fc_tlm(id, NaN);
-          if (l) this._send(this.fc.read(l));
+          if (l) { X.fc_tlm_note(T, l, name === "NAV" ? 1 : 0); this._send(this.fc.read(l)); }
         }
       }
       this._extras(t);

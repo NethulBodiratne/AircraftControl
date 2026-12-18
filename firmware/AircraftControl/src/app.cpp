@@ -787,6 +787,9 @@ void pollTelemetry() {
     default: break;
   }
   sendTelemetryFrame(buf, n, false);
+#if HAS_DONGLE_LINK
+  if (n) dongle::noteTlm(ms, n, id == tlm::MSG_NAV);
+#endif
   gTlmSched.sent(id, ms);
 }
 
@@ -1595,6 +1598,8 @@ void loop() {
     if (millis() - lastProfileMs >= 250) {
       lastProfileMs = millis();
       gTlmSched.setProfile(want);
+      // Position as often as the channel budget allows (adaptive NAV).
+      gTlmSched.setInterval(tlm::MSG_NAV, dongle::navInterval(millis(), want));
     }
   }
 #endif

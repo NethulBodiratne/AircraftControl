@@ -521,6 +521,20 @@ EXPORT int fc_radio_step(uint32_t now_ms, float slant_m, float rssi_mean_dbm, fl
 // 4 session end ms (planned), 5 channel width (20/40), 6 width reason,
 // 7 width switches, 8 fall-backs, 9 sessions thrown away, 10 the dongle's
 // own width, 11 width changing, 12 session width.
+// Telemetry airtime: the browser reports every line it sends; the NAV
+// interval the link allows now (ms; usb = no radio limit).
+EXPORT void fc_tlm_note(uint32_t nowMs, int bytes, int nav) {
+  gRadio.air.onFrame(nowMs, static_cast<size_t>(bytes), nav != 0, gRadio.bwc.bw() == radio::BW_40);
+}
+EXPORT int fc_nav_interval_ms(uint32_t nowMs, int usb) {
+  if (usb || !gRadio.on) return 100;
+  const float ftm = gRadio.ch.run ? gRadio.ch.airtimePct : 0.0f;
+  const radio::Tier t = gRadio.lq.tier();
+  const tlm::Profile p = t >= radio::TIER_SLIM ? tlm::PROFILE_SLIM : tlm::PROFILE_RADIO;
+  const uint16_t ms = radio::navIntervalMs(t, p, gRadio.air.pct(nowMs, true), ftm, gRadio.air.navFrameMs(), 20.0f);
+  return ms ? ms : 2000;
+}
+
 EXPORT float fc_radio_at(int i) {
   switch (i) {
     case 0: return static_cast<float>(gRadio.sessions);
@@ -536,6 +550,7 @@ EXPORT float fc_radio_at(int i) {
     case 10: return gRadio.apBw ? 40.0f : 20.0f;
     case 11: return gRadio.bwc.switching() ? 1.0f : 0.0f;
     case 12: return gRadio.sessBw ? 40.0f : 20.0f;
+    case 13: return gRadio.air.pct(gRadio.lastMs, false) + (gRadio.ch.run ? gRadio.ch.airtimePct : 0.0f);   // telemetry + FTM airtime, %
     default: return 0.0f;
   }
 }

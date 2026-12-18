@@ -1531,6 +1531,37 @@ static void testNavCovarianceLongFlight() {
 
 // The rangefinder paused on purpose (high in cruise) is not a failure; a
 // rangefinder that does not come back after the pause is.
+// Telemetry airtime and the adaptive NAV rate.
+static void testNavRate() {
+  printf("Adaptive NAV rate (airtime budget)\n");
+  using radio::AirtimeMeter;
+  CHECK_NEAR(radio::frameAirtimeMs(110, false), 0.2f + 880.0f / 6500.0f, 1e-4f);
+  CHECK(radio::frameAirtimeMs(110, true) < radio::frameAirtimeMs(110, false));
+  AirtimeMeter m;
+  for (int i = 0; i < 10; ++i) m.onFrame(1000u + i * 100u, 100, i % 2 == 0, false);
+  const float one = radio::frameAirtimeMs(100, false);
+  CHECK_NEAR(m.pct(1950u, false), 10.0f * one / 10.0f, 0.01f);   // ms per s -> %
+  CHECK_NEAR(m.pct(1950u, true), 5.0f * one / 10.0f, 0.01f);
+  CHECK(m.pct(4000u, false) == 0.0f);                              // a second later: gone
+  const float nav = m.navFrameMs();
+  CHECK(radio::navIntervalMs(radio::TIER_GOOD, tlm::PROFILE_USB, 50.0f, 50.0f, nav, 20.0f) == 100);
+  CHECK(radio::navIntervalMs(radio::TIER_GOOD, tlm::PROFILE_RADIO, 3.0f, 5.0f, nav, 20.0f) == 100);   // room: 10 Hz
+  CHECK(radio::navIntervalMs(radio::TIER_GOOD, tlm::PROFILE_RADIO, 12.0f, 8.0f, nav, 20.0f) == 500);  // budget full: 2 Hz
+  const uint16_t mid = radio::navIntervalMs(radio::TIER_GOOD, tlm::PROFILE_RADIO, 12.0f, 7.9f, nav, 20.0f);
+  CHECK(mid > 100 && mid < 500);                                    // 0.1 % spare: in between
+  CHECK(radio::navIntervalMs(radio::TIER_WEAK, tlm::PROFILE_RADIO, 1.0f, 1.0f, nav, 20.0f) == 500);
+  CHECK(radio::navIntervalMs(radio::TIER_SLIM, tlm::PROFILE_SLIM, 1.0f, 1.0f, nav, 20.0f) == 0);
+  CHECK(radio::navIntervalMs(radio::TIER_GOOD, tlm::PROFILE_SAVE, 1.0f, 1.0f, nav, 20.0f) == 0);
+  tlm::Scheduler sch;
+  sch.setProfile(tlm::PROFILE_RADIO);
+  sch.setInterval(tlm::MSG_NAV, 100);
+  CHECK(sch.intervalMs(tlm::MSG_NAV) == 100);
+  sch.setInterval(tlm::MSG_NAV, 0);
+  CHECK(sch.intervalMs(tlm::MSG_NAV) == 100);
+  sch.setProfile(tlm::PROFILE_USB);
+  CHECK(sch.intervalMs(tlm::MSG_NAV) == 100);
+}
+
 // The range log behind the rings on the map: every range is logged with
 // where the plane thought it was, and whether the navigation used it.
 static void testRangeLog() {
@@ -2012,6 +2043,7 @@ int main() {
   testDongleColdStart();
   testNavCovarianceLongFlight();
   testLogLine();
+  testNavRate();
   testRangeLog();
   testRangePause();
   testPiState();

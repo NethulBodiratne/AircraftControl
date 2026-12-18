@@ -126,6 +126,53 @@ tlm::Profile profileFor(Tier t, tlm::Profile base, bool powerSave) {
 }
 
 // ---------------------------------------------------------------------------
+float frameAirtimeMs(size_t bytes, bool bw40) {
+  return 0.2f + static_cast<float>(bytes) * 8.0f / (bw40 ? 13500.0f : 6500.0f);
+}
+
+AirtimeMeter::AirtimeMeter() : navFrameMs_(frameAirtimeMs(110, false)) {
+  for (int i = 0; i < kSlots; ++i) {
+    ms_[i] = navMs_[i] = 0.0f;
+    slot_[i] = 0xFFFFFFFFu;
+  }
+}
+
+void AirtimeMeter::onFrame(uint32_t nowMs, size_t bytes, bool nav, bool bw40) {
+  const uint32_t s = nowMs / 250u;
+  const int i = static_cast<int>(s % kSlots);
+  if (slot_[i] != s) {
+    slot_[i] = s;
+    ms_[i] = navMs_[i] = 0.0f;
+  }
+  const float a = frameAirtimeMs(bytes, bw40);
+  ms_[i] += a;
+  if (nav) {
+    navMs_[i] += a;
+    navFrameMs_ = a;
+  }
+}
+
+float AirtimeMeter::pct(uint32_t nowMs, bool withoutNav) const {
+  const uint32_t s = nowMs / 250u;
+  float sum = 0.0f;
+  for (int i = 0; i < kSlots; ++i)
+    if (slot_[i] != 0xFFFFFFFFu && s - slot_[i] < static_cast<uint32_t>(kSlots))
+      sum += ms_[i] - (withoutNav ? navMs_[i] : 0.0f);
+  return sum / 1000.0f * 100.0f;  // ms per second -> %
+}
+
+uint16_t navIntervalMs(Tier t, tlm::Profile p, float tlmPctNoNav, float ftmPct, float navFrameMs,
+                       float budgetPct) {
+  if (p == tlm::PROFILE_USB) return 100;
+  if (p != tlm::PROFILE_RADIO) return 0;
+  if (t != TIER_GOOD) return 500;
+  const float spare = budgetPct - tlmPctNoNav - ftmPct;   // % of the channel
+  if (spare <= 0.0f) return 500;
+  const float ms = navFrameMs / (spare / 100.0f);        // NAV interval that fills the spare
+  return static_cast<uint16_t>(ms < 100.0f ? 100.0f : ms > 500.0f ? 500.0f : ms);
+}
+
+// ---------------------------------------------------------------------------
 const float FtmController::kExchangeMs = 0.3f;
 
 FtmController::FtmController()

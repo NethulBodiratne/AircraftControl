@@ -193,6 +193,10 @@ class Scheduler {
   // Call after the message was actually sent.
   void sent(int id, uint32_t nowMs);
   uint16_t intervalMs(int id) const { return interval_[id]; }
+  // Overrides one message's interval until the next setProfile (0 = keep).
+  void setInterval(int id, uint16_t ms) {
+    if (id >= 0 && id < MSG_COUNT && ms) interval_[id] = ms;
+  }
 
  private:
   uint16_t interval_[MSG_COUNT];

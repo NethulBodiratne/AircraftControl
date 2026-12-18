@@ -11,6 +11,7 @@ const ROOT = path.join(__dirname, "..");
 for (const f of ["fc_wasm.js", "aircraft.js", "protocol.js", "fdm.js", "deadreckon.js", "browsersim.js"])
   vm.runInThisContext(fs.readFileSync(path.join(ROOT, "ground/web/static/sim", f), "utf8"), { filename: f });
 globalThis.S = { settings: {} };   // the planner reads ground-station settings
+vm.runInThisContext(fs.readFileSync(path.join(ROOT, "ground/web/static/navproject.js"), "utf8"), { filename: "navproject.js" });
 vm.runInThisContext(fs.readFileSync(path.join(ROOT, "ground/web/static/planner.js"), "utf8"), { filename: "planner.js" });
 
 // Circuit with a tree on the climb-out: crashes without avoidance, and the
@@ -250,6 +251,62 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
     r.sim.setOptions({ fail: { magNoise: true } }); r.run(6);
     check(r.st.RED.mag1_ok === 0 && r.st.RED.mag_act === 2, `magnet near the boom compass: boom ok ${r.st.RED.mag1_ok}, compass in use ${r.st.RED.mag_act}`);
     r.sim.setOptions({ fail: { magNoise: false } });
+  }
+  {
+    // Position on the map: NAV as often as the radio's airtime budget allows
+    // (at least 5 Hz on a good link with FTM running, the 20 % budget kept,
+    // 2 Hz within 1 s of the link turning weak), and moved forward along
+    // the turn by its age: never more than 1 m ahead of the plane (95 % of
+    // the time), and in turns no further to the side than unprojected + 0.5 m.
+    const r = await rig();
+    const clock = new NavProject.NavClock();
+    let nav = null, att = null, weakAt = null, weakNavAt = null, prevNavT = null;
+    const navTimes = [], ahead = [], aheadTruth = [], aheadTruthU = [], sideP = [], sideU = [], overBudget = [];
+    r.sim.onLine = ((orig) => (line) => {
+      orig(line);
+      const [t, d] = Protocol.parseLine(line);
+      if (t === "NAV" && d.mode >= 1) { nav = d; clock.observe(r.sim.t, d.t_ms); navTimes.push([r.sim.t, r.st.LNK ? r.st.LNK.tier : -1, r.st.LNK ? r.st.LNK.ftm_run : 0]);
+        if (weakAt !== null && weakNavAt === null && prevNavT !== null && r.sim.t - prevNavT > 0.45) weakNavAt = r.sim.t;
+        prevNavT = r.sim.t; }
+      if (t === "ATT") att = d;
+    })(r.sim.onLine);
+    const each = () => {
+      const ac = r.sim.ac, X = r.sim.fc.X, T = Math.floor(r.sim.t * 1000);
+      if (!(r.st.SYS && r.st.SYS.airborne) || !nav) return;
+      const tot = X.fc_radio_at(13), iv = X.fc_nav_interval_ms(T, 0);
+      if (iv < 500) overBudget.push(tot > 20.5 ? 1 : 0);
+      if (weakAt === null && r.st.LNK && r.st.LNK.tier === 1) weakAt = r.sim.t;
+      const og = r.sim.origin, pos = [ac.pos[0] - og[0], ac.pos[1] - og[1]], v = Math.hypot(ac.vel[0], ac.vel[1]);
+      if (v < 5) return;
+      const un = ac.vel[0] / v, ue = ac.vel[1] / v;
+      const p = NavProject.project(nav, att ? att.roll : 0, clock.age(r.sim.t, nav.t_ms));
+      const err = (q) => [(q[0] - pos[0]) * un + (q[1] - pos[1]) * ue, -(q[0] - pos[0]) * ue + (q[1] - pos[1]) * un];
+      const ep = err([p.pn, p.pe]), eu = err([nav.pn, nav.pe]), est = err([X.fc_nav_at(1), X.fc_nav_at(2)]);
+      // "ahead" against the estimate itself (the projection can only follow it)
+      ahead.push(ep[0] - est[0]); aheadTruth.push(ep[0]); aheadTruthU.push(eu[0]);
+      if (Math.abs(ac.euler()[0]) > 20 * D2R) { sideP.push(Math.abs(ep[1])); sideU.push(Math.abs(eu[1])); }
+    };
+    r.run(3, each); r.cmd("mission 3"); r.run(0.5, each); r.cmd("arm yes"); r.run(70, each);
+    // good link, FTM running: NAV rate
+    // within stretches of good link with FTM running (gaps between two
+    // such reports, ignoring the jumps across weak stretches)
+    const gaps = [];
+    for (let i = 1; i < navTimes.length; i++) {
+      const a = navTimes[i - 1], b = navTimes[i];
+      if (a[1] === 0 && b[1] === 0 && a[2] && b[2] && b[0] - a[0] < 1.0) gaps.push(b[0] - a[0]);
+    }
+    const hz = gaps.length > 20 ? gaps.length / gaps.reduce((x, y) => x + y, 0) : 0;
+    r.sim.setOptions({ rssiP0: -52 }); r.run(25, each);
+    const q95 = (a) => a.slice().sort((x, y) => x - y)[Math.floor(0.95 * a.length)];
+    const mean = (a) => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length);
+    const budgetFrac = mean(overBudget);
+    check(hz >= 5, `NAV on a good link with FTM running: ${hz.toFixed(1)} Hz (at least 5)`);
+    check(budgetFrac < 0.05, `airtime budget: over 20 % in ${(100 * budgetFrac).toFixed(1)} % of the time NAV was faster than 2 Hz`);
+    check(weakAt !== null && weakNavAt !== null && weakNavAt - weakAt <= 1.5,
+      `weak link: NAV back to 2 Hz ${weakAt === null ? "(never weak)" : weakNavAt === null ? "never" : (weakNavAt - weakAt).toFixed(1) + " s"} after the link turned weak`);
+    check(ahead.length > 100 && q95(ahead) <= 1.0, `projected position ahead of the estimate: 95th percentile ${q95(ahead).toFixed(2)} m (at most 1 m)`);
+    console.log(`  (info) ahead of the true plane, 95th percentile: projected ${q95(aheadTruth).toFixed(2)} m, unprojected ${q95(aheadTruthU).toFixed(2)} m; median ${aheadTruth.slice().sort((a, b) => a - b)[aheadTruth.length >> 1].toFixed(2)} / ${aheadTruthU.slice().sort((a, b) => a - b)[aheadTruthU.length >> 1].toFixed(2)} m`);
+    check(sideP.length > 50 && mean(sideP) <= mean(sideU) + 0.5, `sideways in turns: projected ${mean(sideP).toFixed(2)} m, unprojected ${mean(sideU).toFixed(2)} m`);
   }
   {
     // Range rings round the plane (RNG): they arrive from the first range,

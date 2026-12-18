@@ -45,6 +45,7 @@ void queueBw(int bw) {
   gCtlPending = true;
 }
 radio::FtmChoice gChoice = {false, 32, 2, radio::FTM_R_OFF, 0.0f, 0.0f};
+radio::AirtimeMeter gAir;
 bool gLrOn = false;           // station in LR-only mode
 uint32_t gLrChangeMs = 0;
 uint32_t gNextRssiMs = 0;
@@ -318,6 +319,13 @@ void status() {
 #else
   Serial.println(F(", no FTM on this chip"));
 #endif
+}
+
+void noteTlm(uint32_t nowMs, size_t bytes, bool nav) { gAir.onFrame(nowMs, bytes, nav, gBw.bw() == radio::BW_40); }
+
+uint16_t navInterval(uint32_t nowMs, tlm::Profile p) {
+  const float ftm = gChoice.run ? gChoice.airtimePct : 0.0f;
+  return radio::navIntervalMs(gLq.tier(), p, gAir.pct(nowMs, true), ftm, gAir.navFrameMs(), 20.0f);
 }
 
 }  // namespace dongle

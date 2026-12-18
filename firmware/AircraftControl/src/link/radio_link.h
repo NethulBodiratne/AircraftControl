@@ -90,6 +90,38 @@ class LinkQuality {
 tlm::Profile profileFor(Tier t, tlm::Profile base, bool powerSave);
 
 // ---------------------------------------------------------------------------
+// Telemetry airtime on the radio (one Wi-Fi frame per telemetry line) and
+// how often the position (NAV) can go out within the channel budget.
+// ---------------------------------------------------------------------------
+// One frame's airtime, ms: preamble, ACK and spacing (about 0.2 ms) plus the
+// bytes at the slowest HT rate (MCS0: 6.5 Mbit/s at 20 MHz, 13.5 at 40), so
+// the estimate errs on the high side.
+float frameAirtimeMs(size_t bytes, bool bw40);
+
+class AirtimeMeter {
+ public:
+  AirtimeMeter();
+  void onFrame(uint32_t nowMs, size_t bytes, bool nav, bool bw40);
+  // Share of the channel over the last second, %; withoutNav leaves the NAV
+  // frames out.
+  float pct(uint32_t nowMs, bool withoutNav) const;
+  float navFrameMs() const { return navFrameMs_; }
+
+ private:
+  static const int kSlots = 4;  // 250 ms each
+  float ms_[kSlots], navMs_[kSlots];
+  uint32_t slot_[kSlots];       // which 250 ms slot each holds
+  float navFrameMs_;
+};
+
+// NAV interval, ms, or 0 to leave the profile's own. USB: 100 (10 Hz). A
+// GOOD radio link: 100-500, as fast as the budget (% of the channel for
+// telemetry and FTM together) leaves room for. WEAK: 500. SLIM and power
+// saving: the profile's own.
+uint16_t navIntervalMs(Tier t, tlm::Profile p, float tlmPctNoNav, float ftmPct, float navFrameMs,
+                       float budgetPct);
+
+// ---------------------------------------------------------------------------
 // FTM ranging: chooses the frame count and burst period before every
 // session (a session = 16-64 frames in 4 or 8 bursts, 0.8-8 s), or pauses.
 // ---------------------------------------------------------------------------

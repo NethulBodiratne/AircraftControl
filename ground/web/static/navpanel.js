@@ -19,6 +19,7 @@ const NAVM = {
   tiers: [],                                // [t, tier, lr, bw] link tier history
   dlc: [], lastDlcT: null,                  // candidate dongle positions [n, e, w%] (DLC)
   rings: [], lastRngSeq: null,              // ranges round the plane (RNG): {seq, kind, st, n, e, r, lo, hi}
+  clock: null,                              // plane-to-ground clock offset (navproject.js)
   airSince: null,                           // ground-station time the plane left the ground
 };
 
@@ -58,6 +59,13 @@ function navUpdate() {
   NAVM.wasArmed = armed;
   if (n && n.t_ms !== NAVM.lastNavT) {
     NAVM.lastNavT = n.t_ms;
+    // When it arrived, on the same clock as navClock() (the simulator may
+    // run faster than real time), for its age when drawn.
+    if (window.NavProject) {
+      NAVM.clock = NAVM.clock || new NavProject.NavClock();
+      const scale = S.demo && sim ? (sim.opts.timeScale || 1) : 1;
+      NAVM.clock.observe(t - (S.age.NAV || 0) * scale, n.t_ms);
+    }
     if (n.mode >= 1) {
       const last = NAVM.path[NAVM.path.length - 1];
       if (!last || Math.hypot(n.pn - last[0], n.pe - last[1]) > 1) NAVM.path.push([n.pn, n.pe]);
@@ -212,6 +220,14 @@ function renderNavTab() {
   return navWorst(st);
 }
 
+// Where to draw the plane's estimate: its last report moved forward along
+// its turn by the report's age (navproject.js), at most 1 s.
+function navShown(n) {
+  if (!n || !window.NavProject || !NAVM.clock) return { pn: n.pn, pe: n.pe, age: 0, stale: false };
+  const att = fresh("ATT", 1) ? msg("ATT") : null;
+  return NavProject.project(n, att ? att.roll : 0, NAVM.clock.age(navClock(), n.t_ms));
+}
+
 // ---- map: estimate, uncertainty, radio range, (simulator) truth -------------
 function drawNavMap(cv, compact) {
   if (!cv || cv.offsetParent === null) return;
@@ -301,10 +317,13 @@ function drawNavMap(cv, compact) {
   ctx.strokeStyle = COLORS.a; ctx.lineWidth = 2; ctx.beginPath();
   NAVM.path.forEach(([a, b], i) => (i ? ctx.lineTo(X(b), Y(a)) : ctx.moveTo(X(b), Y(a)))); ctx.stroke();
   if (n && n.mode) {
-    const col = n.mode === 1 ? COLORS.a : n.mode === 2 ? COLORS.b : COLORS.e;
-    ctx.fillStyle = col; ctx.globalAlpha = 0.15; ctx.beginPath(); ctx.arc(X(n.pe), Y(n.pn), Math.max(3, n.pos_sd * sc), 0, 7); ctx.fill();
+    const col = n.mode === 1 ? COLORS.a : n.mode === 2 ? COLORS.b : COLORS.e, sh = navShown(n);
+    ctx.fillStyle = col; ctx.globalAlpha = 0.15; ctx.beginPath(); ctx.arc(X(sh.pe), Y(sh.pn), Math.max(3, n.pos_sd * sc), 0, 7); ctx.fill();
     ctx.globalAlpha = 1; ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.stroke();
-    ctx.beginPath(); ctx.arc(X(n.pe), Y(n.pn), 4, 0, 7); ctx.fillStyle = col; ctx.fill();
+    // A report older than 1 s is shown where it was, hollow (stale).
+    ctx.beginPath(); ctx.arc(X(sh.pe), Y(sh.pn), 4, 0, 7);
+    if (sh.stale) { ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.stroke(); } else { ctx.fillStyle = col; ctx.fill(); }
+    if (sh.stale && !compact) { ctx.fillStyle = col; ctx.font = font(11); ctx.fillText(`${sh.age.toFixed(1)} s old`, X(sh.pe) + 7, Y(sh.pn) - 7); }
     // wind arrow (where the wind blows to), top right
     if (!compact && num(n.wn) && Math.hypot(n.wn, n.we) > 0.3) {
       const cx = w - 40, cy = 40, k = 6, wn = n.wn, we = n.we;

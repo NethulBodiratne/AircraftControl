@@ -612,7 +612,26 @@ estimate's own lag from the telemetry's (8 circuits at 12 m/s):
 | map, NAV projected forward by its age | 3.4–3.7 m | 1.4–1.5 m | 0.12–0.13 s |
 
 Most of what the map shows behind the plane is the telemetry's age, not the
-estimate; faster FTM would not change it. The estimate's own ~0.1 s did not
+estimate; faster FTM would not change it.
+
+Now (navproject.js): the ground station moves the last report forward by
+its age along the plane's turn (turn rate from the bank angle,
+g·tan(bank)/speed), at most 1 s old (older: shown where it was, hollow,
+with its age). The age leaves out the smallest link delay seen (the ground
+station cannot read the plane's clock), so the projection errs behind. And
+NAV itself is adaptive on the dongle link (telemetry-protocol.md: 10 Hz on
+a good link). Browser simulator, circuits with FTM running: 9.6 Hz on a
+good link, airtime budget never exceeded, 2 Hz again 0.1–0.3 s after the
+link turns weak; the projection is never more than 1 m ahead of the
+estimate (95th percentile −0.2 m) and in turns no further to the side than
+without it (+0.1 m). Against the true plane the median goes from about
+2.7 m behind to about 1 m behind; the 95th percentile ahead is 1.1–2.2 m
+(0.35–1.45 m unprojected), which is the estimate's own error (the track
+rotation in deferred.md), not the projection's.
+
+The estimate's own ~0.1 s turned out not to be a lag: the estimated track
+is rotated 0.7–2.5° about the take-off point (a heading-reference bias).
+Fitting a rotation leaves a time offset of about zero. The estimate's own ~0.1 s did not
 change with VIO's 60 ms delay or scale error removed in the simulator.
 
 ## Not done yet / open points

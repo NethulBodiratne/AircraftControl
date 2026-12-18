@@ -60,6 +60,10 @@ bool handleLine(const char* line, uint32_t nowMs);
 // A line for the dongle ("$BW,40,seq"), sent at once by the app; nullptr
 // when there is none.
 const char* takeCtl();
+// Every telemetry line sent on the radio (airtime accounting), and the NAV
+// interval the link allows now (0 = the profile's own).
+void noteTlm(uint32_t nowMs, size_t bytes, bool nav);
+uint16_t navInterval(uint32_t nowMs, tlm::Profile p);
 void fillLnk(tlm::LnkInfo& li, const fc::NavOutput& nav, uint32_t nowMs);
 void status();  // console
 

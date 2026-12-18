@@ -43,6 +43,8 @@ struct RadioSim {
   bool apAck = false;          // answer the plane once applied
   uint32_t apApplyMs = 0, outageUntilMs = 0, keepMs = 0;
   uint8_t sessBw = 0;
+  radio::AirtimeMeter air;     // telemetry airtime (adaptive NAV rate)
+  uint32_t lastMs = 0;         // time of the last step
   // Error model options (radio_config)
   float mpAmp = 0.0f;          // ground reflections: extra range at low elevation, m
   float outlierPct = 0.0f;     // sessions far too long (a reflection taken for the direct path), %
@@ -72,6 +74,7 @@ struct RadioSim {
 // station has been heard within 0.5 s; *lr = long-range mode.
 inline int step(RadioSim& r, fc::FlightController& fc, uint32_t now_ms, float slant_m, float rssi_mean_dbm,
                 float roll_rad, bool cmd_pending, int* lr) {
+  r.lastMs = now_ms;
   if (!r.on) return 0;
   const bool lrOn = r.lq.longRange();
   // Signal of one packet: mean path loss, fading (+-4 dB), antennas turned

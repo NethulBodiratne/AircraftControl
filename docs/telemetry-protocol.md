@@ -47,9 +47,17 @@ stall the 200 Hz loop):
 | SPD | 0.5 Hz | 1 Hz | 0.25 Hz |
 | RED | 1 Hz | 2 Hz | 0.25 Hz |
 | TKO | 1 Hz | 2 Hz | 0.25 Hz |
-| NAV | 2 Hz | 5 Hz | 0.5 Hz |
+| NAV | 2 Hz (2–10 Hz on the dongle link, below) | 10 Hz | 0.5 Hz |
 | PI | 1 Hz | 2 Hz | 0.25 Hz |
 | LNK | 1 Hz | 2 Hz | 0.5 Hz |
+
+On the dongle's Wi-Fi link NAV is **adaptive**: the plane counts the
+airtime of every telemetry line (one Wi-Fi frame each, at the slowest HT
+rate, so it errs high: `radio::AirtimeMeter`) and adds FTM's own estimate.
+On a GOOD link NAV goes out every 100–500 ms, as often as keeps telemetry
+plus FTM within 20 % of the channel; WEAK sets it to 2 Hz, slim and power
+saving keep their own rate. In practice telemetry and FTM take about 2.5 %
+of the channel, so a good link gets 10 Hz.
 
 A fourth profile, **slim**, is used by the dongle link when its tier is
 SLIM or LOST (weak signal or heavy loss, [radio-link.md](radio-link.md)):
