@@ -258,10 +258,13 @@ function drawNavMap(cv, compact) {
   // use only with the setting on. Not on the pilot's small map.
   if (!compact) {
     const showRej = !!S.settings.map_rings_rejected, nMax = Math.max(0, +S.settings.map_rings || 0);
-    const rings = NAVM.rings.filter((g) => (g.kind === 1 || g.kind === 2) && (g.st === 0 || showRej)).slice(-nMax);
+    const rings = NAVM.rings.filter((g) => g.kind >= 1 && g.kind <= 3 && (g.st === 0 || showRej)).slice(-nMax);
     for (const g of rings) {
       const cx = X(g.e), cy = Y(g.n), used = g.st === 0;
-      if (g.kind === 2) {
+      if (g.kind === 3) {   // weak or lost signal: at least this far (dashed)
+        ctx.strokeStyle = used ? COLORS.b : COLORS.e; ctx.lineWidth = 1; ctx.globalAlpha = used ? 0.6 : 0.4; ctx.setLineDash([3, 4]);
+        ctx.beginPath(); ctx.arc(cx, cy, g.r * sc, 0, 2 * Math.PI); ctx.stroke(); ctx.setLineDash([]);
+      } else if (g.kind === 2) {
         ctx.fillStyle = used ? COLORS.b : COLORS.e; ctx.globalAlpha = used ? 0.10 : 0.06;
         ctx.beginPath(); ctx.arc(cx, cy, Math.max(0, g.hi) * sc, 0, 2 * Math.PI); ctx.arc(cx, cy, Math.max(0, g.lo) * sc, 2 * Math.PI, 0, true); ctx.fill("evenodd");
       } else {
@@ -329,7 +332,7 @@ function drawNavMap(cv, compact) {
   if (!compact) {
     // legend
     const items = [[COLORS.a, "estimate (±uncertainty)", false], [COLORS.c, "FTM range (round the dongle; thin: round the plane)", false],
-      [COLORS.b, "signal-strength range (band: round the plane)", true],
+      [COLORS.b, "signal-strength range (band: round the plane; dashed: at least this far)", true],
       [COLORS.d, "dongle: estimate · candidates · ground ring", false]];
     if (tr) items.push([cssVar("--muted"), "true track · true dongle ▵ (simulator)", true]);
     ctx.font = font(11); let y = h - 8 - 15 * (items.length - 1);

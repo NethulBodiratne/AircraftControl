@@ -356,6 +356,7 @@ EXPORT float fc_out(int i) {
     case 4: return gOut.throttle;
     case 5: return gOut.gear_down;
     case 6: return gFc.idle() ? 1.0f : 0.0f;
+    case 7: return gFc.status().yaw_deg;   // the attitude estimate's heading (simulator checks)
     default: return 0.0f;
   }
 }

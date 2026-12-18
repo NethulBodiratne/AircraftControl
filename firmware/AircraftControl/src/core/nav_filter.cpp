@@ -318,6 +318,24 @@ void NavFilter::predict(const NavInputs& in, float dt) {
 // variance to zero or a correlation past 1 over a long flight. Restore all
 // three after every predict and update: P = (P + P^T) / 2, a floor under
 // each variance, and |Pij| <= 0.999 sqrt(Pii Pjj).
+// True if P is positive definite (Cholesky in float; fine for 9 states).
+static bool choleskyOkF(const float P[NavFilter::N][NavFilter::N]) {
+  const int n = NavFilter::N;
+  float L[NavFilter::N][NavFilter::N];
+  for (int i = 0; i < n; ++i)
+    for (int j = 0; j <= i; ++j) {
+      float acc = P[i][j];
+      for (int k = 0; k < j; ++k) acc -= L[i][k] * L[j][k];
+      if (i == j) {
+        if (!(acc > 0.0f)) return false;
+        L[i][i] = sqrtf(acc);
+      } else {
+        L[i][j] = acc / L[j][j];
+      }
+    }
+  return true;
+}
+
 void NavFilter::conditionP() {
   float sd[N];
   for (int i = 0; i < N; ++i) {
@@ -333,6 +351,11 @@ void NavFilter::conditionP() {
       else if (v != v) v = 0.0f;
       P_[i][j] = P_[j][i] = v;
     }
+  // Still not a valid covariance (strongly linked states such as airspeed
+  // and wind, which VIO sees only as their sum, round to a matrix with a
+  // negative direction): add a little to the diagonal until it is.
+  for (int k = 0; k < 6 && !choleskyOkF(P_); ++k)
+    for (int i = 0; i < N; ++i) P_[i][i] += P_[i][i] * 1e-3f * static_cast<float>(1 << (2 * k)) + kPFloor[i];
 }
 
 bool NavFilter::histAt(uint32_t t, Hist* h) const {
@@ -371,13 +394,17 @@ bool NavFilter::update(int m, const float* z, const float* hx, const float (*H)[
       for (int k = 0; k < N; ++k) acc += H[r][k] * PHt[k][q];
       Sm[r][q] = acc;
     }
+  // The innovation covariance must be positive definite. If it is not, P
+  // has stopped being a valid covariance (rounding in float): the update
+  // would be nonsense and the gate (which only catches large positive
+  // values) would let it through, so refuse it.
   float Si[2][2];
   if (m == 1) {
-    if (Sm[0][0] <= 1e-12f) return false;
+    if (!(Sm[0][0] > 1e-12f)) return false;
     Si[0][0] = 1.0f / Sm[0][0];
   } else {
     const float det = Sm[0][0] * Sm[1][1] - Sm[0][1] * Sm[1][0];
-    if (fabsf(det) < 1e-18f) return false;
+    if (!(Sm[0][0] > 1e-12f) || !(Sm[1][1] > 1e-12f) || !(det > 1e-18f)) return false;
     const float inv = 1.0f / det;  // one division, four multiplies
     Si[0][0] = Sm[1][1] * inv;
     Si[1][1] = Sm[0][0] * inv;
@@ -387,6 +414,7 @@ bool NavFilter::update(int m, const float* z, const float* hx, const float (*H)[
   float nis = 0.0f;
   for (int r = 0; r < m; ++r)
     for (int q = 0; q < m; ++q) nis += y[r] * Si[r][q] * y[q];
+  if (!(nis >= 0.0f)) return false;
   if (gate > 0.0f && nis > gate) return false;
   float K[N][2];
   for (int i = 0; i < N; ++i)
@@ -398,16 +426,29 @@ bool NavFilter::update(int m, const float* z, const float* hx, const float (*H)[
   for (int i = 0; i < N; ++i)
     for (int r = 0; r < m; ++r) x_[i] += K[i][r] * y[r];
   x_[A] = wrapPi(x_[A]);
-  // P = P - K (H P) ; H P = (P H^T)^T since P is symmetric.
-  float Pn[N][N];
+  // Joseph form: P = (I - K H) P (I - K H)^T + K R K^T. It keeps P a valid
+  // covariance in float where the short form P - K H P does not.
+  float Am[N][N];
+  for (int i = 0; i < N; ++i)
+    for (int j = 0; j < N; ++j) {
+      float acc = (i == j) ? 1.0f : 0.0f;
+      for (int r = 0; r < m; ++r) acc -= K[i][r] * H[r][j];
+      Am[i][j] = acc;
+    }
+  float AP[N][N];
   for (int i = 0; i < N; ++i)
     for (int j = 0; j < N; ++j) {
       float acc = 0.0f;
-      for (int r = 0; r < m; ++r) acc += K[i][r] * PHt[j][r];
-      Pn[i][j] = P_[i][j] - acc;
+      for (int k = 0; k < N; ++k) acc += Am[i][k] * P_[k][j];
+      AP[i][j] = acc;
     }
   for (int i = 0; i < N; ++i)
-    for (int j = 0; j < N; ++j) P_[i][j] = Pn[i][j];
+    for (int j = i; j < N; ++j) {
+      float acc = 0.0f;
+      for (int k = 0; k < N; ++k) acc += AP[i][k] * Am[j][k];
+      for (int r = 0; r < m; ++r) acc += K[i][r] * R[r] * K[j][r];
+      P_[i][j] = P_[j][i] = acc;
+    }
   conditionP();
   return true;
 }

@@ -500,6 +500,34 @@ only when the plane comes back closer (signal-strength ranges, every 0.5 s,
 are shown all flight but are too rough for a bearing). The real reach comes
 from the bench test; antenna placement matters most (see hardware.md).
 
+## Keeping the filter's covariance valid
+
+VIO measures ground speed, which is airspeed plus wind: from lift-off the
+airspeed and wind states are linked almost perfectly, and their part of
+the covariance is nearly singular. In 32-bit floats that rounded into an
+invalid covariance (a negative uncertainty), and then an impossible update
+could pass the consistency gate, which only looks for large positive
+values. In one cold-start flight that sent the position estimate to tens of
+kilometres seven seconds after lift-off. Three changes in
+`NavFilter::update` / `conditionP`:
+
+* an update whose innovation covariance is not positive definite (or whose
+  normalised innovation is negative) is refused;
+* the covariance update uses the Joseph form, `(I − KH) P (I − KH)ᵀ + KRKᵀ`;
+* after conditioning, a Cholesky check; if P is still not positive
+  definite, a little is added to its diagonal until it is.
+
+Cold-start suite, 20 flights per scenario (140 flights):
+
+| | passed | located | located > 20 m off | dongle error median / p90 | worst |
+|---|---|---|---|---|---|
+| before | 100 | 84 | 14 | 5.8 / 26.5 m | 296 m (and one estimate at ±175 km) |
+| refuse + Joseph | 100 | 89 | 18 | 10.1 / 29.4 m | 87 m (13–22 good VIO updates refused per flight) |
+| refuse + Joseph + repair | **104** | 84 | **10** | 8.2 / **23.5 m** | 92 m |
+
+The cold-start suite now fails any flight whose position estimate ends up
+more than 1 km off.
+
 ## Range rings round the plane (map)
 
 Each range puts the dongle on a circle round where the plane was when it
@@ -507,7 +535,9 @@ was measured (a sphere really; with the barometric height it is a circle at
 the dongle's height). **Developer → Navigation & radio** draws the latest
 ones (Settings → "Range rings on the navigation map", default 10), from the
 first range on the ground onwards, before and after the lock: FTM as a thin
-line, signal strength as a shaded band (its likely spread), with a dot
+line, signal strength as a shaded band (its likely spread), "at least this
+far" (weak signal near the receiver's edge, or the link lost) as a dashed
+line, with a dot
 where each was measured. They show exactly what the navigation had, with no
 filtering; Settings → "Show rejected ranges" adds the rejected and unused
 ones in red, dashed. Not drawn on the pilot's small map. The ring round the

@@ -70,8 +70,19 @@ rotation test (radio-link.md) gives the real pattern on the plane anyway;
 the simulator's antenna pattern model (stage 2) starts generic and takes
 that measurement when it exists.
 
+## The estimated track is rotated against true north
+
+`tools/measure_lag.js` and a rotation fit show the estimated track rotated
+0.7–2.5° about the take-off point (a heading-reference bias, not a time
+lag): about 6 m at 170 m out. Nothing measured relative to the dongle is
+affected (the located dongle sits in the same frame). Left for now by the
+owner's choice; likely sources to test first are the compass-calibration
+residual and VIO's frame alignment.
+
 ## Found while testing, not yet looked at
 
+* (Fixed since: the covariance runaway; see radio-link.md. Being worked on:
+  roll-out wingtip strikes, dongle never located, the 40 MHz test.)
 * At 20 flights per scenario (CI flies one), the cold-start suite fails 40
   of 140 flights with today's code, before any change from this round:
   13 never located (allowed in some scenarios, not in others), 12 located

@@ -43,6 +43,7 @@ BASE = "--mission orbit --radio --no-pitot --rssi-p0 -30 --arm-at 30 --duration 
 #   bw_trial:  40 MHz worse for FTM: at most one try (up and back), then 20
 #   phase:     must enter this phase
 #   dmax:      the dongle at most this far from the take-off point (default 150 m)
+#   (every flight: no crash, and the position estimate never more than 1 km off)
 SCENARIOS = [
     ("clean", "--vio", {"lock": 90, "dl_err": 20, "rel_med": 25}),
     ("multipath", "--vio --multipath 2 --ftm-outliers 5", {"dl_err": 25, "rel_med": 20}),
@@ -87,6 +88,10 @@ def run_one(job):
     if not baseline:
         if res["crashed"]:
             problems.append(res["crashed"])
+        # Every flight: the position estimate must never run away (an invalid
+        # covariance once let it reach tens of km).
+        if (res.get("nav_max_err_m") or 0) > 1000 or (res.get("rel_err_max_m") or 0) > 1000:
+            problems.append(f"position estimate ran away ({res.get('nav_max_err_m', 0):.0f} m)")
         if "lock" in crit:
             if res.get("dl_lock_s") is None:
                 problems.append("dongle never located")
