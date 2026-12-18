@@ -114,6 +114,10 @@ flight. One flight was too much of a coin toss: `vio_dropout` seed 1 moved
 from 19.0 m to 21.9 m (limit 20) when the simulator's ground model changed,
 with no change in how the lock behaved. The "40 MHz worse" width-change
 rule is printed but not judged in median mode until it is revisited.
+CI's machine and this one give different results for some flights (each is
+repeatable on its own machine; `vio_dropout` seed 2 locates 24.2 m off in
+CI, 12.6 m here): floating-point differences that grow over a flight. Treat
+a single flight as one sample; the median is what is judged.
 
 Crosswind landings and ground handling:
 

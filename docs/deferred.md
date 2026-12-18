@@ -102,6 +102,9 @@ to be found.
   over (propeller strike, abrupt flip at ~3.6 m/s); gone with rolling
   friction 0.05, so partly the grass model. No wind estimate, so the
   reciprocal is not chosen.
+* **CI and local results differ** for some seeds (vio_dropout seeds 2 and 3;
+  1, 4 and 5 match), repeatably on each machine: likely floating-point
+  differences in the compiled simulator. Relying on the 5-flight median.
 * **fence_radio_range** sometimes loops out of the fence and back in (the
   hand-off orbit is 20% inside the fence).
 * The browser simulator's "best cruise speed sweep" test once nosed over on

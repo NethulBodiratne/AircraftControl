@@ -174,7 +174,11 @@ def main():
                 for p in pr:
                     if "hit the ground" in p or "strike" in p or "ran away" in p or (res.get("crashed") and p == res["crashed"]):
                         probs.append(f"seed {seed}: {p}")
-            med = lambda xs: sorted(xs)[len(xs) // 2] if xs else None
+            def med(xs):  # the usual median: the middle value, or the average of the two middle ones
+                if not xs:
+                    return None
+                s, n = sorted(xs), len(xs)
+                return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
             locks = [r[4]["dl_lock_s"] for r in fl if r[4].get("dl_lock_s") is not None]
             errs = [r[4]["dl_err_m"] for r in fl if r[4].get("dl_err_m") is not None]
             rels = [r[4]["rel_err_after_lock_med_m"] for r in fl if r[4].get("rel_err_after_lock_med_m") is not None]
