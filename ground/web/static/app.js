@@ -1815,6 +1815,16 @@ function setupUI() {
   $("#mission-sel").onchange = (e) => { e.target.dataset.touched = "1"; };
   $("#btn-mission").onclick = () => { sendCmd("mission " + $("#mission-sel").value); delete $("#mission-sel").dataset.touched; };
   $("#btn-calib").onclick = () => sendCmd("calib");
+  $("#btn-fence").onclick = () => {
+    const r = +$("#fence-r").value || 0, g = +$("#fence-range").value || 0;
+    sendCmd(`set fence_r_m ${r}`); sendCmd(`set fence_range_m ${g}`);
+    setTimeout(() => { sendCmd("get fence_r_m"); sendCmd("get fence_range_m"); }, 400);
+    if (S.params.fence_r_m) S.params.fence_r_m.value = r;
+    if (S.params.fence_range_m) S.params.fence_range_m.value = g;
+    setText("fence-msg", r || g ? `geofence ${r ? r + " m from take-off" : ""}${r && g ? ", " : ""}${g ? g + " m radio range" : ""} (send 'save' to keep it after a restart)` : "geofence off");
+  };
+  for (const [id, k] of [["#fence-r", "fence_r_m"], ["#fence-range", "fence_range_m"]])
+    $(id).onfocus = () => { if ($(id).value === "") $(id).value = paramValue(k) ?? 0; };
   $("#btn-disarm").onclick = () => sendCmd("disarm");
   $("#btn-glide").onclick = () => {
     if (confirm("Glide down now?\n\nThe motor stops and the plane circles down and lands where it is. Use it when something is wrong and you want the plane on the ground.")) sendCmd("glide");

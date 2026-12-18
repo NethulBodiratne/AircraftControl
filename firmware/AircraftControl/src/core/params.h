@@ -212,7 +212,9 @@
   X(ftm_sd40_m, 1.5f, 0.3f, 10.0f, "FTM range error floor at 40 MHz, m (1.5 until the bench shows better)") \
   X(link_wait_s, 30.0f, 0.0f, 120.0f, "link lost while hand-flown: climb, head home and wait this long before the failsafe landing (0 = land at once)") \
   X(link_alt_m, 15.0f, 3.0f, 60.0f, "height to climb to while waiting for the link") \
-  X(link_home_r_m, 25.0f, 5.0f, 200.0f, "while waiting for the link: fly back until this close to the take-off point")
+  X(link_home_r_m, 25.0f, 5.0f, 200.0f, "while waiting for the link: fly back until this close to the take-off point (or the dongle, once located)") \
+  X(fence_r_m, 0.0f, 0.0f, 5000.0f, "geofence: furthest from the take-off point (navigation estimate), m; 0 = off") \
+  X(fence_range_m, 0.0f, 0.0f, 5000.0f, "geofence: furthest radio range from the ground dongle (FTM, or 'at least' when weak), m; 0 = off")
 
 namespace fc {
 

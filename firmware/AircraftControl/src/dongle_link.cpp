@@ -282,9 +282,10 @@ void fillLnk(tlm::LnkInfo& li, const fc::NavOutput& nav, uint32_t nowMs) {
   li.ftmReason = gChoice.reason;
   li.ftmValidPct = gLastValidPct;
   li.ftmScatter = gLastScatter;
-  li.range = nav.range;
-  li.rangeSrc = nav.rangeSrc;
-  li.rangeAgeMs = nav.rangeAgeMs;
+  // The latest measured range (used by the navigation or not).
+  li.range = nav.measRange;
+  li.rangeSrc = nav.measSrc;
+  li.rangeAgeMs = nav.measAgeMs;
   li.bw = gBw.bw() ? 40 : 20;
   li.bwReason = gBw.reason();
   li.bwSwitching = gBw.switching() ? 1 : 0;

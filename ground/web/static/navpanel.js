@@ -137,11 +137,12 @@ function navStatus() {
         (num(l.valid_pct) && l.valid_pct > 0 ? ` · last ${fmt(l.valid_pct, 0)} % valid${num(l.scatter) ? `, ±${fmt(l.scatter, 1)} m` : ""}` : "") };
   }
   // Range to the dongle
-  if (!l || !(l.range > 0)) out.rng = { cls: "", v: "—", s: !l ? "" : (l.dl_st | 0) === 2 ? "ranges go to finding the dongle until it is located" : "no range yet" };
+  if (!l || !(l.range > 0)) out.rng = { cls: "", v: "—", s: !l ? "" : "no range yet (FTM pauses on a slim or long-range link)" };
   else {
     const src = l.range_src | 0, age = l.range_age_ms / 1000, est = n && n.mode ? Math.hypot(n.pn, n.pe) : NaN;
     out.rng = { cls: age > 10 ? "warn" : src === 1 ? "ok" : "warn", v: `${src === 3 ? "≥ " : ""}${fmt(l.range, 0)} m`,
-      s: `${RANGE_SRC[src] || "?"}, ${fmt(age, 1)} s ago${num(est) ? ` · estimate ${fmt(est, 0)} m from home` : ""}` };
+      s: `${RANGE_SRC[src] || "?"}, ${fmt(age, 1)} s ago` + ((l.dl_st | 0) === 3 && n && n.mode ? ` · estimate ${fmt(Math.hypot(n.pn - l.dl_n, n.pe - l.dl_e), 0)} m from the dongle`
+        : (l.dl_st | 0) === 2 ? " · finding the dongle with it" : "") };
   }
   // Airspeed source
   const sen = msg("SEN"), alt = msg("ALT");
@@ -223,6 +224,12 @@ function drawNavMap(cv, compact) {
   // home radius (link_home_r_m) and the radio range ring
   const homeR = paramValue("link_home_r_m") || 25;
   ctx.strokeStyle = cssVar("--muted"); ctx.setLineDash([2, 4]); ctx.beginPath(); ctx.arc(X(0), Y(0), homeR * sc, 0, 7); ctx.stroke(); ctx.setLineDash([]);
+  // geofence (red): from the take-off point, and radio range round the dongle
+  const fr = paramValue("fence_r_m") || 0, fg = paramValue("fence_range_m") || 0;
+  ctx.strokeStyle = COLORS.e; ctx.lineWidth = 1.5; ctx.globalAlpha = 0.7; ctx.setLineDash([10, 4]);
+  if (fr > 0) { ctx.beginPath(); ctx.arc(X(0), Y(0), fr * sc, 0, 7); ctx.stroke(); }
+  if (fg > 0 && located) { ctx.beginPath(); ctx.arc(X(l.dl_e), Y(l.dl_n), fg * sc, 0, 7); ctx.stroke(); }
+  ctx.setLineDash([]); ctx.globalAlpha = 1;
   // ground ring: the dongle's distance from the take-off point, measured
   // while the plane sat still before take-off
   if (l && l.dl_r0 > 0) {
@@ -234,10 +241,13 @@ function drawNavMap(cv, compact) {
     ctx.fillStyle = COLORS.d; ctx.globalAlpha = 0.25 + 0.75 * clamp(wp / 100, 0, 1);
     ctx.beginPath(); ctx.arc(X(ce), Y(cn), 2 + 6 * Math.sqrt(clamp(wp / 100, 0, 1)), 0, 7); ctx.fill(); ctx.globalAlpha = 1;
   }
-  // radio range: round the located dongle (before that it cannot be placed)
-  if (located && l.range > 0 && l.range_age_ms < 15000) {
+  // radio range: round the located dongle, or (faint) round the leading
+  // candidates while the bearing is being found
+  const ringAt = located || (dlSt === 2 && l.dl_lead > 50);
+  if (ringAt && l.range > 0 && l.range_age_ms < 15000) {
+    if (!located) ctx.globalAlpha = 0.45;
     const src = l.range_src | 0, col = src === 1 ? COLORS.c : COLORS.b, dx = X(l.dl_e), dy = Y(l.dl_n);
-    ctx.strokeStyle = col; ctx.lineWidth = src === 1 ? 2 : 1.5; ctx.globalAlpha = l.range_age_ms > 5000 ? 0.4 : 0.9;
+    ctx.strokeStyle = col; ctx.lineWidth = src === 1 ? 2 : 1.5; ctx.globalAlpha = (l.range_age_ms > 5000 ? 0.4 : 0.9) * (located ? 1 : 0.5);
     if (src !== 1) ctx.setLineDash([6, 5]);
     ctx.beginPath(); ctx.arc(dx, dy, l.range * sc, 0, 7); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
     if (!compact) { ctx.fillStyle = col; ctx.font = font(11); ctx.fillText(`${src === 3 ? "≥ " : ""}${l.range.toFixed(0)} m ${RANGE_SRC[src]}`, dx + l.range * sc * 0.7 + 4, dy - l.range * sc * 0.7 - 4); }
@@ -274,7 +284,7 @@ function drawNavMap(cv, compact) {
     if (fill) ctx.fill(); else ctx.stroke();
   };
   if (tr) { ctx.strokeStyle = cssVar("--text"); ctx.lineWidth = 1.5; tri(tr.dongle[1], tr.dongle[0], false); }
-  if (dlSt >= 2 && (located || l.dl_lead > 50)) {
+  if (dlSt >= 2 && (located || l.dl_lead > 30)) {
     ctx.fillStyle = COLORS.d; ctx.globalAlpha = located ? 1 : 0.5; tri(l.dl_e, l.dl_n, true);
     if (located) { ctx.strokeStyle = COLORS.d; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(X(l.dl_e), Y(l.dl_n), Math.max(4, l.dl_sd * sc), 0, 7); ctx.stroke(); }
     ctx.globalAlpha = 1;

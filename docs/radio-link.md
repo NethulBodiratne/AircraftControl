@@ -190,7 +190,7 @@ away made every range pull the position the wrong way, flight after flight.
    side of the leg, so both keep their weight; the ground station shows
    "MIRROR: TURN". A turn resolves it.
 5. **Lock**: one cluster holds ≥ 97 % of the weight for 8 ranges in a row,
-   its spread is under max(6 m, 6 % of the range), its ranges fit, and the
+   its spread is under max(10 m, 10 % of the range), its ranges fit, and the
    plane has seen it over ≥ 25° of bearing (or it is already within 4 m).
    A confident but wide cluster (ranges all biased long by reflections) is
    not locked: the plane keeps flying on the take-off point. The dongle then becomes two states of the navigation filter
@@ -238,6 +238,39 @@ on the two heights and the horizontal distance, the same in every direction.
 CSI cannot separate the bounce (it arrives ~2 ns after the direct path; a
 20 MHz channel resolves ~50 ns, 40 MHz ~25 ns) and one antenna has no
 direction. CSI could later flag line-of-sight vs heavy multipath per session.
+
+## Homing, the geofence, and steering by the range
+
+**Which way is home.** The plane always knows where it is relative to the
+take-off point from its own record of the flight: VIO (camera + IMU) or, without
+it, dead reckoning on the IMU heading, the airspeed model and the wind. Homing
+points at that: the take-off point for landing, and, once the dongle is
+located, the dongle itself when the link is what is wanted (link lost while
+hand-flown, or the radio-range geofence), since flying towards it is what
+brings the link back. Ranges keep that record honest once the dongle is
+located; before that they find the dongle.
+
+**Without a position** (lost, or doubted because the range grew while
+homing) but with ranges still arriving, the plane steers by the **range
+rate**: range shrinking faster than 1 m/s, hold the heading; otherwise keep
+turning right until it shrinks. This is the "gradient homing" a single
+distance-measuring station allows. With the link lost there are no ranges at
+all, so then it circles at height (LNKWAIT).
+
+**Geofence** (set in Developer → Settings → Geofence, or `set fence_r_m` /
+`set fence_range_m`; 0 = off):
+
+| | Limit | Needs |
+|---|---|---|
+| `fence_r_m` | distance from the take-off point | the navigation estimate (VIO or dead reckoning) |
+| `fence_range_m` | radio range to the dongle | an FTM range, or the "at least this far" bound when the signal is weak: no position needed |
+
+Outside either for 2 s while airborne, the plane takes over, also from a
+pilot flying by hand, and flies back (climbing to `link_alt_m`, homing as
+above). Back inside with a 20 % margin it starts the hand-off orbit. To fly by
+hand again the pilot releases manual and takes it again. Not during the
+approach, flare, roll-out or a failsafe. If the fence is smaller than the
+mission's own pattern (an orbit ~170 m out), it triggers in auto too.
 
 ## Channel width: 20 or 40 MHz
 
@@ -451,6 +484,15 @@ dongle), at taped distances from 2 to 50 m, outdoors:
    the link stops when the width changes and whether the plane stays joined.
 5. Then on the plane with `GS_DONGLE 1`: `wifi` on the USB console shows the
    tier, signal, LR state, channel width and the FTM choice.
+
+## FTM reach in practice
+
+In the browser simulator's orbit the plane spends most of its time 100–170 m
+from the dongle: beyond FTM's assumed 150 m and on a WEAK link. Only ~13 FTM
+sessions succeed in the first 35 s of flight, so the dongle is often located
+only when the plane comes back closer (signal-strength ranges, every 0.5 s,
+are shown all flight but are too rough for a bearing). The real reach comes
+from the bench test; antenna placement matters most (see hardware.md).
 
 ## Not done yet / open points
 

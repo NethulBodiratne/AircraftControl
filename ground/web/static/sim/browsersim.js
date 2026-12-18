@@ -255,6 +255,7 @@ class BrowserSim {
         batteryMah: o.batteryMah, cells: o.cells, motorFail: o.fail.motor, heading: 0,
       });
       if (this.t == null) this.t = 0;
+      this.origin = [0, 0];
       this.k = 0;
       const gs = () => FDM.gauss();
       this.bias = { g: [gs() * 0.01, gs() * 0.01, gs() * 0.01], a: [gs() * 0.08, gs() * 0.08, gs() * 0.08] };
@@ -434,7 +435,11 @@ class BrowserSim {
       X.fc_set_battery(ac.battV + n() * 0.01, 1);
       if (o.fitCurrent) X.fc_set_current(ac.current + n() * 0.05, 1); else X.fc_set_current(0, 0);
       // Flight core
+      const wasParked = ac.parked;
       ac.parked = !X.fc_step(Math.floor(t * 1e6));  // disarmed: held on the ground
+      // Each flight's navigation starts at the point where it was armed: keep
+      // the truth in the same frame (and start a fresh true track).
+      if (wasParked && !ac.parked) { this.origin = [ac.pos[0], ac.pos[1]]; this.track = []; this.navTrack = []; this.ftmLog = []; }
       if (o.fitPi) this.pi.step(t, X, ac, f);
       this._radio(t);
       ac.cmd.ail_l = X.fc_out(0) * D2R; ac.cmd.ail_r = X.fc_out(1) * D2R;
@@ -452,7 +457,8 @@ class BrowserSim {
       this._extras(t);
       this._deadReckoning(dt);
       if (this.k % 40 === 0) {
-        this.track.push([ac.pos[0], ac.pos[1]]);
+        const og = this.origin || [0, 0];
+        this.track.push([ac.pos[0] - og[0], ac.pos[1] - og[1]]);
         if (this.track.length > 4000) this.track.shift();
         // the navigation's estimate beside it (modes VIO, dead reckoning, rough)
         if (X.fc_nav_at(0) >= 1) { this.navTrack.push([X.fc_nav_at(1), X.fc_nav_at(2)]); if (this.navTrack.length > 4000) this.navTrack.shift(); }
@@ -493,9 +499,11 @@ class BrowserSim {
     // What only the simulator knows about navigation and the radio (truth).
     navTruth() {
       const X = this.fc.X, ac = this.ac;
-      const o = this.opts;
-      return { pos: [ac.pos[0], ac.pos[1]], est: [X.fc_nav_at(1), X.fc_nav_at(2)], mode: X.fc_nav_at(0), sd: X.fc_nav_at(3),
-        dongle: [o.dongleN, o.dongleE],
+      const o = this.opts, og = this.origin || [0, 0];
+      // Positions from this flight's take-off point (where it was armed), as
+      // the navigation measures them; fromRunway: from the runway start.
+      return { pos: [ac.pos[0] - og[0], ac.pos[1] - og[1]], est: [X.fc_nav_at(1), X.fc_nav_at(2)], mode: X.fc_nav_at(0), sd: X.fc_nav_at(3),
+        dongle: [o.dongleN - og[0], o.dongleE - og[1]], fromRunway: Math.hypot(ac.pos[0], ac.pos[1]),
         dl: { st: X.fc_nav_at(10), n: X.fc_nav_at(11), e: X.fc_nav_at(12), sd: X.fc_nav_at(13), r0: X.fc_nav_at(14) },
         bw: X.fc_radio_at(5), apBw: X.fc_radio_at(10), bwSwitches: X.fc_radio_at(7), bwFallbacks: X.fc_radio_at(8), tainted: X.fc_radio_at(9),
         slant: Math.hypot(ac.pos[0] - o.dongleN, ac.pos[1] - o.dongleE, -ac.pos[2] - 1), heard: this.heard, lr: this.lr, track: this.track, navTrack: this.navTrack,

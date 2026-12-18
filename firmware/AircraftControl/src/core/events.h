@@ -111,7 +111,9 @@
   X(EV_LINK_GIVE_UP, 2, "link not back: failsafe landing") \
   X(EV_HOME_DOUBT, 1, "flying home but the radio range grows: position doubtful, holding here") \
   X(EV_DONGLE_LOCK, 0, "ground dongle located, m from the take-off point") \
-  X(EV_DONGLE_RECHECK, 1, "ground dongle position doubted: finding it again")
+  X(EV_DONGLE_RECHECK, 1, "ground dongle position doubted: finding it again") \
+  X(EV_FENCE, 2, "GEOFENCE: outside the boundary - flying back (pilot: release manual, then take it again), m") \
+  X(EV_FENCE_BACK, 0, "back inside the geofence: hand-off orbit, take control again")
 
 namespace fc {
 

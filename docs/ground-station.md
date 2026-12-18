@@ -95,6 +95,11 @@ units and 30 s live charts:
 * IMU, Altitude & barometer, Rangefinder, Airspeed, Battery, GPS & map,
   Camera & vision
 * Motor & ESC, Control surfaces, RC & manual input
+* Settings → **Geofence**: the furthest distance from the take-off point
+  and the furthest radio range from the dongle (0 = off); both are drawn on
+  the navigation map in red. A caution sounds before take-off when the plane
+  is more than 100 m from the ground station or the link is weak ("carry it
+  back"): it would start without the dongle's ground ring.
 * Health & faults (all 12 fault flags), Events, Console (all serial
   commands), Parameters (read / set / save to flash), Link (message rates,
   damaged frames, log file), Settings

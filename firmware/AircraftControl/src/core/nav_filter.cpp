@@ -74,6 +74,7 @@ void NavFilter::reset() {
   out_.rangeAgeMs = kNever;
   out_.measAgeMs = kNever;
   lastMeasMs_ = kNever;
+  lastFtmMeasMs_ = kNever;
   out_.cdAir = cdLearned_;
   // The dongle is found again on every flight (nothing about it is kept).
   // The ground ring (ringN_ ...) is not cleared here: it is being measured
@@ -893,9 +894,26 @@ void NavFilter::seedFromRing(float anchorUp) {
   ringN_ = 0;  // used for this flight
 }
 
+// The latest measured range, used or not (shown on the ground, and the home
+// check): FTM first, signal strength only when FTM has been quiet for 3 s.
+void NavFilter::noteMeas(const RangeMeas& q, const NavInputs& in, uint32_t nowMs) {
+  const float n = in.rssiExp > 0.5f ? in.rssiExp : 2.2f;
+  const bool ftmMeasRecent = lastFtmMeasMs_ != kNever && nowMs - lastFtmMeasMs_ < 3000u;
+  if (q.kind != 1 && ftmMeasRecent) return;
+  out_.measRange = q.kind == 2 ? powf(10.0f, (in.rssiP0 - q.rssi) / (10.0f * n)) : q.range;
+  out_.measSrc = (q.kind == 2 && q.edgeDbm < 0.0f && q.rssi < q.edgeDbm) ? 3 : q.kind;
+  lastMeasMs_ = nowMs;
+  if (q.kind == 1) lastFtmMeasMs_ = nowMs;
+}
+
 void NavFilter::step(const NavInputs& in) {
   if (!in.armed) {
     groundRing(in);
+    // Ranges on the ground are shown too (kept across the reset below).
+    for (int i = 0; i < rangeN_; ++i) noteMeas(rangeQ_[i], in, in.nowUs / 1000u);
+    const float keepR = out_.measRange;
+    const uint8_t keepS = out_.measSrc;
+    const uint32_t keepM = lastMeasMs_, keepF = lastFtmMeasMs_;
     // Keep the last VIO frame for display, forget the rest.
     bool keep = haveLast_;
     pilink::Vio lastCopy = last_;
@@ -905,6 +923,10 @@ void NavFilter::step(const NavInputs& in) {
     first_ = false;
     if (keep) { last_ = lastCopy; haveLast_ = true; }
     dlState_ = ringN_ ? DL_GROUND : DL_NONE;
+    out_.measRange = keepR;
+    out_.measSrc = keepS;
+    lastMeasMs_ = keepM;
+    lastFtmMeasMs_ = keepF;
     fillOut(in);
     return;
   }
@@ -990,9 +1012,7 @@ void NavFilter::step(const NavInputs& in) {
     const bool ftmRecent = lastFtmMs_ != kNever && nowMs - lastFtmMs_ < 3000u;
     for (int i = 0; i < rangeN_; ++i) {
       const RangeMeas& q = rangeQ_[i];
-      const float n = in.rssiExp > 0.5f ? in.rssiExp : 2.2f;
-      out_.measRange = q.kind == 2 ? powf(10.0f, (in.rssiP0 - q.rssi) / (10.0f * n)) : q.range;
-      lastMeasMs_ = nowMs;
+      noteMeas(q, in, nowMs);
       // RSSI only fills in when FTM has gone quiet (beyond its range).
       if (rangeQ_[i].kind != 1 && ftmRecent) continue;
       processRange(rangeQ_[i], in);

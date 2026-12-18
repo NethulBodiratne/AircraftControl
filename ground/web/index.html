@@ -340,6 +340,12 @@
       <div class="card"><h3>Settings</h3><div id="settings-form"></div>
         <div class="row" style="margin-top:10px"><button class="primary" id="btn-set-save">Save settings</button><span class="muted" id="set-msg"></span></div>
       </div>
+      <div class="card"><h3>Geofence</h3>
+        <p class="note">Outside either limit for 2 s the plane takes over (even from a pilot flying by hand), flies back inside with a 20 % margin and starts the hand-off orbit; to fly by hand again, release manual and take it again. 0 = off. The radio-range limit needs no position: it uses the FTM distance to the dongle (or "at least this far" when the signal is weak). Keep it inside where FTM works (about 150 m in the simulator) and the take-off-point limit larger than the mission.</p>
+        <div class="row"><label>Furthest from the take-off point (m) <input type="number" id="fence-r" min="0" max="5000" step="10" style="width:90px"></label>
+          <label>Furthest radio range from the dongle (m) <input type="number" id="fence-range" min="0" max="5000" step="10" style="width:90px"></label>
+          <button class="primary" id="btn-fence">Set geofence</button><span class="muted" id="fence-msg"></span></div>
+      </div>
     </div>
   </div>
 </section>

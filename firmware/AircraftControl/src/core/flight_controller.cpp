@@ -963,8 +963,11 @@ void FlightController::runSafetyChecks(const FcSensorFrame& s) {
   const bool rcFell = rcWasHealthy_ && !rcHealthy_;
   rcWasHealthy_ = rcHealthy_;
   // ---- Pilot override (highest priority while armed) ----
+  // After the plane took over (geofence) the pilot must release manual
+  // before taking it again.
+  if (manualBlock_ && !rcModeSwitchManual(s)) manualBlock_ = false;
   const bool wantManual = armed_ && phase_ != FC_PHASE_ARMING &&
-                          rcModeSwitchManual(s);
+                          rcModeSwitchManual(s) && !manualBlock_;
   if (wantManual && !manual_) {
     manual_ = true;
     manualWasActive_ = true;
@@ -993,6 +996,9 @@ void FlightController::runSafetyChecks(const FcSensorFrame& s) {
       setPhase(FC_PHASE_ROLLOUT);
     }
   }
+#if FC_NAV
+  checkFence();
+#endif
   if (manual_) return;
 
   if (!armed_) return;
@@ -1107,17 +1113,100 @@ void FlightController::enterEmergencyLand() {
   if (p_.glide_failsafe > 0.5f || glideForced_) emit(EV_GLIDE_DOWN);
 }
 
+#if FC_NAV
+// Geofence (fence_r_m from the take-off point, fence_range_m radio range to
+// the dongle): outside for 2 s while airborne -> the plane takes over and
+// flies back (the LINK_RECOVER phase, without waiting for a link), then the
+// hand-off orbit once back inside with a 20 % margin. Also keeps the range
+// rate for homing without a position.
+void FlightController::checkFence() {
+  const NavOutput& no = nav_.out();
+  // Range rate (from measured ranges, FTM or RSSI), over ~1 s steps.
+  if (no.measRange > 0.0f && no.measAgeMs < 2000u && (no.measSrc == 1 || no.measSrc == 2)) {
+    if (!rateRangeMs_ || nowMs_ - rateRangeMs_ > 5000u) {
+      rateRangeMs_ = nowMs_;
+      rateRange_ = no.measRange;
+      rateValid_ = false;
+    } else if (nowMs_ - rateRangeMs_ >= 1000u) {
+      const float r = (no.measRange - rateRange_) / (static_cast<float>(nowMs_ - rateRangeMs_) * 0.001f);
+      rateRangeRate_ = rateValid_ ? rateRangeRate_ + (r - rateRangeRate_) * 0.5f : r;
+      rateValid_ = true;
+      rateRangeMs_ = nowMs_;
+      rateRange_ = no.measRange;
+    }
+  } else if (rateRangeMs_ && nowMs_ - rateRangeMs_ > 5000u) {
+    rateValid_ = false;
+  }
+  if (!armed_ || !airborne_ || (p_.fence_r_m <= 0.0f && p_.fence_range_m <= 0.0f)) {
+    fenceSinceMs_ = 0;
+    return;
+  }
+  const bool landingOrFailing = phase_ == FC_PHASE_APPROACH || phase_ == FC_PHASE_FLARE ||
+                                phase_ == FC_PHASE_ROLLOUT || phase_ == FC_PHASE_EMERGENCY_LAND ||
+                                phase_ == FC_PHASE_GLIDE_FAILSAFE || phase_ == FC_PHASE_RECOVERY;
+  const float d = sqrtf(no.pN * no.pN + no.pE * no.pE);
+  const bool posOk = no.mode == NAV_VIO || no.mode == NAV_DEADRECKON;
+  const bool rangeFresh = no.measRange > 0.0f && no.measAgeMs < 3000u && (no.measSrc == 1 || no.measSrc == 3);
+  const bool outHome = p_.fence_r_m > 0.0f && posOk && d > p_.fence_r_m;
+  const bool outRange = p_.fence_range_m > 0.0f && rangeFresh && no.measRange > p_.fence_range_m;
+  if (fenceReturn_ && phase_ == FC_PHASE_LINK_RECOVER) {
+    // Flying back: inside again with a margin -> hand-off orbit.
+    const bool inHome = p_.fence_r_m <= 0.0f || !posOk || d < 0.8f * p_.fence_r_m;
+    const bool inRange = p_.fence_range_m <= 0.0f || !rangeFresh || no.measRange < 0.8f * p_.fence_range_m;
+    if (inHome && inRange) {
+      fenceReturn_ = false;
+      emit(EV_FENCE_BACK);
+      altSp_ = clampf(alt_.altitude(), 5.0f, p_.max_alt_m - 1.0f);
+      setPhase(FC_PHASE_ORBIT);
+    }
+    return;
+  }
+  if (landingOrFailing || phase_ == FC_PHASE_LINK_RECOVER || !(outHome || outRange)) {
+    fenceSinceMs_ = 0;
+    return;
+  }
+  if (!fenceSinceMs_) fenceSinceMs_ = nowMs_ ? nowMs_ : 1;
+  if (nowMs_ - fenceSinceMs_ < 2000u) return;
+  fenceSinceMs_ = 0;
+  emit(EV_FENCE, outRange ? no.measRange : d);
+  fenceToDongle_ = outRange && !outHome;
+  if (manual_) {
+    manual_ = false;
+    manualBlock_ = true;
+    resetControllers();
+  }
+  enterLinkRecover(true);
+}
+#endif
+
 bool FlightController::homeHeading(float* hdg) const {
 #if FC_NAV
   const NavOutput& no = nav_.out();
-  const float d = sqrtf(no.pN * no.pN + no.pE * no.pE);
+  // Where to: the ground dongle once it is located when the link is what is
+  // wanted (link lost, or the radio-range fence), else the take-off point.
+  // Both are known from the IMU-and-camera record of this flight (the
+  // navigation estimate) whatever the link does.
+  const bool toDongle = no.dlState == DL_LOCKED && (!fenceReturn_ || fenceToDongle_);
+  const float tN = toDongle ? no.dlN : 0.0f, tE = toDongle ? no.dlE : 0.0f;
+  const float dN = tN - no.pN, dE = tE - no.pE;
+  const float d = sqrtf(dN * dN + dE * dE);
   // Far out a coarse position still points the right way: accept an
   // uncertainty up to half the distance (RSSI ranges at a few hundred m).
   const bool posOk = no.mode == NAV_VIO || no.mode == NAV_DEADRECKON ||
                      (no.mode == NAV_LOST && no.posSd < 0.5f * d && no.rangeAgeMs < 30000u);
-  if (!posOk || homeDoubt_ || d <= p_.link_home_r_m) return false;
-  *hdg = atan2f(-no.pE, -no.pN);
-  return true;
+  if (posOk && !homeDoubt_) {
+    if (d <= p_.link_home_r_m) return false;
+    *hdg = atan2f(dE, dN);
+    return true;
+  }
+  // No usable position but ranges still arrive: steer by the range rate.
+  // Shrinking: hold the heading; growing or flat: keep turning (right)
+  // until it shrinks. Near the dongle (under link_home_r_m): circle.
+  if (rateValid_ && no.measAgeMs < 3000u && no.measRange > p_.link_home_r_m) {
+    *hdg = rateRangeRate_ < -1.0f ? att_.yaw() : wrapPi(att_.yaw() + 1.0f);
+    return true;
+  }
+  return false;
 #else
   (void)hdg;
   return false;
@@ -1175,18 +1264,19 @@ void FlightController::checkHoming(bool homing) {
 #endif
 }
 
-void FlightController::enterLinkRecover() {
-  if (p_.link_wait_s < 0.5f) {
+void FlightController::enterLinkRecover(bool fence) {
+  fenceReturn_ = fence;
+  if (p_.link_wait_s < 0.5f && !fence) {
     enterEmergencyLand();
     return;
   }
   linkLostMs_ = nowMs_;
-  linkRecoverUsed_ = true;
+  if (!fence) linkRecoverUsed_ = true;
   linkBackSinceMs_ = 0;
   altSp_ = clampf(maxf(alt_.altitude(), p_.link_alt_m), 5.0f, p_.max_alt_m - 1.0f);
   resetControllers();
   setPhase(FC_PHASE_LINK_RECOVER);
-  emit(EV_LINK_RECOVER, p_.link_wait_s);
+  if (!fence) emit(EV_LINK_RECOVER, p_.link_wait_s);
 }
 
 void FlightController::startLandingCircuit() {
@@ -1759,9 +1849,18 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       // the wait: keep flying home and climbing for the whole link_wait_s
       // (the pilot can take control again at any moment), then the usual
       // hand-off orbit if the link is there, the failsafe landing if not.
-      if (rcHealthy_ && !linkBackSinceMs_) {
+      if (rcHealthy_ && !linkBackSinceMs_ && !fenceReturn_) {
         linkBackSinceMs_ = nowMs_;
         emit(EV_LINK_BACK);
+      }
+      // (Flying back inside the geofence: no wait, checkFence ends it;
+      // after 3 minutes without getting back, the hand-off orbit.)
+      if (fenceReturn_) {
+        if (nowMs_ - linkLostMs_ >= 180000u) {
+          fenceReturn_ = false;
+          setPhase(FC_PHASE_ORBIT);
+        }
+        break;
       }
       if (static_cast<float>(nowMs_ - linkLostMs_) * 0.001f >= p_.link_wait_s) {
         if (rcHealthy_) {

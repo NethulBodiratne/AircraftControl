@@ -123,6 +123,28 @@ Zero 2 W, which sends velocity and position estimates over a UART
 the Pi if it goes quiet, so a camera or Pi crash only takes away the
 position estimate; the plane keeps flying on its own sensors.
 
+## The radio antenna on the plane
+
+The Nano ESP32's NORA-W106 module has its antenna printed on the module, at
+its end, so the board's placement is the antenna's placement:
+
+* **Line it up with the dongle's antenna.** Both small PCB antennas are
+  linearly polarised along their main trace. Mount the dongle upright and
+  the plane's board so that trace stands vertical too in level flight: then
+  the pattern is round in azimuth (the dongle can be in any direction) and
+  the weak spots point up and down, which only matters passing overhead.
+  Crossed polarisations cost 10–20 dB, more than the whole margin between
+  WEAK and SLIM.
+* **Keep the antenna end clear of conductors.** The LiPo, the motor and ESC
+  wiring and any carbon rod shadow 2.4 GHz behind them. Put the antenna end
+  where the fewest of them sit between it and the ground below and to the
+  sides (high in the fuselage, away from the battery bay), with at least
+  1–2 cm clear of wires and the ground plane of other boards.
+* **Measure, don't guess.** On the ground, 20–30 m from the dongle, turn the
+  plane through 360° in steps of 30° (and bank it ±30°): the FtmBench `tlm`
+  lines and the ground station's signal meter show the pattern. A null of
+  more than ~10 dB in one direction means move or turn the board.
+
 ## Sources
 
 * TDK InvenSense ICM-42688-P and ICM-45686 product pages; Bosch BMI088.

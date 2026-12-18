@@ -233,6 +233,16 @@ function collectAlerts() {
     if ((pi.mode || 0) & 0x10) add("pihot", "caution", `Pi hot (${pi.temp_c} °C): VIO stepped down to light, 15 fps`, { say: "Pi hot", every: 60 });
   }
   if (pi && !pi.alive && pi.vio_req && sys.armed) add("pidead", "caution", "Pi NOT ANSWERING — no camera navigation", { say: "Pi not answering", every: 30 });
+  // ---- ground station (dongle) before take-off ----
+  const lk = fresh("LNK", 4) ? msg("LNK") : null;
+  if (lk && !airborne) {
+    const far = lk.range > 0 && lk.range_age_ms < 10000 && lk.range > 100;
+    if (lk.tier >= 2 || far)
+      add("gsfar", "caution", `Far from the ground station${lk.range > 0 ? ` (${lk.range >= 1000 ? (lk.range / 1000).toFixed(1) + " km" : lk.range.toFixed(0) + " m"}${lk.range_src === 2 || lk.range_src === 3 ? " by signal" : ""})` : ""}` +
+        ` — ${lk.tier >= 2 ? "weak link, FTM paused: " : ""}carry the plane back before take-off, or it starts without the dongle's ring`, { say: "Far from the ground station", every: 60 });
+  }
+  if (lk && airborne && lk.dl_rechecks && (lk.dl_st | 0) === 2)
+    add("dlcheck", "info", "Ground station position doubted — finding it again (homing uses the take-off point)", { every: 120 });
   // ---- navigation ----
   const nav = fresh("NAV", 3) ? msg("NAV") : null;
   if (nav && airborne) {

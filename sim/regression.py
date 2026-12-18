@@ -122,6 +122,15 @@ SCENARIOS = [
     # in flight, the circuit and the landing as usual.
     ("radio_dongle_offset_vio", "--mission orbit --radio --vio --no-pitot --rssi-p0 -30 --arm-at 30 "
      "--dongle=-60,45", {}),
+    # Geofence 150 m from the take-off point: a random pilot flying out is
+    # taken over and brought back inside, then the hand-off orbit and landing.
+    ("fence_hand_flown", "--mission orbit --radio --vio --no-pitot --rssi-p0 -30 --arm-at 30 "
+     "--manual 46-140 --pilot random --set fence_r_m=150 --duration 320",
+     {"event": "GEOFENCE", "max_dist": 300.0}),
+    # Radio-range geofence (FTM to the dongle, no position needed).
+    ("fence_radio_range", "--mission orbit --radio --no-pitot --rssi-p0 -30 --arm-at 30 "
+     "--manual 46-140 --pilot random --set fence_range_m=120 --duration 320",
+     {"event": "GEOFENCE"}),
     # Auto circuit with the radio but no VIO or pitot: nothing to break.
     ("radio_circuit_no_pitot", "--mission circuit --radio --no-pitot --arm-at 30 --wind 3", {}),
     # VIO required (vio_enable 2) but no Pi answering: never arms.
@@ -173,6 +182,10 @@ def _run_one(job):
         e = result.get("nav_radial_excess_m")
         if e is None or e > crit["radial"]:
             problems.append(f"distance-from-home error {e:.0f} m beyond 25% of the distance > {crit['radial']}")
+    if "event" in crit and not any(crit["event"] in ev[2] for ev in events):
+        problems.append(f"no '{crit['event']}' event")
+    if "max_dist" in crit and (result.get("max_dist_m") or 0.0) > crit["max_dist"]:
+        problems.append(f"flew {result.get('max_dist_m'):.0f} m from the take-off point (> {crit['max_dist']})")
     if "phase" in crit and crit["phase"] not in result.get("phases_seen", []):
         problems.append(f"never entered {crit['phase']}")
     if "home_within" in crit:

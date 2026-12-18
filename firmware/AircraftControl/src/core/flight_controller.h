@@ -166,7 +166,10 @@ class FlightController {
   void disarm();
   void startLandingCircuit();
   void enterEmergencyLand();
-  void enterLinkRecover();
+  void enterLinkRecover(bool fence = false);
+#if FC_NAV
+  void checkFence();
+#endif
   // Heading back to the take-off point when the navigation knows where the
   // plane is and it is further than link_home_r_m; false otherwise.
   bool homeHeading(float* hdg) const;
@@ -177,6 +180,14 @@ class FlightController {
   uint32_t homeCheckMs_ = 0;
   float homeCheckRange_ = 0.0f;
   bool homeDoubt_ = false;
+  // Geofence and homing helpers
+  uint32_t fenceSinceMs_ = 0;
+  bool fenceReturn_ = false;     // LINK_RECOVER phase flown because of the fence
+  bool fenceToDongle_ = false;   // that breach was the radio range: home = the dongle
+  bool manualBlock_ = false;     // the plane took over: manual needs the switch released first
+  float rateRange_ = 0.0f, rateRangeRate_ = 0.0f;  // range-rate homing
+  uint32_t rateRangeMs_ = 0;
+  bool rateValid_ = false;
   uint32_t linkLostMs_ = 0;      // LINK_RECOVER: when the link was lost
   bool rcWasHealthy_ = false;
   bool linkRecoverUsed_ = false;

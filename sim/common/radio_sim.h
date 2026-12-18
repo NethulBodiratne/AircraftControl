@@ -222,9 +222,10 @@ inline void lnkInfo(const RadioSim& r, fc::FlightController& fc, uint32_t now, t
   li.ftmValidPct = r.lastValidPct;
   li.ftmScatter = r.lastScatter;
   const fc::NavOutput& n = fc.nav();
-  li.range = n.range;
-  li.rangeSrc = n.rangeSrc;
-  li.rangeAgeMs = n.rangeAgeMs;
+  // The latest measured range (used by the navigation or not).
+  li.range = n.measRange;
+  li.rangeSrc = n.measSrc;
+  li.rangeAgeMs = n.measAgeMs;
   li.bw = r.bwc.bw() ? 40 : 20;
   li.bwReason = r.bwc.reason();
   li.bwSwitching = r.bwc.switching() ? 1 : 0;

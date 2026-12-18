@@ -342,7 +342,7 @@ bool DongleLocator::allInconsistent() const {
 bool DongleLocator::lockable(float rangeNow, float m[4], float C[4][4]) const {
   if (n_ == 0 || ftm_ < 4) return false;
   const Summary s = summary();
-  const float lockSd = maxf(6.0f, 0.06f * rangeNow);
+  const float lockSd = maxf(10.0f, 0.10f * rangeNow);
   if (s.leadW < 0.97f || s.sd > lockSd || s.nis > 4.0f || hold_ < 8) return false;
   if (s.spanDeg < 25.0f && s.sd > 4.0f) return false;
   // Mean and covariance of the leading cluster (moment matched).

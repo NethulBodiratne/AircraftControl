@@ -142,6 +142,7 @@ struct NavOutput {
   // home relies on it.
   float measRange;    // m, 0 = none
   uint32_t measAgeMs; // since it arrived (0xFFFFFFFF = never)
+  uint8_t measSrc;    // its source: 1 FTM, 2 RSSI, 3 at least (weak RSSI / link lost)
   // The ground dongle, found again every flight (dongle_locator.h)
   uint8_t dlState;    // DongleState
   float dlN, dlE;     // m from the take-off point: the lock, or the leading candidate cluster
@@ -226,6 +227,7 @@ class NavFilter {
   bool posAt(uint32_t t, float* pN, float* pE, float* h) const;
   void fillOut(const NavInputs& in);
   void groundRing(const NavInputs& in);
+  void noteMeas(const RangeMeas& q, const NavInputs& in, uint32_t nowMs);
   void seedFromRing(float anchorUp);
   void bankRange(const RangeMeas& r, const NavInputs& in, float pN, float pE, float h);
   void lockDongle(const float m[4], const float C[4][4], float tau);
@@ -258,7 +260,7 @@ class NavFilter {
   uint32_t hist2LastUs_;
   RangeMeas rangeQ_[4];
   int rangeN_;
-  uint32_t lastFtmMs_, lastRangeMs_, lastMeasMs_;
+  uint32_t lastFtmMs_, lastRangeMs_, lastMeasMs_, lastFtmMeasMs_;
   float cdLearned_, prevVa_, dvF_;
   uint8_t rangeRejectRun_[2];  // consecutive rejects: FTM, RSSI (counted apart)
 
