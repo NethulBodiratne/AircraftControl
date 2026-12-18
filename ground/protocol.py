@@ -45,7 +45,8 @@ AIRCRAFT_MESSAGES = {
     "EVT": ["t_ms", "level", "text"],
     "ACK": ["cmd", "ok", "text"],
     # DLC (candidate dongle positions: t_ms, n, then n x north, east, weight
-    # %) has a variable length and is passed on raw.
+    # %) has a variable length and is passed on raw. So is RNG (t_ms, n,
+    # then n x seq, kind*10+status, north, east, range, low, high).
     # Reserved for hardware that is not fitted yet. The ground station shows
     # these automatically as soon as they arrive.
     "GPS": ["t_ms", "fix", "sats", "lat", "lon", "alt_msl", "gs", "track"],

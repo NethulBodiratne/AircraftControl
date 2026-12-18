@@ -107,6 +107,11 @@ python3 sim/coldstart.py --flights 1   # quick
 ```
 
 See [radio-link.md](radio-link.md) for what each scenario checks.
+`--extra "--set name=value"` adds sil.py arguments to every flight, for A/B
+tests (e.g. `--extra "--set rssi_bank=1"`).
+
+How far the map's position lags the plane, and why (estimate against
+telemetry age): `node tools/measure_lag.js [--mission=3] [--seed-runs=8]`.
 
 Each scenario must finish the mission with the aircraft disarmed on the
 ground, with no wingtip, nose, tail or propeller strike (a touch at walking

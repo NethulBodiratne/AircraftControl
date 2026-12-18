@@ -220,14 +220,15 @@ void DongleLocator::atLeast(float tS, float pN, float pE, float dz, float least)
   mergeAndPrune();
 }
 
-void DongleLocator::rssi(float tS, float pN, float pE, float dz, float range, float sdLn) {
+void DongleLocator::rssi(float tS, float pN, float pE, float dz, float range, float sdLn, bool full) {
   if (n_ == 0 || range <= 0.0f || sdLn <= 0.0f) return;
   const float tau = maxf(tS - t0_, 0.0f);
   for (int i = 0; i < n_; ++i) {
     const float rs = maxf(sqrtf(sqf(pN + c_[i].wN * tau - c_[i].aN) + sqf(pE + c_[i].wE * tau - c_[i].aE) + dz * dz),
                           0.5f);
     const float v = logf(rs) - logf(range);
-    c_[i].logw -= 0.5f * minf(v * v / (sdLn * sdLn), kSoftCap);
+    const float q = v * v / (sdLn * sdLn);
+    c_[i].logw -= 0.5f * (full ? q : minf(q, kSoftCap));
   }
   normalise();
   mergeAndPrune();

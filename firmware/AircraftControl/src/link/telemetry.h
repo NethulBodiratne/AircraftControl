@@ -149,6 +149,20 @@ struct DlcInfo {
   uint8_t wPct[kDlcMax];
 };
 size_t encodeDlc(char* buf, size_t cap, const FcStatus& s, const DlcInfo& d);
+// The newest radio ranges as the navigation saw them (RNG message), for the
+// rings on the map: sequence number, kind * 10 + status (kind 1 FTM, 2
+// signal strength, 3 at least; status 0 used, 1 rejected, 2 not used), the
+// plane's estimate when measured (north, east), the horizontal range and
+// its likely spread. Two per message to stay inside kMaxLine; the ground
+// station drops repeats by sequence number.
+constexpr int kRngMax = 2;
+struct RngInfo {
+  uint8_t n;
+  uint16_t seq[kRngMax];
+  uint8_t code[kRngMax];
+  float cN[kRngMax], cE[kRngMax], r[kRngMax], lo[kRngMax], hi[kRngMax];
+};
+size_t encodeRng(char* buf, size_t cap, const FcStatus& s, const RngInfo& d);
 size_t encodeLnk(char* buf, size_t cap, const FcStatus& s, const LnkInfo& l);
 size_t encodeEvt(char* buf, size_t cap, uint32_t timeMs, uint8_t level,
                  const char* text);
@@ -157,7 +171,7 @@ size_t encodeAck(char* buf, size_t cap, const char* cmd, bool ok, const char* te
 // Telemetry messages in priority order (the scheduler favours earlier ones
 // when several are due at once).
 enum MsgId { MSG_SYS = 0, MSG_ATT, MSG_ALT, MSG_OUT, MSG_IMU, MSG_RC, MSG_SEN, MSG_CAL, MSG_SPD, MSG_RED, MSG_TKO,
-             MSG_NAV, MSG_PI, MSG_LNK, MSG_DLC, MSG_COUNT };
+             MSG_NAV, MSG_PI, MSG_LNK, MSG_DLC, MSG_RNG, MSG_COUNT };
 
 // Rate profiles: a 57600-baud telemetry radio carries ~5.7 kB/s, USB much
 // more. "Radio" uses about 2 kB/s so commands and events always fit.

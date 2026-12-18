@@ -1,0 +1,82 @@
+# Held for later
+
+Work that was planned and agreed, then deliberately put off, with the
+decisions already made so nothing has to be asked again. Newest first.
+
+## Switch the flight computer to an ESP32-S3-DevKitC-1 (N16R8)
+
+**Decided:** the plane moves from the Arduino Nano ESP32 to the
+ESP32-S3-DevKitC-1 with the ESP32-S3-WROOM-1-N16R8 module (printed PCB
+antenna, 16 MB flash, 8 MB octal PSRAM). A simple PCB antenna for now; an
+external antenna (WROOM-1U) may come once the plane flies well.
+
+**When:** after stage 1 (lag measurement, range rings), as a pin map put to
+the owner for approval before the docs and the firmware's board profile
+change.
+
+**Known so far:**
+* The board brings out 36 GPIOs. Not for general use: GPIO35–37 (octal
+  PSRAM), GPIO19/20 (native USB), GPIO43/44 (the USB-to-serial port),
+  GPIO38 or GPIO48 (the RGB LED: v1.1 boards use 38, v1.0 boards 48, and
+  clones can be either), GPIO0/3/45/46 (strapping; 0 is the BOOT button).
+  That leaves 23 clean GPIOs for the project's 22 signals.
+* Every GPIO can take any peripheral (PWM, SPI, I2C, UART) through the
+  GPIO matrix. The gear-servo potentiometer must use an ADC1 pin
+  (GPIO1–10): ADC2 cannot be read while Wi-Fi is on.
+* Power: the DevKitC-1 wants 5 V on its 5V pin (it has its own 3.3 V
+  regulator). The Nano took the 3S pack directly, so the plane needs a 5 V
+  BEC or buck converter.
+* A GPS later needs a UART: GPIO43/44 if the console moves to native USB.
+
+## Runway recognition for consecutive flights
+
+**Decided:**
+* The ground station keeps a session reference (the plane stays cold
+  every flight): taken automatically at the session's first take-off, with
+  a button to take it again. It holds a frame of the plane's video and,
+  once the dongle is located, the take-off point relative to the dongle.
+* At arming the ground station matches the plane's video against the
+  reference: on the runway / not / unsure. Without video (radio-only
+  link): "unknown" until the dongle is located.
+* Map centred on this flight's take-off point; the runway drawn at its
+  true place once known, not before.
+* Landing: a setting, "original runway" or "this flight's take-off point".
+  For the original runway the plane heads towards the dongle while the
+  ground station looks for the runway in the video (reference match first,
+  generic runway detection as a fallback). A setting chooses whether the
+  pilot confirms on the ground station or it lands by itself. With no
+  video it orbits near the dongle and waits for the pilot.
+* Recognition runs on the ground station first; onto the plane later once
+  it works.
+
+**Why held:** the image recognition is the largest piece; the rest of the
+navigation work comes first.
+
+**Tests agreed:** five consecutive simulated flights without carrying the
+plane back, the runway shown within 10 m of the truth after the lock; the
+match says "not on the runway" from more than 30 m and "on the runway"
+within 5 m (simulated camera frames); landing on the recognised runway
+with and without confirmation; with video off, it orbits and waits.
+
+## Antenna pattern of the plane's module
+
+The ESP32-S3-WROOM-1's measured 3D pattern is in the OTA antenna report
+filed with its FCC certification (TA Technology report Y2102A0260-T3,
+"ESP-ANT B", Annex A 3-D pattern plots; https://fcc.report/FCC-ID/YJFV3/6479940.pdf),
+as plots only. The module's certified PCB-antenna gain is 3.26 dBi (CE
+certificate). The workspace that wrote this could not open it, so the claim that
+the module is strongest off its flat faces has not been checked. The ground
+rotation test (radio-link.md) gives the real pattern on the plane anyway;
+the simulator's antenna pattern model (stage 2) starts generic and takes
+that measurement when it exists.
+
+## Found while testing, not yet looked at
+
+* At 20 flights per scenario (CI flies one), the cold-start suite fails 40
+  of 140 flights with today's code, before any change from this round:
+  13 never located (allowed in some scenarios, not in others), 12 located
+  more than the allowed error off, 11 times "40 MHz worse" switched width
+  more than twice, 4 crashes (three wingtip strikes about 80 s into the
+  orbit mission in `multipath` and `bw40_ftm_worse`, one propeller strike
+  with the random pilot). `python3 sim/coldstart.py --flights 20
+  --no-baseline` reproduces it.

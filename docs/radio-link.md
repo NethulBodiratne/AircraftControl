@@ -141,6 +141,12 @@ All radio measurements go to the navigation filter (`core/nav_filter.cpp`,
   rejections in a row the filter widens its uncertainty to the size of the
   disagreement and takes it. FTM and RSSI count separately.
 
+Every range is also logged (`NavFilter::rangeLog`, the RNG message) with
+where the plane thought it was when it was measured and what the filter
+did with it: **used**, **rejected** by the gate, or **not used** (signal
+strength while FTM is working, a range too old to place). The navigation
+map draws them as rings round the plane (below).
+
 One ground antenna gives a **distance, not a direction**: ranges hold the
 distance to the dongle but the bearing still comes from heading, airspeed
 and wind (or VIO). Passing close to the dongle, the bearing error turns into
@@ -493,6 +499,60 @@ sessions succeed in the first 35 s of flight, so the dongle is often located
 only when the plane comes back closer (signal-strength ranges, every 0.5 s,
 are shown all flight but are too rough for a bearing). The real reach comes
 from the bench test; antenna placement matters most (see hardware.md).
+
+## Range rings round the plane (map)
+
+Each range puts the dongle on a circle round where the plane was when it
+was measured (a sphere really; with the barometric height it is a circle at
+the dongle's height). **Developer → Navigation & radio** draws the latest
+ones (Settings → "Range rings on the navigation map", default 10), from the
+first range on the ground onwards, before and after the lock: FTM as a thin
+line, signal strength as a shaded band (its likely spread), with a dot
+where each was measured. They show exactly what the navigation had, with no
+filtering; Settings → "Show rejected ranges" adds the rejected and unused
+ones in red, dashed. Not drawn on the pilot's small map. The ring round the
+located dongle stays as before. Rings from the ground are kept through
+arming (they are centred on the take-off point); disarming clears them.
+
+The locator already uses every one of these circles; drawing them shows
+why a lock is slow (rings taken from nearly the same place barely cross).
+In the browser simulator rings arrive 0.3 s after start and 95 % of ranges
+reach the ground station at two per message
+(`tests/test_browser_sim.js`).
+
+### Signal strength in the search: A/B test
+
+`rssi_bank` (experiment, default 0) changes how much signal strength counts
+before the lock: 0 = a capped nudge of the candidates' weights at most every
+2 s (as before), 1 = every range, still capped, 2 = every range, full weight.
+Cold-start suite, 20 flights per scenario (140 flights each):
+
+| rssi_bank | located | lock time median / p90 | dongle error median | located > 20 m off |
+|---|---|---|---|---|
+| 0 | 84 / 140 | 28 / 64 s | 5.8 m | 14 |
+| 1 | 88 / 140 | 28 / 68 s | 6.2 m | 16 |
+| 2 | 88 / 140 | 28 / 68 s | 6.2 m | 16 |
+
+Modes 1 and 2 came out identical (the cap never bit). A bigger role for
+signal strength locates a few more flights, no sooner, with slightly more
+locks far off: no clear gain, so it stays at 0.
+
+## Position lag on the map
+
+`tools/measure_lag.js` flies the browser simulator and separates the
+estimate's own lag from the telemetry's (8 circuits at 12 m/s):
+
+| | median error | behind the plane | effective lag |
+|---|---|---|---|
+| estimate, same moment | 3.4 m | 1.5 m | 0.11 s |
+| map, NAV every 0.2 s (USB, simulator) + 40 ms | 4.4 m | 3.3 m | 0.26 s |
+| map, NAV every 0.5 s (radio) | 6.0 m | 5.1 m | 0.42 s |
+| map, NAV every 2 s (save / slim) | 14 m | 14 m | 1.2 s |
+| map, NAV projected forward by its age | 3.4–3.7 m | 1.4–1.5 m | 0.12–0.13 s |
+
+Most of what the map shows behind the plane is the telemetry's age, not the
+estimate; faster FTM would not change it. The estimate's own ~0.1 s did not
+change with VIO's 60 ms delay or scale error removed in the simulator.
 
 ## Not done yet / open points
 

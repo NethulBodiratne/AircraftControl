@@ -52,6 +52,7 @@ const DEFAULT_SETTINGS = {
   camera_source: "url", camera_video_port: 5600, camera_stream_url: "", camera_snapshot_url: "", speech: true,
   stall_speed: 8.2, vne: 25, bank_limit: 45, g_limit: 3.0, max_alt_m: 120, sink_limit: 3.0, callouts: true,
   camera_hfov: 90, plan_latency_s: 0.35, plan_climb_rate: 2.4, plan_margin_h: 6, plan_margin_v: 4,
+  map_rings: 10, map_rings_rejected: false,
 };
 const SETTING_INFO = {
   battery_cells: ["Battery cells (S)", "3 for a 3S LiPo (11.1 V nominal)"],
@@ -78,6 +79,8 @@ const SETTING_INFO = {
   plan_climb_rate: ["Avoidance climb rate (m/s)", "what the plane achieves; measure it with 'avoid climb' in the simulator or in flight"],
   plan_margin_h: ["Side clearance (m)", "how far beside an obstacle counts as clear"],
   plan_margin_v: ["Top clearance (m)", "how far above an obstacle counts as clear"],
+  map_rings: ["Range rings on the navigation map", "the latest ranges, each drawn round where the plane thought it was: FTM as a line, signal strength as a band"],
+  map_rings_rejected: ["Show rejected ranges", "also draw the ranges the navigation rejected or did not use (red, dashed)"],
 };
 const SETTING_CHOICES = {
   camera_source: [["url", "MJPEG stream from a URL (ESP32-CAM, picamera2)"], ["pi", "Pi program live video (H.264 or MJPEG, UDP or TCP)"]],

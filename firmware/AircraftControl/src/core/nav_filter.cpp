@@ -38,7 +38,50 @@ float ftmSd(const RangeMeas& r, float dz) {
 }
 }  // namespace
 
-NavFilter::NavFilter() : cdLearned_(0.0f), ringN_(0), lastMoveUs_(0), moveSeen_(false) { reset(); }
+NavFilter::NavFilter()
+    : cdLearned_(0.0f), ringN_(0), lastMoveUs_(0), moveSeen_(false), recN_(0), recHead_(0), recSeq_(0) {
+  reset();
+}
+
+int NavFilter::rangeLog(RangeRec* out, int max) const {
+  int n = 0;
+  for (int k = 0; k < recN_ && n < max; ++k) out[n++] = rec_[(recHead_ - 1 - k + 2 * kRec) % kRec];
+  return n;
+}
+
+// Horizontal range at the dongle's height for a slant range (m).
+static float horizOf(float slant, float dz) { return sqrtf(slant * slant > dz * dz ? slant * slant - dz * dz : 0.0f); }
+
+void NavFilter::logRange(const RangeMeas& q, const NavInputs& in, uint8_t status, float cN, float cE, float dz) {
+  RangeRec& e = rec_[recHead_];
+  e.seq = recSeq_++;
+  e.status = status;
+  e.cN = cN;
+  e.cE = cE;
+  const float n = in.rssiExp > 0.5f ? in.rssiExp : 2.2f;
+  if (q.kind == 1) {
+    const float sd = ftmSd(q, dz);
+    e.kind = 1;
+    e.r = horizOf(q.range, dz);
+    e.lo = horizOf(q.range > sd ? q.range - sd : 0.0f, dz);
+    e.hi = horizOf(q.range + sd, dz);
+  } else if (q.kind == 2 && !(q.edgeDbm < 0.0f && q.rssi < q.edgeDbm)) {
+    // About +-5 dB, worse in a bank: the same spread the filter uses.
+    const float slant = powf(10.0f, (in.rssiP0 - q.rssi) / (10.0f * n));
+    const float k = powf(10.0f, 5.0f * (1.0f + fabsf(in.roll) / 0.5f) / (10.0f * n));
+    e.kind = 2;
+    e.r = horizOf(slant, dz);
+    e.lo = horizOf(slant / k, dz);
+    e.hi = horizOf(slant * k, dz);
+  } else {
+    // Weak signal near the receiver's edge, or the link lost: at least this far.
+    const float least = q.kind == 3 ? q.range : 0.8f * powf(10.0f, (in.rssiP0 - q.rssi) / (10.0f * n));
+    e.kind = 3;
+    e.r = e.lo = e.hi = horizOf(least, dz);
+  }
+  recHead_ = (recHead_ + 1) % kRec;
+  if (recN_ < kRec) ++recN_;
+}
 
 void NavFilter::reset() {
   memset(x_, 0, sizeof(x_));
@@ -535,17 +578,21 @@ bool NavFilter::posAt(uint32_t t, float* pN, float* pE, float* h) const {
   return true;
 }
 
-void NavFilter::processRange(const RangeMeas& r, const NavInputs& in) {
-  if (!air_) return;
+uint8_t NavFilter::processRange(const RangeMeas& r, const NavInputs& in, float* cN, float* cE, float* dzOut) {
+  // On the ground: FTM goes into the ground ring while it is being measured.
+  if (!air_) return (r.kind == 1 && dlState_ == DL_GROUND) ? REC_USED : REC_UNUSED;
   const int32_t age = tdiff(in.nowUs, r.t_us);
-  if (age > 12000000 || age < -200000) return;
+  if (age > 12000000 || age < -200000) return REC_UNUSED;
   float pN, pE, h;
-  if (!posAt(r.t_us, &pN, &pE, &h)) return;
+  if (!posAt(r.t_us, &pN, &pE, &h)) return REC_UNUSED;
   if (h < -1e8f) h = in.height;
+  *cN = pN;
+  *cE = pE;
+  *dzOut = in.heightOk ? h - in.anchorUp : 0.0f;
   // Not located yet: the ranges go to the candidate dongle positions.
   if (dlState_ != DL_LOCKED) {
     bankRange(r, in, pN, pE, h);
-    return;
+    return REC_USED;
   }
   const float dN = pN - x_[AN], dE = pE - x_[AE];
   // Height of the plane above the dongle's antenna: the barometer's height
@@ -566,7 +613,7 @@ void NavFilter::processRange(const RangeMeas& r, const NavInputs& in) {
   else if (r.kind == 2 && r.edgeDbm < 0.0f && r.rssi < r.edgeDbm)
     atLeast = 0.8f * powf(10.0f, (in.rssiP0 - r.rssi) / (10.0f * n));
   if (atLeast > 0.0f) {
-    if (rs >= atLeast) return;
+    if (rs >= atLeast) return REC_USED;   // already at least that far: agrees
     z[0] = atLeast;
     hx[0] = rs;
     H[0][PN] = dN / rs;
@@ -578,8 +625,9 @@ void NavFilter::processRange(const RangeMeas& r, const NavInputs& in) {
       lastRangeMs_ = in.nowUs / 1000u;
       out_.range = atLeast;
       out_.rangeSrc = 3;
+      return REC_USED;
     }
-    return;
+    return REC_REJECTED;
   }
   if (r.kind == 1) {
     z[0] = r.range;
@@ -637,7 +685,7 @@ void NavFilter::processRange(const RangeMeas& r, const NavInputs& in) {
         // measured; the rejections below handle the plane's own drift.)
         if (!besideLock_) {
           reopenDongle(pN, pE, sqrtf(maxf(sqf(r.range) - dz * dz, 0.0f)), nowMs);
-          return;
+          return REC_USED;
         }
       }
     }
@@ -645,7 +693,7 @@ void NavFilter::processRange(const RangeMeas& r, const NavInputs& in) {
     if (r.kind == 1) lastFtmMs_ = lastRangeMs_;
     out_.range = r.kind == 1 ? r.range : powf(10.0f, (in.rssiP0 - r.rssi) / (10.0f * n));
     out_.rangeSrc = r.kind;
-    return;
+    return REC_USED;
   }
   ++out_.rangeRejects;
   // Several in a row: the estimate has drifted further than it believes
@@ -665,7 +713,7 @@ void NavFilter::processRange(const RangeMeas& r, const NavInputs& in) {
       const bool measuredBeside = besideLock_;
       if (!measuredBeside && (vioGood || (stage1Ms_ != 0 && nowMs - stage1Ms_ < 60000u))) {
         reopenDongle(pN, pE, sqrtf(maxf(sqf(r.range) - dz * dz, 0.0f)), nowMs);
-        return;
+        return REC_REJECTED;
       }
       stage1Ms_ = nowMs ? nowMs : 1;
       sinceStage_ = 0;
@@ -687,8 +735,10 @@ void NavFilter::processRange(const RangeMeas& r, const NavInputs& in) {
       if (r.kind == 1) lastFtmMs_ = lastRangeMs_;
       out_.range = r.kind == 1 ? r.range : powf(10.0f, (in.rssiP0 - r.rssi) / (10.0f * n));
       out_.rangeSrc = r.kind;
+      return REC_USED;
     }
   }
+  return REC_REJECTED;
 }
 
 // Candidate dongle positions (before the lock): FTM ranges update and
@@ -735,8 +785,12 @@ void NavFilter::bankRange(const RangeMeas& r, const NavInputs& in, float pN, flo
     if (loc_.lockable(horiz, m, C)) lockDongle(m, C, in.nowUs * 1e-6f - loc_.seedT());
     return;
   }
-  if (!loc_.seeded() || (softMs_ != 0 && nowMs - softMs_ < 2000u)) return;
-  softMs_ = nowMs ? nowMs : 1;
+  if (!loc_.seeded()) return;
+  if (in.rssiBank == 0) {
+    if (softMs_ != 0 && nowMs - softMs_ < 2000u) return;
+    softMs_ = nowMs ? nowMs : 1;
+  }
+  const bool full = in.rssiBank >= 2;
   float least = -1.0f;
   if (r.kind == 3) least = r.range;
   else if (r.kind == 2 && r.edgeDbm < 0.0f && r.rssi < r.edgeDbm)
@@ -746,7 +800,7 @@ void NavFilter::bankRange(const RangeMeas& r, const NavInputs& in, float pN, flo
   } else if (r.kind == 2) {
     const float range = powf(10.0f, (in.rssiP0 - r.rssi) / (10.0f * n));
     const float sdDb = 5.0f * (1.0f + fabsf(in.roll) / 0.5f);
-    loc_.rssi(tS, pN, pE, dz, range, sdDb * 2.302585f / (10.0f * n));
+    loc_.rssi(tS, pN, pE, dz, range, sdDb * 2.302585f / (10.0f * n), full);
   }
 }
 
@@ -927,8 +981,19 @@ void NavFilter::noteMeas(const RangeMeas& q, const NavInputs& in, uint32_t nowMs
 void NavFilter::step(const NavInputs& in) {
   if (!in.armed) {
     groundRing(in);
-    // Ranges on the ground are shown too (kept across the reset below).
-    for (int i = 0; i < rangeN_; ++i) noteMeas(rangeQ_[i], in, in.nowUs / 1000u);
+    // Ranges on the ground are shown too (kept across the reset below),
+    // centred on the plane where it sits (the next take-off point). FTM
+    // ranges taken while still go into the ground ring.
+    {
+      const float dz = in.heightOk ? in.height - in.anchorUp : -in.anchorUp;
+      for (int i = 0; i < rangeN_; ++i) {
+        const RangeMeas& q = rangeQ_[i];
+        noteMeas(q, in, in.nowUs / 1000u);
+        const bool ring = q.kind == 1 && q.range > 0.0f && in.still &&
+                          !(moveSeen_ && tdiff(q.t_us, lastMoveUs_) < 4500000);
+        logRange(q, in, ring ? REC_USED : REC_UNUSED, 0.0f, 0.0f, dz);
+      }
+    }
     const float keepR = out_.measRange;
     const uint8_t keepS = out_.measSrc;
     const uint32_t keepM = lastMeasMs_, keepF = lastFtmMeasMs_;
@@ -1031,9 +1096,10 @@ void NavFilter::step(const NavInputs& in) {
     for (int i = 0; i < rangeN_; ++i) {
       const RangeMeas& q = rangeQ_[i];
       noteMeas(q, in, nowMs);
+      float cN = x_[PN], cE = x_[PE], dz = in.heightOk ? in.height - in.anchorUp : 0.0f;
       // RSSI only fills in when FTM has gone quiet (beyond its range).
-      if (rangeQ_[i].kind != 1 && ftmRecent) continue;
-      processRange(rangeQ_[i], in);
+      const uint8_t st = (q.kind != 1 && ftmRecent) ? static_cast<uint8_t>(REC_UNUSED) : processRange(q, in, &cN, &cE, &dz);
+      logRange(q, in, st, cN, cE, dz);
     }
     rangeN_ = 0;
   }

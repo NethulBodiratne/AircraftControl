@@ -110,6 +110,7 @@ struct NavInputs {
   float anchorUp;
   float rssiP0;       // dBm at 1 m
   float rssiExp;      // path-loss exponent
+  uint8_t rssiBank;   // signal strength in the dongle search (rssi_bank experiment, 0 = as before)
   // Parameters
   float magBlendTauS;
   float timeoutMs;
@@ -179,6 +180,20 @@ struct RangeMeas {
   float sdFloor;
 };
 
+// One radio range as the navigation saw it, for the map: the dongle lies on
+// a circle of radius r round where the plane thought it was (cN, cE) when
+// the range was measured, at the dongle's height. Kept across the disarmed
+// reset so the ranges measured on the ground show too.
+struct RangeRec {
+  uint16_t seq;       // counts every range (wraps)
+  uint8_t kind;       // 1 FTM, 2 signal strength, 3 at least r away
+  uint8_t status;     // REC_USED, REC_REJECTED, REC_UNUSED
+  float cN, cE;       // the plane's estimate when measured, m from take-off
+  float r;            // horizontal range at the dongle's height, m
+  float lo, hi;       // likely spread (about 1 sigma), m
+};
+enum { REC_USED = 0, REC_REJECTED = 1, REC_UNUSED = 2 };
+
 class NavFilter {
  public:
   NavFilter();
@@ -194,6 +209,8 @@ class NavFilter {
 
   const NavOutput& out() const { return out_; }
   const DongleLocator& locator() const { return loc_; }
+  // The latest logged ranges, newest first; returns how many.
+  int rangeLog(RangeRec* out, int max) const;
 
   // ---- for tests ----
   float state(int i) const { return x_[i]; }
@@ -221,7 +238,10 @@ class NavFilter {
               int angleRow = -1);
   void processVio(const pilink::Vio& v, const NavInputs& in);
   void processFix(const pilink::Fix& f, const NavInputs& in);
-  void processRange(const RangeMeas& r, const NavInputs& in);
+  // Returns REC_USED / REC_REJECTED / REC_UNUSED and where the plane was
+  // (its estimate at the measurement time) and its height above the dongle.
+  uint8_t processRange(const RangeMeas& r, const NavInputs& in, float* cN, float* cE, float* dz);
+  void logRange(const RangeMeas& q, const NavInputs& in, uint8_t status, float cN, float cE, float dz);
   float airAccel(const NavInputs& in, float va, float* dAdV) const;
   void learnDrag(const NavInputs& in, float dt);
   bool posAt(uint32_t t, float* pN, float* pE, float* h) const;
@@ -286,6 +306,11 @@ class NavFilter {
   float dzLast_;
   float flown_m_;
   bool besideLock_;            // located from a ring beside the take-off point (never re-opened)              // distance flown since the candidates were seeded
+
+  static const int kRec = 16;
+  RangeRec rec_[kRec];
+  int recN_, recHead_;
+  uint16_t recSeq_;
 
   NavOutput out_;
   pilink::Vio last_;

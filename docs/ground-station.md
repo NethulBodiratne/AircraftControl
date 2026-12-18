@@ -81,6 +81,9 @@ units and 30 s live charts:
   session's valid frames and spread), the range to the dongle (FTM, signal
   strength or "at least", with its age), and the airspeed source (pitot or
   the thrust–drag model). A map (centred on the take-off point) draws the
+  latest range rings round the plane (FTM as lines, signal strength as
+  bands, centred where the plane thought it was; how many, and whether to
+  include rejected ones, in Settings: radio-link.md "Range rings"), the
   estimate's track, its uncertainty circle, the ground ring, the candidate
   dongle positions (dots sized by weight) until it is located, then the
   dongle with its uncertainty and the latest radio range as a ring round it,

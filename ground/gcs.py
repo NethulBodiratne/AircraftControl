@@ -77,6 +77,10 @@ DEFAULT_SETTINGS = {
     "max_alt_m": 120.0,
     "sink_limit": 3.0,
     "callouts": True,
+    # Navigation map: how many range rings round the plane to show, and
+    # whether to show the ranges the navigation did not use.
+    "map_rings": 10,
+    "map_rings_rejected": False,
 }
 
 UDP_LISTEN_PORT = 14560    # ground station listens here

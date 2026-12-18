@@ -2599,6 +2599,7 @@ void FlightController::runNav(float dt) {
   }
   in.rssiP0 = p_.rssi_p0_dbm;
   in.rssiExp = p_.rssi_exp;
+  in.rssiBank = static_cast<uint8_t>(p_.rssi_bank + 0.5f);
   in.timeoutMs = p_.vio_timeout_ms;
   in.minFeatures = p_.vio_min_features;
   in.maxPosSd = p_.vio_max_pos_sd_m;

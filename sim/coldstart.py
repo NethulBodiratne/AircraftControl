@@ -119,15 +119,16 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--only", default="")
     ap.add_argument("--no-baseline", action="store_true", help="skip the old-assumption comparison flights")
+    ap.add_argument("--extra", default="", help="extra sil.py arguments for every flight (A/B tests), e.g. '--set rssi_bank=1'")
     a = ap.parse_args()
     jobs = []
     for name, extra, crit in SCENARIOS:
         if a.only and a.only not in name:
             continue
         for i in range(a.flights):
-            jobs.append((name, extra, crit, a.seed + i, False))
+            jobs.append((name, (extra + " " + a.extra).strip(), crit, a.seed + i, False))
             if not a.no_baseline and "phase" not in crit:
-                jobs.append((name, extra, crit, a.seed + i, True))
+                jobs.append((name, (extra + " " + a.extra).strip(), crit, a.seed + i, True))
     with mp.Pool(a.jobs) as pool:
         results = pool.map(run_one, jobs, chunksize=1)
     base = {(n, s): r for n, s, b, _, r, _ in results if b}

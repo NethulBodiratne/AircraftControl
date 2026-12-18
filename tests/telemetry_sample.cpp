@@ -94,6 +94,12 @@ int main() {
   memset(&dc, 0, sizeof(dc));
   dc.n = 2; dc.cN[0] = -35.0f; dc.cE[0] = 30.0f; dc.wPct[0] = 64; dc.cN[1] = 12.0f; dc.cE[1] = -44.0f; dc.wPct[1] = 33;
   tlm::encodeDlc(buf, sizeof(buf), st, dc); fputs(buf, stdout);
+  tlm::RngInfo rg;
+  memset(&rg, 0, sizeof(rg));
+  rg.n = 2; rg.seq[0] = 65535; rg.code[0] = 10; rg.cN[0] = -120.4f; rg.cE[0] = 230.6f; rg.r[0] = 148.25f; rg.lo[0] = 146.6f; rg.hi[0] = 149.9f;
+  rg.seq[1] = 65534; rg.code[1] = 22; rg.cN[1] = -118.0f; rg.cE[1] = 228.0f; rg.r[1] = 180.0f; rg.lo[1] = 110.0f; rg.hi[1] = 290.0f;
+  size_t rn = tlm::encodeRng(buf, sizeof(buf), st, rg); fputs(buf, stdout);
+  if (rn == 0) { fputs("RNG too long\n", stderr); return 1; }
   tlm::encodeEvt(buf, sizeof(buf), st.time_ms, 1, "BATTERY LOW 10.4"); fputs(buf, stdout);
   tlm::encodeAck(buf, sizeof(buf), "mission 3", true, "mission 3"); fputs(buf, stdout);
   fputs("END\n", stdout);

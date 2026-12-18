@@ -252,6 +252,27 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
     r.sim.setOptions({ fail: { magNoise: false } });
   }
   {
+    // Range rings round the plane (RNG): they arrive from the first range,
+    // before the dongle is located, and few are lost between messages.
+    const r = await rig();
+    const seen = new Map(); let armT = null, lockT = null;
+    const each = () => {
+      const g = r.st.RNG, l = r.st.LNK;
+      if (g && g.raw) {
+        const v = g.raw.map(Number);
+        for (let i = 0; i < v[1]; i++) { const seq = v[2 + 7 * i]; if (!seen.has(seq)) seen.set(seq, { kind: Math.floor(v[3 + 7 * i] / 10), st: v[3 + 7 * i] % 10, t: r.sim.t }); }
+      }
+      if (armT === null && r.st.SYS && r.st.SYS.armed) armT = r.sim.t;
+      if (lockT === null && l && l.dl_st === 3) lockT = r.sim.t;
+    };
+    r.run(3, each); r.cmd("mission 3"); r.run(0.5, each); r.cmd("arm yes"); r.run(80, each);
+    const all = [...seen.values()], before = all.filter((g) => g.kind === 1 && g.st === 0 && (lockT === null || g.t < lockT));
+    const seqs = [...seen.keys()].sort((a, b) => a - b), span = seqs.length ? seqs[seqs.length - 1] - seqs[0] + 1 : 0;
+    const first = all.length ? Math.min(...all.map((g) => g.t)) : null;
+    check(before.length >= 3 && first !== null && armT !== null && first < armT + 10 && seen.size >= 0.9 * span,
+      `range rings: first at ${first && first.toFixed(1)} s (armed ${armT && armT.toFixed(1)} s), ${before.length} FTM rings before the lock (${lockT === null ? "not located" : "located at " + lockT.toFixed(1) + " s"}), ${seen.size} of ${span} ranges received`);
+  }
+  {
     // main IMU freezes in flight: backup takes over, the flight goes on
     const r = await rig();
     r.run(3); r.cmd("mission 4"); r.run(0.5); r.cmd("arm yes"); r.run(30);

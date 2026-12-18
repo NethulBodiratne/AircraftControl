@@ -1531,6 +1531,92 @@ static void testNavCovarianceLongFlight() {
 
 // The rangefinder paused on purpose (high in cruise) is not a failure; a
 // rangefinder that does not come back after the pause is.
+// The range log behind the rings on the map: every range is logged with
+// where the plane thought it was, and whether the navigation used it.
+static void testRangeLog() {
+  printf("Range log (rings on the map)\n");
+  {
+    // On the ground, disarmed and still: FTM goes into the ground ring and
+    // is logged as used, centred on the take-off point.
+    NavFilter nf;
+    NavInputs in;
+    memset(&in, 0, sizeof(in));
+    in.anchorUp = 1.0f;
+    in.maxPosSd = 1000.0f;
+    in.timeoutMs = 500.0f;
+    in.still = true;
+    in.rssiP0 = -40.0f;
+    in.rssiExp = 2.2f;
+    for (int i = 0; i < 200; ++i) {
+      in.nowUs = static_cast<uint32_t>(i * 20000u);
+      if (i % 50 == 25) {
+        RangeMeas m;
+        memset(&m, 0, sizeof(m));
+        m.kind = 1;
+        m.t_us = in.nowUs;
+        m.range = 40.0f;
+        m.sd = 0.4f;
+        nf.addRange(m);
+      }
+      nf.step(in);
+    }
+    RangeRec rec[16];
+    const int n = nf.rangeLog(rec, 16);
+    CHECK(n == 4);
+    CHECK(rec[0].kind == 1 && rec[0].status == REC_USED && rec[0].cN == 0.0f && rec[0].cE == 0.0f);
+    CHECK_NEAR(rec[0].r, sqrtf(40.0f * 40.0f - 1.0f), 0.05f);
+    CHECK(rec[0].lo < rec[0].r && rec[0].hi > rec[0].r);
+    CHECK(static_cast<uint16_t>(rec[0].seq - rec[1].seq) == 1);
+  }
+  {
+    // In the air, finding the dongle: FTM and signal-strength ranges both go
+    // to the candidate bank (signal strength only nudges the weights) and are
+    // drawn round the plane's estimate. Each FTM ring passes near the true
+    // dongle; each signal-strength band holds its range.
+    gDlN = -35.0f;
+    gDlE = 30.0f;
+    AirSim sim;
+    NavFilter nf;
+    runAir(sim, nf, 45.0f, 1 | 4 | 8, 1e9f);
+    RangeRec rec[16];
+    const int n = nf.rangeLog(rec, 16);
+    int ftm = 0, rssi = 0, bandOk = 0;
+    float worst = 0.0f;
+    for (int i = 0; i < n; ++i) {
+      if (rec[i].kind == 1) {
+        ++ftm;
+        CHECK(rec[i].status == REC_USED);
+        worst = fmaxf(worst, fabsf(sqrtf(sqf(rec[i].cN - gDlN) + sqf(rec[i].cE - gDlE)) - rec[i].r));
+      } else if (rec[i].kind == 2) {
+        ++rssi;
+        CHECK(rec[i].status == REC_USED);
+        if (rec[i].lo < rec[i].r && rec[i].r < rec[i].hi) ++bandOk;
+      }
+    }
+    printf("  in the air: %d logged, %d FTM (worst ring %.1f m off the true dongle), %d signal strength\n", n, ftm,
+           static_cast<double>(worst), rssi);
+    CHECK(ftm >= 3 && worst < 6.0f);
+    CHECK(rssi >= 3 && bandOk == rssi);
+  }
+  {
+    // Locked in the wrong place: the ranges that disagree are logged as
+    // rejected (shown only with "show rejected ranges").
+    gDlN = 80.0f;
+    gDlE = 40.0f;
+    AirSim sim;
+    NavFilter nf;
+    nf.setDongleForTest(-40.0f, 60.0f, 3.0f);
+    runAir(sim, nf, 12.0f, 1 | 2 | 4, 1e9f);
+    RangeRec rec[16];
+    const int n = nf.rangeLog(rec, 16);
+    int rejected = 0;
+    for (int i = 0; i < n; ++i) rejected += rec[i].kind == 1 && rec[i].status == REC_REJECTED;
+    printf("  wrong lock: rejected ranges logged: %s\n", rejected ? "yes" : "NO");
+    CHECK(rejected > 0);
+  }
+  gDlN = gDlE = 0.0f;
+}
+
 static void testRangePause() {
   printf("Rangefinder pause: no fault while paused, fault if it does not restart\n");
   FlightController fc;
@@ -1926,6 +2012,7 @@ int main() {
   testDongleColdStart();
   testNavCovarianceLongFlight();
   testLogLine();
+  testRangeLog();
   testRangePause();
   testPiState();
   testRadioLink();

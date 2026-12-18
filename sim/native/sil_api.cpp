@@ -165,6 +165,12 @@ FC_EXPORT int fc_tlm_frame(void* h, int msg, const FcSensorFrame* f,
       radio::fillDlc(d, s->fc);
       return static_cast<int>(tlm::encodeDlc(buf, c, st, d));
     }
+    case tlm::MSG_RNG: {
+      if (!s->radio.on) return 0;
+      tlm::RngInfo d;
+      radio::fillRng(d, s->fc);
+      return d.n ? static_cast<int>(tlm::encodeRng(buf, c, st, d)) : 0;
+    }
     default: return 0;
   }
 }

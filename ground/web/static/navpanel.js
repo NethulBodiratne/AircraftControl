@@ -18,6 +18,7 @@ const NAVM = {
   ftm: [], prevRun: 0, lastLnkT: null,      // FTM sessions seen in LNK (real plane)
   tiers: [],                                // [t, tier, lr, bw] link tier history
   dlc: [], lastDlcT: null,                  // candidate dongle positions [n, e, w%] (DLC)
+  rings: [], lastRngSeq: null,              // ranges round the plane (RNG): {seq, kind, st, n, e, r, lo, hi}
   airSince: null,                           // ground-station time the plane left the ground
 };
 
@@ -30,6 +31,20 @@ function navUpdate() {
   const t = navClock(), sys = msg("SYS"), n = fresh("NAV", 3) ? msg("NAV") : null, l = fresh("LNK", 4) ? msg("LNK") : null;
   const armed = !!(sys && sys.armed);
   if (armed && !NAVM.wasArmed) { NAVM.path = []; NAVM.ftm = []; NAVM.dlc = []; }   // the navigation's origin resets at arming
+  // Rings: the ones measured on the ground before arming are centred on the
+  // take-off point and stay; disarming starts the next flight's frame.
+  if (!armed && NAVM.wasArmed) NAVM.rings = [];
+  const rng = fresh("RNG", 5) ? msg("RNG") : null;
+  if (rng && rng.raw) {
+    const r = rng.raw.map(Number), k = Math.min(r[1] | 0, Math.floor((r.length - 2) / 7));
+    // newest first in the message: add oldest first, skipping ones already seen
+    for (let i = k - 1; i >= 0; i--) {
+      const q = r.slice(2 + 7 * i, 9 + 7 * i), seq = q[0] | 0;
+      if (NAVM.rings.some((g) => g.seq === seq)) continue;
+      NAVM.rings.push({ seq, kind: Math.floor(q[1] / 10), st: q[1] % 10, n: q[2], e: q[3], r: q[4], lo: q[5], hi: q[6] });
+    }
+    while (NAVM.rings.length > 64) NAVM.rings.shift();
+  }
   const airborne = !!(sys && sys.airborne);
   if (airborne && NAVM.airSince === null) NAVM.airSince = t;
   if (!airborne) NAVM.airSince = null;
@@ -236,6 +251,28 @@ function drawNavMap(cv, compact) {
     ctx.strokeStyle = COLORS.d; ctx.globalAlpha = 0.45; ctx.lineWidth = 1; ctx.setLineDash([3, 5]);
     ctx.beginPath(); ctx.arc(X(0), Y(0), l.dl_r0 * sc, 0, 7); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
   }
+  // Ranges round the plane: the dongle lies on each circle (at its height),
+  // centred where the plane thought it was when the range was measured.
+  // FTM as a line, signal strength as a band (its likely spread). Exactly
+  // what the navigation had, no filtering; the ranges it rejected or did not
+  // use only with the setting on. Not on the pilot's small map.
+  if (!compact) {
+    const showRej = !!S.settings.map_rings_rejected, nMax = Math.max(0, +S.settings.map_rings || 0);
+    const rings = NAVM.rings.filter((g) => (g.kind === 1 || g.kind === 2) && (g.st === 0 || showRej)).slice(-nMax);
+    for (const g of rings) {
+      const cx = X(g.e), cy = Y(g.n), used = g.st === 0;
+      if (g.kind === 2) {
+        ctx.fillStyle = used ? COLORS.b : COLORS.e; ctx.globalAlpha = used ? 0.10 : 0.06;
+        ctx.beginPath(); ctx.arc(cx, cy, Math.max(0, g.hi) * sc, 0, 2 * Math.PI); ctx.arc(cx, cy, Math.max(0, g.lo) * sc, 2 * Math.PI, 0, true); ctx.fill("evenodd");
+      } else {
+        ctx.strokeStyle = used ? COLORS.c : COLORS.e; ctx.lineWidth = 1; ctx.globalAlpha = used ? 0.7 : 0.5;
+        if (!used) ctx.setLineDash([5, 4]);
+        ctx.beginPath(); ctx.arc(cx, cy, g.r * sc, 0, 2 * Math.PI); ctx.stroke(); ctx.setLineDash([]);
+      }
+      ctx.globalAlpha = 0.8; ctx.fillStyle = g.kind === 1 ? COLORS.c : COLORS.b;   // where it was measured
+      ctx.beginPath(); ctx.arc(cx, cy, 1.8, 0, 7); ctx.fill(); ctx.globalAlpha = 1;
+    }
+  }
   // candidate dongle positions (bearing not resolved yet)
   if (dlSt === 2) for (const [cn, ce, wp] of NAVM.dlc) {
     ctx.fillStyle = COLORS.d; ctx.globalAlpha = 0.25 + 0.75 * clamp(wp / 100, 0, 1);
@@ -291,7 +328,8 @@ function drawNavMap(cv, compact) {
   }
   if (!compact) {
     // legend
-    const items = [[COLORS.a, "estimate (±uncertainty)", false], [COLORS.c, "FTM range (round the dongle)", false], [COLORS.b, "signal-strength range", true],
+    const items = [[COLORS.a, "estimate (±uncertainty)", false], [COLORS.c, "FTM range (round the dongle; thin: round the plane)", false],
+      [COLORS.b, "signal-strength range (band: round the plane)", true],
       [COLORS.d, "dongle: estimate · candidates · ground ring", false]];
     if (tr) items.push([cssVar("--muted"), "true track · true dongle ▵ (simulator)", true]);
     ctx.font = font(11); let y = h - 8 - 15 * (items.length - 1);

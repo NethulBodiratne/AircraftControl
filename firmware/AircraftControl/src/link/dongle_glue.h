@@ -107,6 +107,27 @@ inline void fillDlc(tlm::DlcInfo& d, const fc::FlightController& fc) {
 #endif
 }
 
+// The two newest ranges for the RNG message (newest first).
+inline void fillRng(tlm::RngInfo& d, const fc::FlightController& fc) {
+  memset(&d, 0, sizeof(d));
+#if FC_NAV
+  fc::RangeRec rec[tlm::kRngMax];
+  const int n = fc.navFilter().rangeLog(rec, tlm::kRngMax);
+  for (int i = 0; i < n; ++i) {
+    d.seq[i] = rec[i].seq;
+    d.code[i] = static_cast<uint8_t>(rec[i].kind * 10 + rec[i].status);
+    d.cN[i] = rec[i].cN;
+    d.cE[i] = rec[i].cE;
+    d.r[i] = rec[i].r;
+    d.lo[i] = rec[i].lo;
+    d.hi[i] = rec[i].hi;
+  }
+  d.n = static_cast<uint8_t>(n);
+#else
+  (void)fc;
+#endif
+}
+
 }  // namespace radio
 
 #endif  // DONGLE_GLUE_H

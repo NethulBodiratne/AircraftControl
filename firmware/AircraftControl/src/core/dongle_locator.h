@@ -104,7 +104,7 @@ class DongleLocator {
   // "At least atLeast m away" (slant): weights only, capped.
   void atLeast(float tS, float pN, float pE, float dz, float atLeast);
   // RSSI-implied slant range: weights only (log-distance, sdLn in ln units), capped.
-  void rssi(float tS, float pN, float pE, float dz, float range, float sdLn);
+  void rssi(float tS, float pN, float pE, float dz, float range, float sdLn, bool full = false);
 
   // All candidates fit badly (the plane's own position has drifted, or the
   // seed was wrong): worth seeding again.
