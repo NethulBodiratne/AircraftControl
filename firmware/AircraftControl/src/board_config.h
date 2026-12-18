@@ -75,6 +75,54 @@
 #endif
 
 // ---------------------------------------------------------------------------
+// Build profile: DEVKITC1_V1 = the v1 aircraft on an Espressif
+// ESP32-S3-DevKitC-1 N16R8 (ESP32-S3-WROOM-1, PCB antenna, 16 MB flash,
+// 8 MB octal PSRAM). Board in the IDE: "ESP32S3 Dev Module", PSRAM "OPI
+// PSRAM", Flash Size "16MB". Same features as NANO_ESP32_V1:
+//   * Wi-Fi telemetry (TELEM_UART 2); the USB console on the "UART" port
+//     (GPIO43/44)
+//   * Pi Zero power switch on GPIO42, Pi link UART TX 17 / RX 18
+//   * landing-gear servo on GPIO21, its position on GPIO1 (ADC1)
+//   * boom compass on its own I2C bus: SDA 15, SCL 16 (Wire1)
+//   * INA226 on I2C for the battery; GPIO2 (ADC1) takes an optional divider
+// Not used for anything: GPIO35-37 (octal PSRAM), 19/20 (native USB),
+// 43/44 (console), 38/48 (the on-board RGB LED, addressable), 0/3/45/46
+// (strapping). The board wants 5 V on its 5V pin: a 5 V BEC from the pack.
+// ON by default for "ESP32S3 Dev Module"; -DDEVKITC1_V1=0 for a bare bench
+// board (USB telemetry, RC PPM on GPIO39, everything on one I2C bus).
+#if defined(ARDUINO_ESP32S3_DEV) && !defined(DEVKITC1_V1)
+#define DEVKITC1_V1 1
+#endif
+#if defined(DEVKITC1_V1) && DEVKITC1_V1
+#if !defined(ARDUINO_ESP32S3_DEV)
+#error "DEVKITC1_V1 is the ESP32-S3-DevKitC-1 profile - select ESP32S3 Dev Module"
+#endif
+#ifndef TELEM_UART
+#define TELEM_UART 2
+#endif
+#ifndef PIN_PI_POWER
+#define PIN_PI_POWER 42
+#endif
+#ifndef PIN_I2C2_SDA
+#define PIN_I2C2_SDA 15
+#define PIN_I2C2_SCL 16
+#endif
+#ifndef PIN_GEAR_SERVO
+#define PIN_GEAR_SERVO 21
+#define PIN_GEAR_FB    1    // ADC1
+#endif
+#ifndef PI_LINK
+#define PI_LINK 1
+#endif
+#if PI_LINK
+#ifndef PIN_PI_TX
+#define PIN_PI_TX 17
+#define PIN_PI_RX 18
+#endif
+#endif
+#endif
+
+// ---------------------------------------------------------------------------
 // Pi Zero link for visual-inertial navigation (pi/vio, core/pilink.h): a
 // UART to the Pi's GPIO14/15. PI_LINK 0 = not fitted (the default except
 // on v1). ESP32 boards only.
@@ -131,8 +179,13 @@
 #define PIN_I2C2_SCL -1
 #endif
 #ifndef PIN_I2C_SDA
+#if defined(ARDUINO_ESP32S3_DEV)
+#define PIN_I2C_SDA 8
+#define PIN_I2C_SCL 9
+#else
 #define PIN_I2C_SDA -1
 #define PIN_I2C_SCL -1
+#endif
 #endif
 #ifndef PI_POWER_ON_LEVEL
 #define PI_POWER_ON_LEVEL HIGH
@@ -244,6 +297,32 @@
 #define PIN_MISSION_1    -1
 #define PIN_MISSION_2    -1
 
+#elif defined(ARDUINO_ESP32S3_DEV)
+// ----- Espressif ESP32-S3-DevKitC-1 (N16R8) -----
+#define BOARD_NAME_STR "ESP32-S3-DevKitC-1"
+#define PIN_PPM          39
+#define PIN_SERVO_AIL_L  4
+#define PIN_SERVO_AIL_R  5
+#define PIN_SERVO_ELEV   6
+#define PIN_SERVO_RUD    7
+#define PIN_ESC          14
+#define PIN_ARM_SWITCH   40   // latching switch to GND = armed request
+#define PIN_STATUS_LED   41
+#define PIN_ERROR_LED    47   // external LED (+330 ohm); the on-board RGB is addressable
+#define IMU_CS_PIN       10   // SPI (FSPI defaults): 11 MOSI, 13 MISO, 12 SCK
+#ifndef PIN_BATTERY
+#define PIN_BATTERY      2    // ADC1, optional divider (the INA226 is the primary source)
+#endif
+#ifndef PIN_CURRENT
+#define PIN_CURRENT      -1   // INA226
+#endif
+#define PIN_MISSION_0    -1   // missions are set from the ground station
+#define PIN_MISSION_1    -1
+#ifndef PIN_MISSION_2
+#define PIN_MISSION_2    -1
+#endif
+// I2C bus 1: 8 = SDA, 9 = SCL
+
 #elif defined(ARDUINO_ARCH_ESP32)
 // ----- Generic ESP32 DevKit (ESP32-WROOM) -----
 #define BOARD_NAME_STR "ESP32 DevKit"
@@ -321,6 +400,9 @@
 #elif defined(ARDUINO_XIAO_ESP32S3)
 #define TELEM_RX_PIN -1   // no free pins: use USB (TELEM_UART 0)
 #define TELEM_TX_PIN -1
+#elif defined(ARDUINO_ESP32S3_DEV)
+#define TELEM_RX_PIN -1   // every clean pin is in use: Wi-Fi (TELEM_UART 2) or USB
+#define TELEM_TX_PIN -1
 #elif defined(ARDUINO_ARCH_ESP32)
 #define TELEM_RX_PIN 36   // input-only pin is fine for RX (39 is the current sensor)
 #define TELEM_TX_PIN 15
@@ -330,6 +412,9 @@
 #endif
 #if TELEM_UART == 1 && defined(ARDUINO_XIAO_ESP32S3)
 #error "XIAO ESP32-S3 has no free UART pins - use TELEM_UART 0 or 2 (Wi-Fi)"
+#endif
+#if TELEM_UART == 1 && defined(ARDUINO_ESP32S3_DEV)
+#error "ESP32-S3-DevKitC-1: no free pins for a telemetry radio - use TELEM_UART 0 or 2 (Wi-Fi)"
 #endif
 #if TELEM_UART == 2 && !defined(ARDUINO_ARCH_ESP32)
 #error "TELEM_UART 2 (Wi-Fi) needs an ESP32 board"

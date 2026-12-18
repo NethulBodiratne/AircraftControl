@@ -60,6 +60,8 @@ jobs:
         fqbn:
           - esp32:esp32:nano_nora
           - esp32:esp32:XIAO_ESP32S3
+          # ESP32-S3-DevKitC-1 N16R8: the v1 profile (DEVKITC1_V1) by default
+          - esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M
           - esp32:esp32:esp32
           - arduino:avr:mega
     steps:
@@ -112,8 +114,12 @@ jobs:
         run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DNANO_ESP32_V1=0" firmware/AircraftControl
       # The radio UART uses the Nano's D0/D1, which are the mission switch and
       # the gear servo: the pin check refuses that unless both are moved off.
+      - name: Compile the DevKitC-1 bare bench board (no v1 profile)
+        if: startsWith(matrix.fqbn, 'esp32:esp32:esp32s3')
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DDEVKITC1_V1=0" firmware/AircraftControl
+      # (Not the DevKitC-1: all its clean pins are in use, so it has no radio UART.)
       - name: Compile with the telemetry radio link (TELEM_UART 1)
-        if: matrix.fqbn != 'esp32:esp32:XIAO_ESP32S3' && matrix.fqbn != 'esp32:esp32:nano_nora'
+        if: matrix.fqbn != 'esp32:esp32:XIAO_ESP32S3' && matrix.fqbn != 'esp32:esp32:nano_nora' && !startsWith(matrix.fqbn, 'esp32:esp32:esp32s3')
         run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DTELEM_UART=1" firmware/AircraftControl
       - name: Compile the Nano ESP32 with the telemetry radio (gear and mission bit 2 off)
         if: matrix.fqbn == 'esp32:esp32:nano_nora'

@@ -3,31 +3,6 @@
 Work that was planned and agreed, then deliberately put off, with the
 decisions already made so nothing has to be asked again. Newest first.
 
-## Switch the flight computer to an ESP32-S3-DevKitC-1 (N16R8)
-
-**Decided:** the plane moves from the Arduino Nano ESP32 to the
-ESP32-S3-DevKitC-1 with the ESP32-S3-WROOM-1-N16R8 module (printed PCB
-antenna, 16 MB flash, 8 MB octal PSRAM). A simple PCB antenna for now; an
-external antenna (WROOM-1U) may come once the plane flies well.
-
-**When:** after stage 1 (lag measurement, range rings), as a pin map put to
-the owner for approval before the docs and the firmware's board profile
-change.
-
-**Known so far:**
-* The board brings out 36 GPIOs. Not for general use: GPIO35–37 (octal
-  PSRAM), GPIO19/20 (native USB), GPIO43/44 (the USB-to-serial port),
-  GPIO38 or GPIO48 (the RGB LED: v1.1 boards use 38, v1.0 boards 48, and
-  clones can be either), GPIO0/3/45/46 (strapping; 0 is the BOOT button).
-  That leaves 23 clean GPIOs for the project's 22 signals.
-* Every GPIO can take any peripheral (PWM, SPI, I2C, UART) through the
-  GPIO matrix. The gear-servo potentiometer must use an ADC1 pin
-  (GPIO1–10): ADC2 cannot be read while Wi-Fi is on.
-* Power: the DevKitC-1 wants 5 V on its 5V pin (it has its own 3.3 V
-  regulator). The Nano took the 3S pack directly, so the plane needs a 5 V
-  BEC or buck converter.
-* A GPS later needs a UART: GPIO43/44 if the console moves to native USB.
-
 ## Runway recognition for consecutive flights
 
 **Decided:**

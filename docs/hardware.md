@@ -14,17 +14,17 @@ rewriting only its driver.
 
 | Role | Part | Bus / address | Notes |
 |---|---|---|---|
-| Flight computer | **Arduino Nano ESP32** (ESP32-S3) | — | Runs straight off the 3S pack (VIN 6–21 V). The default build is the v1 profile (`NANO_ESP32_V1`, see [wiring.md](wiring.md)). |
-| Main IMU | **ICM-42688-P** | SPI, CS D10 | See the comparison below. |
+| Flight computer | **ESP32-S3-DevKitC-1 N16R8** (ESP32-S3-WROOM-1, PCB antenna) | — | Needs 5 V on its 5V pin from a **5 V BEC** off the pack. Builds the v1 profile by default (`DEVKITC1_V1`, see [wiring.md](wiring.md)). The Arduino Nano ESP32 is still supported (`NANO_ESP32_V1`, runs off the 3S pack directly); pins below are DevKitC-1 GPIO (Nano pin in brackets). |
+| Main IMU | **ICM-42688-P** | SPI, CS GPIO10 (D10) | See the comparison below. |
 | Backup IMU + backup compass | **ICM-20948** | I2C 0x69 (its AK09916 at 0x0C) | A different chip from the main IMU, on a different bus. |
 | Static barometer | **BMP280** | I2C **0x77** (SDO to 3.3 V) | A BMP581 at 0x47/0x46 is still supported and is found first if fitted. |
 | Pitot barometer (optional, not budgeted for now: without it the airspeed comes from a thrust–drag model plus VIO and radio ranges, [radio-link.md](radio-link.md)) | **BMP280** on the pitot tube | I2C **0x76** | Airspeed = pitot − static (`as_src 1`, set automatically when no MS4525DO is found). Each BMP280 stays on its own address. |
 | Downward rangefinder | **VL53L1X** (short mode) | I2C 0x29 | 4 cm to about 1.3 m in sunlight, 4 m in the dark. A TF-Luna (0x10, 0.2–8 m) is also supported. |
-| Boom compass | **QMC5883L or QMC5883P** | **second I2C bus** (A6 SDA, A7 SCL), 0x0D or 0x2C | Boards sold as "GY-271 QMC5883L" often carry the QMC5883P; the driver reads either. |
+| Boom compass | **QMC5883L or QMC5883P** | **second I2C bus** (SDA GPIO15 / SCL GPIO16; A6 / A7), 0x0D or 0x2C | Boards sold as "GY-271 QMC5883L" often carry the QMC5883P; the driver reads either. |
 | Current and voltage | **INA226** with an R002 (2 mΩ) shunt | I2C 0x40 | The only battery source when fitted (no analog fallback). |
-| ESC | BLHeli_S 20 A, set to Bidirectional for reverse thrust | PWM D4 | `esc_3d 1` with a bidirectional ESC only. |
-| Servos | 5 × EMAX ES9051 (4 surfaces + gear) | PWM | Gear servo on D1, its potentiometer wiper on A3. |
-| Camera and vision computer | Raspberry Pi Zero 2 W + Camera Module 3 Wide (in the canopy, looking forward through the propeller) | UART A0/D0 (VIO link) + Wi-Fi | Powered through a switch on D2. Records the flight and runs VIO ([vio.md](vio.md)). |
+| ESC | BLHeli_S 20 A, set to Bidirectional for reverse thrust | PWM GPIO14 (D4) | `esc_3d 1` with a bidirectional ESC only. |
+| Servos | 5 × EMAX ES9051 (4 surfaces + gear) | PWM | Gear servo on GPIO21 (D1), its potentiometer wiper on GPIO1 (A3). |
+| Camera and vision computer | Raspberry Pi Zero 2 W + Camera Module 3 Wide (in the canopy, looking forward through the propeller) | UART GPIO17/18 (A0/D0) (VIO link) + Wi-Fi | Powered through a switch on GPIO42 (D2). Records the flight and runs VIO ([vio.md](vio.md)). |
 
 Not fitted: an RC receiver and GPS. The ground station's Wi-Fi manual
 control replaces the receiver. Without GPS the autopilot cannot tell where
@@ -125,8 +125,9 @@ position estimate; the plane keeps flying on its own sensors.
 
 ## The radio antenna on the plane
 
-The Nano ESP32's NORA-W106 module has its antenna printed on the module, at
-its end, so the board's placement is the antenna's placement:
+The DevKitC-1's ESP32-S3-WROOM-1 module has its antenna printed at the
+module's end, overhanging the board edge (the Nano ESP32's NORA-W106 is
+built the same way), so the board's placement is the antenna's placement:
 
 * **Line it up with the dongle's antenna.** Both small PCB antennas are
   linearly polarised along their main trace. Mount the dongle upright and

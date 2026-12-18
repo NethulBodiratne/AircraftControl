@@ -56,6 +56,54 @@ divider pin).
 | 0 1 1 | 3 – take‑off → circuit → land |
 | 1 0 0 | 4 – take‑off → orbit → land |
 
+## ESP32-S3-DevKitC-1 N16R8: the v1 aircraft (`DEVKITC1_V1`)
+
+The flight computer from here on: Espressif's ESP32-S3-DevKitC-1 with the
+ESP32-S3-WROOM-1-N16R8 module (PCB antenna at the module's end, 16 MB flash,
+8 MB octal PSRAM). In the Arduino IDE pick **ESP32S3 Dev Module**, PSRAM
+**OPI PSRAM**, Flash Size **16MB**; the v1 profile is then on by default
+(Wi-Fi telemetry, Pi link and power switch, gear servo and position, boom
+compass on its own bus). `-DDEVKITC1_V1=0` builds a bare bench board (USB
+telemetry, RC PPM on GPIO39, every sensor on one bus). The same compile-time
+pin check as on the Nano applies (`src/pin_check.h`).
+
+**Power: 5 V on the 5V pin from a 5 V BEC** (or buck converter) off the
+pack. The DevKitC-1 has its own 3.3 V regulator but, unlike the Nano, cannot
+take the 3S pack directly. The USB console is the port marked **UART**
+(GPIO43/44, through the board's USB-to-UART bridge).
+
+| GPIO | Connects to | Notes |
+|---|---|---|
+| 1 | Gear servo potentiometer wiper | through a 33 kΩ / 47 kΩ divider (5 V → 2.9 V); ADC1 |
+| 2 | Battery divider (optional) | ADC1; the INA226 is the primary source and the only one when fitted |
+| 4 | Left aileron servo | |
+| 5 | Right aileron servo | |
+| 6 | Elevator servo | |
+| 7 | Rudder servo (and the tail wheel, linked to it) | |
+| 8 / 9 | I2C bus 1: SDA / SCL | BMP280 static 0x77, BMP280 pitot 0x76, INA226 0x40, VL53L1X 0x29, ICM-20948 0x69 (its compass 0x0C) |
+| 10 | ICM-42688-P CS | SPI |
+| 11 / 13 / 12 | ICM-42688-P SDI / SDO / SCLK | SPI MOSI / MISO / SCK (the S3's FSPI defaults) |
+| 14 | ESC signal | **silent until the parameters are loaded**, then "motor off": 1000 µs, or 1500 µs with `esc_3d 1` |
+| 15 / 16 | I2C bus 2: SDA / SCL | boom compass only (QMC5883L 0x0D or QMC5883P 0x2C), 2.2 kΩ pull-ups at the flight controller |
+| 17 | Pi Zero RX (GPIO15, pin 10) | `PIN_PI_TX`: VIO link (STATE and IMU to the Pi) |
+| 18 | Pi Zero TX (GPIO14, pin 8) | `PIN_PI_RX`: VIO link, 460800 baud, 3.3 V both sides |
+| 21 | Gear servo (ES9051) | PWM; powers up at "down"; used only with `gear_type 2` |
+| 39 | RC receiver PPM (if one is ever fitted) | |
+| 40 | ARM switch → GND | **latching** toggle; ON = arm request |
+| 41 | Status LED (+330 Ω) | patterns in the table below |
+| 42 | Pi Zero power switch (gate driver) | `PIN_PI_POWER` |
+| 47 | Error LED (+330 Ω) | the on-board RGB LED is an addressable one, not a plain output |
+| 5V, GND | 5 V BEC | never the 3S pack |
+| 3V3, GND | Sensor power | |
+
+Left alone: GPIO35–37 (the module's octal PSRAM), 19/20 (native USB),
+43/44 (the console), 38/48 (the on-board RGB LED: v1.1 boards use 38, v1.0
+boards 48), 0/3/45/46 (strapping pins; 0 is the BOOT button). That uses all
+23 clean pins, so there is no room for mission DIP switches (missions are set
+from the ground station), a Hall current sensor (the INA226 measures the
+current) or a telemetry radio UART (`TELEM_UART 1` refuses to build; use
+Wi-Fi). GPIO3 is usable with care if a pin is ever needed.
+
 ## Sensor notes
 
 * **I2C buses and recovery.** Bus 1 (A4/A5) carries every I2C sensor except

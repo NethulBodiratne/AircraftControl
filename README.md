@@ -24,9 +24,10 @@ same code, and a ground station.
 ## The v1 aircraft
 
 A 2 m, about 0.8–1.25 kg 3D-printed plane with the motor in the nose, a
-tail wheel and folding main legs, flown from an Arduino Nano ESP32 (the
-default build is its `NANO_ESP32_V1` profile: Wi-Fi telemetry, landing gear,
-Pi Zero power switch, boom compass on its own I2C bus). No GPS and no RC
+tail wheel and folding main legs, flown from an ESP32-S3-DevKitC-1 N16R8
+(the default build for "ESP32S3 Dev Module" is its `DEVKITC1_V1` profile:
+Wi-Fi telemetry, landing gear, Pi Zero power switch, boom compass on its own
+I2C bus; the Arduino Nano ESP32's `NANO_ESP32_V1` profile is kept). No GPS and no RC
 receiver: manual flying is from the ground station over Wi-Fi, and the
 autopilot flies timed patterns, so autonomous landings need a large field.
 A Pi Zero 2 W with a Camera Module 3 Wide records each flight and runs
