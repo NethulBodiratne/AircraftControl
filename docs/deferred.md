@@ -91,6 +91,9 @@ to be found.
 
 * (Fixed since: the covariance runaway; see radio-link.md. Being worked on:
   roll-out wingtip strikes, dongle never located, the 40 MHz test.)
+* The browser simulator's "best cruise speed sweep" test once nosed over on
+  landing in CI (spinner hit at 4.2 m/s); 6 local runs and a CI rerun
+  passed. Unseeded randomness; look at it with the roll-out work.
 * At 20 flights per scenario (CI flies one), the cold-start suite fails 40
   of 140 flights with today's code, before any change from this round:
   13 never located (allowed in some scenarios, not in others), 12 located
