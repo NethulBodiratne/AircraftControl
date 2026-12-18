@@ -113,7 +113,11 @@ SCENARIOS = [
     ("radio_random_pilot", "--mission orbit --radio --no-pitot --rssi-p0 -30 --arm-at 30 "
      "--manual 46-106 --pilot random --wind 3 --duration 286", {"radial": 60.0}),
     ("radio_random_pilot_vio", "--mission orbit --radio --vio --no-pitot --rssi-p0 -30 --arm-at 30 "
-     "--manual 46-106 --pilot random --wind 3 --duration 286", {"radial": 40.0}),
+     "--manual 46-106 --pilot random --wind 3 --duration 286",
+     # Over 8 seeds: a random pilot makes any single flight a coin toss (a
+     # range alone cannot correct a bearing error), so judge the median and
+     # the worst flight.
+     {"seeds": 8, "radial_median": 40.0, "radial_worst": 150.0}),
     # The ground station's frames stop during a random-pilot segment (the
     # laptop dies, not the radio): the same climb-and-home step.
     ("radio_rc_lost_random_pilot", "--mission orbit --radio --no-pitot --rssi-p0 -30 --arm-at 30 "
@@ -236,9 +240,36 @@ def main():
     scen = list(SCENARIOS)
     if not a.quick:
         scen += random_scenarios(a.monte_carlo, a.seed)
-    jobs = [(n, s, c, a.seed + i) for i, (n, s, c) in enumerate(scen) if a.only in n]
+    jobs = []
+    for i, (n, s, c) in enumerate(scen):
+        if a.only not in n:
+            continue
+        for k in range(c.get("seeds", 1)):
+            jobs.append((n, s, c, a.seed + i + 1000 * k))
     with mp.Pool(a.jobs) as pool:
-        results = pool.map(_run_one, jobs)
+        flights = pool.map(_run_one, jobs)
+
+    # Scenarios flown over several seeds: every flight must pass its own
+    # checks; the home-distance error is judged on the median and the worst.
+    crit_of = {n: c for n, _, c in scen}
+    results, groups = [], {}
+    for name, problems, r in flights:
+        if crit_of[name].get("seeds", 1) > 1:
+            groups.setdefault(name, []).append((problems, r))
+        else:
+            results.append((name, problems, r))
+    for name, runs in groups.items():
+        c = crit_of[name]
+        problems = [f"seed {k + 1}: {p}" for k, (ps, _) in enumerate(runs) for p in ps]
+        ex = sorted((r.get("nav_radial_excess_m") if r.get("nav_radial_excess_m") is not None else 1e9) for _, r in runs)
+        med, worst = ex[len(ex) // 2] if len(ex) % 2 else 0.5 * (ex[len(ex) // 2 - 1] + ex[len(ex) // 2]), ex[-1]
+        if med > c["radial_median"]:
+            problems.append(f"distance-from-home error median {med:.0f} m > {c['radial_median']}")
+        if worst > c["radial_worst"]:
+            problems.append(f"distance-from-home error worst {worst:.0f} m > {c['radial_worst']}")
+        r0 = dict(runs[0][1])
+        r0["_seeds"] = f"{len(runs)} seeds, home error median {med:.0f} m, worst {worst:.0f} m"
+        results.append((name, problems, r0))
 
     fails = 0
     for name, problems, r in results:
@@ -246,6 +277,8 @@ def main():
         info = (f"{r['mass_kg']:.2f} kg  alt {r['max_alt_m']:5.1f} m  sink {(-sink if sink else 0):4.2f} m/s"
                 f"  dist {r['landing_distance_from_start_m']:6.1f} m"
                 f"  roll-est-err {r['max_roll_est_err_deg']:4.1f} deg")
+        if "_seeds" in r:
+            info = r["_seeds"]
         if problems:
             fails += 1
             print(f"FAIL {name:28s} {info}  <- {'; '.join(problems)}")

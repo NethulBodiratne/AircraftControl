@@ -107,6 +107,11 @@ python3 sim/coldstart.py --flights 1   # quick
 ```
 
 See [radio-link.md](radio-link.md) for what each scenario checks.
+A scenario can fly several seeds (`"seeds": 8` in its criteria) and be
+judged on the median and the worst flight: `radio_random_pilot_vio` does,
+because a random pilot makes any single flight a coin toss (median
+distance-from-home error ≤ 40 m, worst ≤ 150 m).
+
 `--extra "--set name=value"` adds sil.py arguments to every flight, for A/B
 tests (e.g. `--extra "--set rssi_bank=1"`).
 
