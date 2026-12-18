@@ -151,7 +151,7 @@ def main():
           "'old' = the same flight with the dongle assumed at the take-off point.")
     print(f"\n{'scenario':22s} {'seed':>4s} {'dongle m':>8s} {'lock s':>6s} {'dl err':>6s} "
           f"{'rel med':>7s} {'rel max':>7s} {'home max':>8s} | {'old rel med':>11s} {'old rel max':>11s} "
-          f"{'old home max':>12s} | {'bw sw/fb':>8s} {'tainted':>7s} {'out %':>5s} {'search':>6s}  result")
+          f"{'old home max':>12s} | {'bw sw/fb':>8s} {'tainted':>7s} {'out %':>5s} {'search':>6s} {'at lock':>7s}  result")
     for name, seed, baseline, dongle, res, problems in results:
         if baseline:
             continue
@@ -165,7 +165,8 @@ def main():
               f"{fmt(b.get('rel_err_after_lock_med_m') if b else None):>11s} {fmt(b.get('rel_err_max_m') if b else None):>11s} "
               f"{fmt(b.get('nav_max_err_m') if b else None):>12s} | "
               f"{res.get('bw_switches', 0):>3d}/{res.get('bw_fallbacks', 0):<4d} {res.get('ftm_tainted', 0):>7d} "
-              f"{100 * res.get('out_of_reach_frac', 0):5.0f} {res.get('search_s', 0):6.0f}  "
+              f"{100 * res.get('out_of_reach_frac', 0):5.0f} {res.get('search_s', 0):6.0f} "
+              f"{fmt(res.get('rel_err_at_lock_m')):>7s}  "
               f"{'PASS' if ok else 'FAIL: ' + '; '.join(problems)}")
     if a.median:
         fails = 0

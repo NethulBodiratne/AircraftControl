@@ -49,7 +49,10 @@ def main():
         mtype, data = protocol.parse_line(line)
         got[mtype] = data
     check(set(got) == {"ATT", "IMU", "ALT", "SEN", "OUT", "SYS", "RC", "EVT",
-                       "ACK", "CAL", "SPD", "RED", "TKO", "NAV", "PI", "LNK", "DLC", "RNG"}, f"message set {sorted(got)}")
+                       "ACK", "CAL", "SPD", "RED", "TKO", "NAV", "PI", "LNK", "DLC", "RNG", "DFT"}, f"message set {sorted(got)}")
+    df = got["DFT"]
+    check(df["ok"] == 1 and df["n"] == -33.4 and df["e"] == 28.1 and df["major"] == 6.2 and df["mirror"] == 42 and
+          df["used"] == 12, f"DFT {df}")
     lk = got["LNK"]
     check(lk["tier"] == 1 and lk["rssi"] == -78 and lk["reason"] == 12 and lk["range"] == 84.5 and lk["bw"] == 40 and
           lk["bw_reason"] == 2 and lk["dl_st"] == 2 and lk["dl_n"] == -35 and lk["dl_e"] == 30 and

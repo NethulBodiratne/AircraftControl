@@ -175,6 +175,7 @@ class FlightCore:
         lib.fc_radio_step.restype = ctypes.c_int
         lib.fc_radio_info.argtypes = [ctypes.c_void_p, f3]
         lib.fc_nav_dongle_known.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_float, ctypes.c_float]
+        lib.fc_nav_fit.argtypes = [ctypes.c_void_p, f3]
         lib.fc_radio_config.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_float, ctypes.c_float,
                                          ctypes.c_float, ctypes.c_int, ctypes.c_int]
         self._lib = lib
@@ -293,6 +294,14 @@ class FlightCore:
         self._lib.fc_radio_config(self._h, float(mp_amp), float(outlier_pct), float(ftm40_gain), float(bias40),
                                   int(sw_min_ms), int(sw_max_ms))
 
+    FIT_FIELDS = ("fit_ok", "fit_n", "fit_e", "fit_sd", "fit_mirror", "fit_bias", "fit_pathw", "fit_used", "fit_locked")
+
+    def nav_fit(self):
+        """The FTM ring fit (ring_fit.h)."""
+        buf = (ctypes.c_float * 9)()
+        self._lib.fc_nav_fit(self._h, buf)
+        return dict(zip(self.FIT_FIELDS, list(buf)))
+
     def nav_dongle_known(self, n, e, sd=0.5):
         """Baseline only: the dongle given (the old 'it is at the take-off point' assumption)."""
         self._lib.fc_nav_dongle_known(self._h, float(n), float(e), float(sd))
@@ -311,7 +320,7 @@ class FlightCore:
 
 # --- Ground-station link (same C++ encoder/parser as the firmware) ----------
 TLM_MSGS = ["SYS", "ATT", "ALT", "OUT", "IMU", "RC", "SEN", "CAL", "SPD", "RED", "TKO", "NAV",
-            "PI", "LNK", "DLC", "RNG"]
+            "PI", "LNK", "DLC", "RNG", "DFT"]
 GCS_KINDS = {1: "HB", 2: "MAN", 3: "CMD"}
 
 

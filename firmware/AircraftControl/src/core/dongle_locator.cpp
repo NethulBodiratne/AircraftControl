@@ -346,7 +346,12 @@ bool DongleLocator::lockable(float rangeNow, float m[4], float C[4][4]) const {
   const float lockSd = maxf(10.0f, 0.10f * rangeNow);
   if (s.leadW < 0.97f || s.sd > lockSd || s.nis > 4.0f || hold_ < 8) return false;
   if (s.spanDeg < 25.0f && s.sd > 4.0f) return false;
-  // Mean and covariance of the leading cluster (moment matched).
+  clusterMoment(m, C);
+  return true;
+}
+
+// Mean and covariance of the leading cluster (moment matched).
+void DongleLocator::clusterMoment(float m[4], float C[4][4]) const {
   float w[kMax], tot = 0.0f;
   int best = 0;
   for (int i = 0; i < n_; ++i) {
@@ -373,7 +378,6 @@ bool DongleLocator::lockable(float rangeNow, float m[4], float C[4][4]) const {
     for (int r = 0; r < 4; ++r)
       for (int q = 0; q < 4; ++q) C[r][q] += w[i] * (c_[i].P[r][q] + x[r] * x[q]) / tot;
   }
-  return true;
 }
 
 }  // namespace fc

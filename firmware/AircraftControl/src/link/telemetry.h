@@ -175,6 +175,17 @@ struct RngInfo {
   float cN[kRngMax], cE[kRngMax], r[kRngMax], lo[kRngMax], hi[kRngMax];
 };
 size_t encodeRng(char* buf, size_t cap, const FcStatus& s, const RngInfo& d);
+// Where the FTM rings cross (DFT message, core/ring_fit.h), while the
+// dongle is not located: the fit's position, its 1-sigma error ellipse
+// (semi-axes, direction of the major axis from north, deg), the chi-square
+// the mirror image adds (999 = unambiguous), the common range offset, the
+// rings used, and whether the lock came from the fit.
+struct DftInfo {
+  uint8_t ok;
+  float n, e, major, minor, angDeg, mirror, bias;
+  uint8_t used, locked;
+};
+size_t encodeDft(char* buf, size_t cap, const FcStatus& s, const DftInfo& d);
 size_t encodeLnk(char* buf, size_t cap, const FcStatus& s, const LnkInfo& l);
 size_t encodeEvt(char* buf, size_t cap, uint32_t timeMs, uint8_t level,
                  const char* text);
@@ -183,7 +194,7 @@ size_t encodeAck(char* buf, size_t cap, const char* cmd, bool ok, const char* te
 // Telemetry messages in priority order (the scheduler favours earlier ones
 // when several are due at once).
 enum MsgId { MSG_SYS = 0, MSG_ATT, MSG_ALT, MSG_OUT, MSG_IMU, MSG_RC, MSG_SEN, MSG_CAL, MSG_SPD, MSG_RED, MSG_TKO,
-             MSG_NAV, MSG_PI, MSG_LNK, MSG_DLC, MSG_RNG, MSG_COUNT };
+             MSG_NAV, MSG_PI, MSG_LNK, MSG_DLC, MSG_RNG, MSG_DFT, MSG_COUNT };
 
 // Rate profiles: a 57600-baud telemetry radio carries ~5.7 kB/s, USB much
 // more. "Radio" uses about 2 kB/s so commands and events always fit.

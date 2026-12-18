@@ -26,6 +26,7 @@
     LNK: ["t_ms", "tier", "rssi", "loss", "lr", "ftm_run", "frames", "period_ms", "reason", "valid_pct",
       "scatter", "range", "range_src", "range_age_ms", "bw", "bw_reason", "bw_sw", "dl_st", "dl_n", "dl_e",
       "dl_sd", "dl_r0", "dl_cands", "dl_clusters", "dl_lead", "dl_rechecks", "reach", "reach_range", "reach_st"],
+    DFT: ["t_ms", "ok", "n", "e", "major", "minor", "ang", "mirror", "bias", "used", "locked"],
     EVT: ["t_ms", "level", "text"],
     ACK: ["cmd", "ok", "text"],
     GPS: ["t_ms", "fix", "sats", "lat", "lon", "alt_msl", "gs", "track"],

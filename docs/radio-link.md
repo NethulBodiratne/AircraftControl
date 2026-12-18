@@ -355,6 +355,8 @@ restores the immediate landing.
 | `ftm_acquire_s` | 120 | fastest FTM while the dongle's bearing is unresolved, at most this long; also the search's time limit (0 = no search) |
 | `ftm_reach_m` | 150 | FTM reach (slant): autonomous flight turns back at 80 %; shortened in flight when sessions fail closer |
 | `search_rmin_m`, `search_rmax_frac` | 30, 0.6 | the search's range band: turn away below, turn back above this fraction of the reach |
+| `dl_fit` | 2 | FTM ring fit: 0 off, 1 shown, 2 also locks early when the geometry is good (VIO only) |
+| `dl_fit_sd_m`, `dl_fit_frac`, `dl_fit_mirror` | 5, 0.05, 25 | the fit lock's limits: error (m, or fraction of the range), mirror Δχ² |
 | `orbit_r_m` | 50 | orbit radius beside the located dongle (or the take-off point), on the circuit side |
 | `search_alt_m` | 0 | lowest height for the search and the orbit's circles (0 = `target_alt_m`); set above the trees where there are some |
 | `radio_bw` | 1 | 0 = 20 MHz only, 1 = 40 MHz on a strong link when FTM is no worse there, 2 = 40 MHz whenever the link allows |
@@ -601,6 +603,69 @@ Results (160 cold starts: the 140 below plus 20 with a 90 m real reach):
 | search and orbit beyond the real reach | — | mean 10 %, median 3.5 %; most of it is the search's first seconds after a climb away from a far dongle |
 | landing circuit beyond the real reach | — | about 45 % of its time (the full downwind leg) |
 | real reach 90 m, set 150 m | — | 19 / 20 located, ~48 % beyond reach while it learns |
+
+## Where the FTM rings cross: the ring fit
+
+On the map, consecutive FTM rings round the plane usually cross at the
+dongle. The locator already uses that (every range weighs every candidate),
+but it locks late on purpose: in clean flights its leading guess was within
+15 m of the dongle 2–9 s after lift-off while the lock came at 25–38 s, and
+a looser rule (90 % for 3 s) would have locked about a quarter of flights
+20–40 m off. What it lacked was a way to tell good geometry from bad.
+
+**The fit** (`core/ring_fit.h`): a least-squares solve for the dongle's
+position and one common range offset (the slowly wandering bias) over the
+last 30 s of FTM rings (at most 40, at least 6), each centred where the
+navigation says the plane was at the middle of its session. Weights from the
+range error, the plane's position uncertainty and the path's shape error;
+Huber weights beyond 3 σ for outliers and reflections. It starts from the
+locator's leading cluster and from its mirror across the plane's path:
+
+* if both starts end in the same place the geometry is unambiguous
+  ("mirror" 999); otherwise the extra chi-square of the worse one says how
+  clearly the mirror image is ruled out;
+* the error ellipse comes from the rings' geometry, inflated when the
+  residuals are larger than the stated range errors;
+* how wide the path has been across itself is reported (an in-line path
+  cannot fix the side).
+
+What one pair of rings can do: in search mode a ring comes about every
+0.8 s, ~10 m apart at 12 m/s. At 100 m the crossing moves along the path by
+about range ÷ baseline × √2 × the per-session noise (~0.5 m in the
+simulator), ~8 m: a bearing to ±5° at best when the dongle is to the side,
+nothing when it is ahead or behind (the rings are nearly tangent), and two
+mirror answers on any straight leg. The fit uses tens of metres of path.
+
+**The lock** (`dl_fit 2`, with VIO only): the fit's error under
+max(`dl_fit_sd_m` 5 m, `dl_fit_frac` 5 % of the range), the mirror ruled out
+by `dl_fit_mirror` (Δχ² 25), residuals consistent (χ²/dof ≤ 3), and the
+locator's leading cluster holding ≥ 60 % within the fit's 3 σ + 5 m; the
+lock is then the leading cluster's, as with the usual rule, which still
+locks on its own as before. `dl_fit 1` shows the fit only, `0` turns it off.
+
+**Faster rings on a weak link.** Beyond ~100 m the link turns WEAK, and FTM
+was cut to 1 % airtime: 32 frames every 500 ms, one ring every 3–4 s. While
+the dongle is not located (≤ `ftm_acquire_s`) the search now keeps its short
+sessions (16 frames, 200 ms) within the usual budget; SLIM and lost still
+pause.
+
+**On the map**: the fit's point, its 1-σ ellipse and a wedge for the
+bearing from the plane, labelled with the error, bearing, rings used and
+"mirror?" while the mirror is not ruled out (Settings → "Show where the FTM
+rings cross"). Telemetry: the `DFT` message.
+
+Results (thresholds chosen on cold-start seeds 1–10, judged on 11–20;
+"before" is the same flights with step 4's code):
+
+| | Before | Now (seeds 11–20) | Now (all 140) |
+|---|---|---|---|
+| median time to lock, flights both locate | 24.5 s | 15.5 s | 30 → 19 s |
+| located | 64 / 70 | 66 / 70 | 130 → 132 / 140 |
+| position-to-dongle error at the moment of lock, median / 90 % | 11.8 / 36 m | 7.4 / 32 m | 11.6 / 39 → 8.2 / 31 m |
+| position-to-dongle error after the lock, median / 90 % | 5.3 / 11.5 m | 5.4 / 10.8 m | 5.3 / 11.5 → 5.8 / 11.9 m |
+| final dongle error, median / 90 % | 8.6 / 24.8 m | 7.5 / 27.0 m | 8.8 / 25.7 → 8.0 / 27.7 m |
+
+Stricter limits (4 m, 3 m, Δχ² 50) were no more accurate and slower.
 
 ## A fly-away without VIO, found and fixed
 

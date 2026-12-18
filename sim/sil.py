@@ -643,6 +643,8 @@ def run(args):
                                                          "dl_clusters", "dl_lead", "dl_rechecks", "bw", "bw_reason",
                                                          "reach", "reach_range", "reach_st")})
                     rows[-1]["slant_true"] = radio_rows.get("slant", 0.0)
+                    if hasattr(core, "nav_fit"):
+                        rows[-1].update(core.nav_fit())
                     if st.airborne and radio_rows["liftoff_t"] is None:
                         radio_rows["liftoff_t"] = t
                     if ri["dl_state"] == 3 and radio_rows["lock_t"] is None and st.airborne:
@@ -759,6 +761,7 @@ def run(args):
                        "min_home_in_linkwait_m": radio_rows["min_home_after_loss"],
                        "dl_lock_s": (radio_rows["lock_t"] - radio_rows["liftoff_t"])
                        if radio_rows["lock_t"] is not None and radio_rows["liftoff_t"] is not None else None,
+                       "dl_fit_locked": any(r.get("fit_locked", 0) > 0.5 for r in rows),
                        "dl_state_end": int(ri["dl_state"]), "dl_rechecks": int(ri["dl_rechecks"]),
                        "bw_switches": int(ri["bw_switches"]), "bw_fallbacks": int(ri["bw_fallbacks"]),
                        "ftm_tainted": int(ri["sessions_tainted"]), "dongle_true": list(dongle_ne)})
@@ -813,6 +816,8 @@ def run(args):
                 rel_d = [rel_err(r) for r in locked]
                 lastl = locked[-1] if locked else None
                 result.update({
+                    # the position relative to the dongle at the moment it was located
+                    "rel_err_at_lock_m": rel_d[0] if rel_d else None,
                     "dl_err_m": math.hypot(lastl["dl_n"] - tdn, lastl["dl_e"] - tde) if lastl else None,
                     "rel_err_max_m": max(rel_d) if rel_d else None,
                     "rel_err_end_m": rel_d[-1] if rel_d else None,

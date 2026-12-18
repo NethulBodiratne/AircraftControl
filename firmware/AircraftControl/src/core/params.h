@@ -210,6 +210,10 @@
   X(ftm_reach_m, 150.0f, 40.0f, 1000.0f, "FTM ranging reach (slant), m: autonomous flight turns back at 80 %; shortened in flight when sessions fail closer") \
   X(search_rmin_m, 30.0f, 10.0f, 200.0f, "dongle search, range band: turn away below this range, m") \
   X(search_rmax_frac, 0.6f, 0.3f, 0.8f, "dongle search, range band: turn back above this fraction of the FTM reach") \
+  X(dl_fit, 2.0f, 0.0f, 2.0f, "FTM ring fit (where the rings cross): 0 off, 1 computed and shown, 2 also locks the dongle early when the geometry is good (VIO only)") \
+  X(dl_fit_sd_m, 5.0f, 1.0f, 30.0f, "ring fit lock: largest error (1 sigma), m, or dl_fit_frac of the range if more") \
+  X(dl_fit_frac, 0.05f, 0.0f, 0.3f, "ring fit lock: largest error as a fraction of the range") \
+  X(dl_fit_mirror, 25.0f, 1.0f, 999.0f, "ring fit lock: chi-square the mirror image must add (999 = only when both fits meet)") \
   X(rssi_bank, 0.0f, 0.0f, 2.0f, "Experiment (A/B test): signal strength in the dongle search. 0 = a capped nudge every 2 s, 1 = every range (capped), 2 = every range, full weight") \
   X(nav_exp, 0.0f, 0.0f, 7.0f, "Experiment (A/B test), add: 1 = distrust the airspeed model while manoeuvring, 2 = floors on VIO scale (3 %) and heading offset (2 deg), 4 = ranges correct the VIO scale once located") \
   X(radio_bw, 1.0f, 0.0f, 2.0f, "dongle link channel width: 0 = 20 MHz only, 1 = 40 MHz when the link is strong and FTM is no worse, 2 = 40 MHz whenever the link allows") \

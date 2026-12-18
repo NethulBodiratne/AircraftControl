@@ -123,6 +123,7 @@ void NavFilter::reset() {
   // The ground ring (ringN_ ...) is not cleared here: it is being measured
   // while the plane sits disarmed, and is cleared when the plane moves.
   loc_.reset();
+  fit_.reset();
   dlState_ = DL_NONE;
   r0_ = sd0_ = 0.0f;
   softMs_ = 0;
@@ -805,6 +806,42 @@ uint8_t NavFilter::processRange(const RangeMeas& r, const NavInputs& in, float* 
   return REC_REJECTED;
 }
 
+// The FTM ring fit (ring_fit.h): every FTM ring before the lock goes in;
+// the fit starts from the locator's leading cluster. With dl_fit 2 and VIO
+// it locks the dongle early when the geometry is good and the locator
+// agrees: error under max(dl_fit_sd_m, dl_fit_frac x range), the mirror
+// ruled out by dl_fit_mirror, residuals consistent (chi2/dof <= 3), and the
+// leading cluster (>= 60 % of the weight) within the fit's 3 sigma + 5 m.
+// The lock itself is the leading cluster's, as with the usual rule.
+void NavFilter::ringFitStep(const NavInputs& in, float tS, float pN, float pE, float dz, float range, float sd,
+                            float horiz, bool vioNow) {
+  fit_.add(tS, pN, pE, dz, range, sd);
+  const DongleLocator::Summary s = loc_.summary();
+  const RingFit::Result f = fit_.solve(s.mN, s.mE);
+  if (!f.ok) return;
+  out_.fitOk = 1;
+  out_.fitN = f.aN;
+  out_.fitE = f.aE;
+  out_.fitCNN = f.cNN;
+  out_.fitCNE = f.cNE;
+  out_.fitCEE = f.cEE;
+  out_.fitSd = f.sdMax;
+  out_.fitMirror = f.mirror;
+  out_.fitBias = f.bias;
+  out_.fitPathW = f.pathWidth;
+  out_.fitUsed = f.used;
+  if (in.dlFit < 2 || !vioNow) return;
+  const float lim = maxf(in.dlFitSd, in.dlFitFrac * horiz);
+  if (f.sdMax > lim || f.mirror < in.dlFitMirror || f.chi2 > 3.0f * maxf(f.dof, 1.0f)) return;
+  if (s.leadW < 0.6f) return;
+  if (sqrtf(sqf(s.mN - f.aN) + sqf(s.mE - f.aE)) > 3.0f * f.sdMax + 5.0f) return;
+  float m[4], C[4][4];
+  loc_.clusterMoment(m, C);
+  lockDongle(m, C, in.nowUs * 1e-6f - loc_.seedT());
+  out_.fitLocked = 1;
+  fit_.reset();
+}
+
 // Candidate dongle positions (before the lock): FTM ranges update and
 // weigh them; weak-signal bounds and RSSI only nudge the weights, at most
 // every 2 s and by a capped amount.
@@ -834,6 +871,7 @@ void NavFilter::bankRange(const RangeMeas& r, const NavInputs& in, float pN, flo
       loc_.seedRing(pN, pE, horiz, maxf(sdr, 2.0f) + sqrtf(f * (P_[PN][PN] + P_[PE][PE])), windSd, tS);
       dlState_ = DL_ACQUIRE;
       flown_m_ = 0.0f;
+      fit_.reset();
     }
     if (vioNow) loc_.windHint(0.5f);
     loc_.ftm(tS, pN, pE, f * P_[PN][PN] + pathVar, f * P_[PN][PE], f * P_[PE][PE] + pathVar, dz, dzVar, r.range, sdr,
@@ -842,11 +880,18 @@ void NavFilter::bankRange(const RangeMeas& r, const NavInputs& in, float pN, flo
       // Every candidate disagrees: seed again round the plane.
       loc_.seedRing(pN, pE, horiz, maxf(sdr, 3.0f), windSd, tS);
       flown_m_ = 0.0f;
+      fit_.reset();
       loc_.ringPrior(r0_, sqrtf(sqf(sd0_) + P_[PN][PN] + P_[PE][PE]));
       if (rechecks_ < 255) ++rechecks_;
     }
     float m[4], C[4][4];
-    if (loc_.lockable(horiz, m, C)) lockDongle(m, C, in.nowUs * 1e-6f - loc_.seedT());
+    if (loc_.lockable(horiz, m, C)) {
+      lockDongle(m, C, in.nowUs * 1e-6f - loc_.seedT());
+      fit_.reset();
+      return;
+    }
+    if (in.dlFit >= 1) ringFitStep(in, tS, pN, pE, dz, r.range, sqrtf(sqf(sdr) + 0.5f * f * (P_[PN][PN] + P_[PE][PE]) + pathVar),
+                                   horiz, vioNow);
     return;
   }
   if (!loc_.seeded()) return;
@@ -926,6 +971,8 @@ void NavFilter::lockDongle(const float m[4], const float C[4][4], float tau) {
 // distance, the old lock among them (favoured x3), checked against the
 // ground ring.
 void NavFilter::reopenDongle(float pN, float pE, float horiz, uint32_t nowMs) {
+  fit_.reset();
+  out_.fitLocked = 0;
   (void)nowMs;
   const float oN = x_[AN], oE = x_[AE];
   const float oSd = sqrtf(P_[AN][AN] + P_[AE][AE]);

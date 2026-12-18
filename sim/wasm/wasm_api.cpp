@@ -414,6 +414,12 @@ EXPORT int fc_tlm(int msg, float cpuPct) {
       radio::fillRng(d, gFc);
       return d.n ? static_cast<int>(tlm::encodeRng(gIo, c, st, d)) : 0;
     }
+    case tlm::MSG_DFT: {
+      if (!gRadio.on) return 0;
+      tlm::DftInfo d;
+      radio::fillDft(d, gFc);
+      return (d.ok || d.locked) ? static_cast<int>(tlm::encodeDft(gIo, c, st, d)) : 0;
+    }
     default: return 0;
   }
 }

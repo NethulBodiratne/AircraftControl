@@ -3087,6 +3087,10 @@ void FlightController::runNav(float dt) {
   in.rssiP0 = p_.rssi_p0_dbm;
   in.rssiExp = p_.rssi_exp;
   in.rssiBank = static_cast<uint8_t>(p_.rssi_bank + 0.5f);
+  in.dlFit = static_cast<uint8_t>(p_.dl_fit + 0.5f);
+  in.dlFitSd = p_.dl_fit_sd_m;
+  in.dlFitFrac = p_.dl_fit_frac;
+  in.dlFitMirror = p_.dl_fit_mirror;
   in.navExp = static_cast<uint8_t>(p_.nav_exp + 0.5f);
   in.timeoutMs = p_.vio_timeout_ms;
   in.minFeatures = p_.vio_min_features;

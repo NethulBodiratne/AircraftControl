@@ -56,6 +56,7 @@
 #include <stdint.h>
 
 #include "dongle_locator.h"
+#include "ring_fit.h"
 #include "pilink.h"
 
 // About 2 KB of RAM: left out of the 8 KB AVR builds.
@@ -111,6 +112,8 @@ struct NavInputs {
   float rssiP0;       // dBm at 1 m
   float rssiExp;      // path-loss exponent
   uint8_t rssiBank;   // signal strength in the dongle search (rssi_bank experiment, 0 = as before)
+  uint8_t dlFit;      // FTM ring fit: 0 off, 1 shown, 2 may lock (dl_fit)
+  float dlFitSd, dlFitFrac, dlFitMirror;  // its lock tests (dl_fit_sd_m, dl_fit_frac, dl_fit_mirror)
   uint8_t navExp;     // nav_exp experiment bits (0 = as before)
   // Parameters
   float magBlendTauS;
@@ -154,6 +157,16 @@ struct NavOutput {
   uint8_t dlClusters; // separate groups (2 = a mirror image not yet resolved)
   float dlLeadW;      // weight of the leading cluster, 0..1
   uint8_t dlRechecks; // times the lock was doubted and re-opened this flight
+  // FTM ring fit (ring_fit.h), while the dongle is not located
+  uint8_t fitOk;      // 1 = a fit this flight
+  float fitN, fitE;   // m from the take-off point
+  float fitCNN, fitCNE, fitCEE;  // its position covariance, m^2
+  float fitSd;        // m, error ellipse semi-major axis
+  float fitMirror;    // chi-square the mirror adds (999 = unambiguous)
+  float fitBias;      // m, common range offset
+  float fitPathW;     // m, how wide the path was across itself
+  uint8_t fitUsed;    // rings used
+  uint8_t fitLocked;  // 1 = the lock came from the fit
   float dlHoriz;      // m, horizontal distance to the dongle (-1 = unknown)
 };
 
@@ -210,6 +223,7 @@ class NavFilter {
 
   const NavOutput& out() const { return out_; }
   const DongleLocator& locator() const { return loc_; }
+  const RingFit& ringFit() const { return fit_; }
   // The latest logged ranges, newest first; returns how many.
   int rangeLog(RangeRec* out, int max) const;
 
@@ -253,6 +267,8 @@ class NavFilter {
   void groundRing(const NavInputs& in);
   void noteMeas(const RangeMeas& q, const NavInputs& in, uint32_t nowMs);
   void seedFromRing(float anchorUp);
+  void ringFitStep(const NavInputs& in, float tS, float pN, float pE, float dz, float range, float sd, float horiz,
+                   bool vioNow);
   void bankRange(const RangeMeas& r, const NavInputs& in, float pN, float pE, float h);
   void lockDongle(const float m[4], const float C[4][4], float tau);
   void reopenDongle(float pN, float pE, float horiz, uint32_t nowMs);
@@ -297,6 +313,7 @@ class NavFilter {
 
   // Ground dongle
   DongleLocator loc_;
+  RingFit fit_;                // where the FTM rings cross (shown; may lock early)
   uint8_t dlState_;
   float ringT_[8], ringR_[8];  // FTM ranges taken while still on the ground (s, slant m)
   uint8_t ringN_;

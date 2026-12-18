@@ -784,6 +784,12 @@ void pollTelemetry() {
       if (d.n) n = tlm::encodeRng(buf, sizeof(buf), s, d);
       break;
     }
+    case tlm::MSG_DFT: {
+      tlm::DftInfo d;
+      radio::fillDft(d, gFc);
+      if (d.ok || d.locked) n = tlm::encodeDft(buf, sizeof(buf), s, d);
+      break;
+    }
 #endif
     default: break;
   }

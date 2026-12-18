@@ -112,6 +112,9 @@ class DongleLocator {
   // Ready to lock? On true: mean (aN, aE, wN, wE) and covariance of the
   // leading cluster.
   bool lockable(float rangeNow, float m[4], float C[4][4]) const;
+  // Mean (aN, aE, wN, wE) and covariance of the leading cluster, whatever
+  // the lock tests say (the ring fit's lock, nav_filter.cpp).
+  void clusterMoment(float m[4], float C[4][4]) const;
   float seedT() const { return t0_; }
 
   Summary summary() const;

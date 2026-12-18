@@ -292,6 +292,28 @@ function drawNavMap(cv, compact) {
       ctx.beginPath(); ctx.arc(cx, cy, 1.8, 0, 7); ctx.fill(); ctx.globalAlpha = 1;
     }
   }
+  // where the FTM rings cross (ring fit, DFT): point, 1-sigma ellipse and a
+  // bearing wedge from the plane; "?" while the mirror image is not ruled out
+  const dft = fresh("DFT", 5) ? msg("DFT") : null;
+  if (!compact && S.settings.map_ring_fit !== false && dlSt === 2 && dft && dft.ok) {
+    const fx = X(dft.e), fy = Y(dft.n), clear = dft.mirror >= 25;
+    ctx.strokeStyle = COLORS.c; ctx.fillStyle = COLORS.c; ctx.lineWidth = 1.5;
+    ctx.save(); ctx.translate(fx, fy); ctx.rotate((dft.ang || 0) * Math.PI / 180 - Math.PI / 2);
+    ctx.globalAlpha = 0.12; ctx.beginPath(); ctx.ellipse(0, 0, Math.max(2, dft.major * sc), Math.max(2, dft.minor * sc), 0, 0, 7); ctx.fill();
+    ctx.globalAlpha = 0.8; ctx.stroke(); ctx.restore();
+    ctx.globalAlpha = 1; ctx.beginPath(); ctx.moveTo(fx - 5, fy); ctx.lineTo(fx + 5, fy); ctx.moveTo(fx, fy - 5); ctx.lineTo(fx, fy + 5); ctx.stroke();
+    if (n && n.mode) {
+      const sh = navShown(n), dN = dft.n - sh.pn, dE = dft.e - sh.pe, dist = Math.hypot(dN, dE);
+      if (dist > 1) {
+        const brg = Math.atan2(dE, dN), half = Math.atan2(dft.major, dist), len = dist * 1.15;
+        ctx.globalAlpha = 0.10; ctx.beginPath(); ctx.moveTo(X(sh.pe), Y(sh.pn));
+        ctx.lineTo(X(sh.pe + len * Math.sin(brg - half)), Y(sh.pn + len * Math.cos(brg - half)));
+        ctx.lineTo(X(sh.pe + len * Math.sin(brg + half)), Y(sh.pn + len * Math.cos(brg + half))); ctx.closePath(); ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.font = font(11); ctx.fillText(`rings cross ±${dft.major.toFixed(0)} m · bearing ${((brg * 180 / Math.PI + 360) % 360).toFixed(0)}° ±${(half * 180 / Math.PI).toFixed(0)}°${clear ? "" : " · mirror?"} · ${dft.used} rings`, fx + 8, fy + 14);
+      }
+    }
+  }
   // candidate dongle positions (bearing not resolved yet)
   if (dlSt === 2) for (const [cn, ce, wp] of NAVM.dlc) {
     ctx.fillStyle = COLORS.d; ctx.globalAlpha = 0.25 + 0.75 * clamp(wp / 100, 0, 1);

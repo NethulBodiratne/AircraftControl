@@ -269,7 +269,13 @@ FtmChoice FtmController::next(const FtmContext& c) {
       wantPeriod = 10;
       reason = FTM_R_OVERHEAD;
     }
-    if (c.tier == TIER_WEAK) { budget = budget < 1.0f ? budget : 1.0f; reason = FTM_R_WEAK; }
+    // A weak link cuts FTM to 1 % airtime - except while finding the dongle,
+    // which keeps its short sessions within the usual budget: at 1 % the
+    // search got one range every 3-4 s beyond ~100 m.
+    if (c.tier == TIER_WEAK && !(c.acquire && reason == FTM_R_ACQUIRE)) {
+      budget = budget < 1.0f ? budget : 1.0f;
+      reason = FTM_R_WEAK;
+    }
     if (c.powerSave) { budget = budget < 1.0f ? budget : 1.0f; if (wantPeriod < 5) wantPeriod = 5; reason = FTM_R_SAVE; }
     period = wantPeriod;
     // Frames: the most that fit the budget at this period. Poor sessions

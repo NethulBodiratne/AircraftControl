@@ -107,6 +107,30 @@ inline void fillDlc(tlm::DlcInfo& d, const fc::FlightController& fc) {
 #endif
 }
 
+// The FTM ring fit for the DFT message (while the dongle is not located).
+inline void fillDft(tlm::DftInfo& d, const fc::FlightController& fc) {
+  memset(&d, 0, sizeof(d));
+#if FC_NAV
+  const fc::NavOutput& n = fc.nav();
+  d.locked = n.fitLocked;
+  if (n.dlState != fc::DL_ACQUIRE || !n.fitOk) return;
+  d.ok = 1;
+  d.n = n.fitN;
+  d.e = n.fitE;
+  // Ellipse from the covariance: eigenvalues and the major axis' direction.
+  const float a = n.fitCNN, b = n.fitCNE, c = n.fitCEE;
+  const float tr = 0.5f * (a + c), dd = sqrtf(fmaxf(0.25f * (a - c) * (a - c) + b * b, 0.0f));
+  d.major = sqrtf(fmaxf(tr + dd, 0.0f));
+  d.minor = sqrtf(fmaxf(tr - dd, 0.0f));
+  d.angDeg = 0.5f * atan2f(2.0f * b, a - c) * 57.29578f;  // from north toward east
+  d.mirror = n.fitMirror;
+  d.bias = n.fitBias;
+  d.used = n.fitUsed;
+#else
+  (void)fc;
+#endif
+}
+
 // The two newest ranges for the RNG message (newest first).
 inline void fillRng(tlm::RngInfo& d, const fc::FlightController& fc) {
   memset(&d, 0, sizeof(d));

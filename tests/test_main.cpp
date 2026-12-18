@@ -15,6 +15,7 @@
 #include "core/nav_filter.h"
 #include "core/pilink.h"
 #include "core/range_geom.h"
+#include "core/ring_fit.h"
 #include "core/params.h"
 #include "core/pid.h"
 #include "link/radio_link.h"
@@ -2066,7 +2067,59 @@ static void testFtmReach() {
   CHECK(f.reach == 40.0f);
 }
 
+// FTM ring fit (ring_fit.h): finds the dongle and a range offset from noisy
+// rings; on a straight path the mirror image is not ruled out, after a turn
+// it is; an outlier does not drag it.
+static void testRingFit() {
+  printf("FTM ring fit\n");
+  const float aN = 40.0f, aE = -30.0f, dz = 20.0f, bias = 1.2f;
+  uint32_t rs = 12345u;
+  auto noise = [&rs]() {  // ~N(0, 0.5) from a small LCG
+    float acc = 0.0f;
+    for (int i = 0; i < 6; ++i) { rs = rs * 1664525u + 1013904223u; acc += (rs >> 8) * (1.0f / 16777216.0f) - 0.5f; }
+    return acc * 0.7f;
+  };
+  auto ring = [&](RingFit& f, float t, float pN, float pE, float extra) {
+    const float r = sqrtf((aN - pN) * (aN - pN) + (aE - pE) * (aE - pE) + dz * dz) + bias + noise() + extra;
+    f.add(t, pN, pE, dz, r, 0.7f);
+  };
+  // Straight leg north, 12 m/s, one ring a second, 100 m west of the dongle.
+  RingFit f;
+  for (int i = 0; i < 12; ++i) ring(f, i, -60.0f + 12.0f * i, -130.0f, 0.0f);
+  RingFit::Result r = f.solve(aN + 10.0f, aE - 10.0f);
+  CHECK(r.ok && r.used == 12);
+  CHECK(r.mirror < 5.0f);                       // the mirror fits as well
+  CHECK(r.pathWidth < 1.0f);
+  // Then a turn: a quarter circle to the east.
+  for (int i = 1; i <= 10; ++i) {
+    const float a = i * 0.157f;
+    ring(f, 11 + i, 72.0f + 40.0f * sinf(a), -90.0f - 40.0f * cosf(a), 0.0f);
+  }
+  r = f.solve(aN + 10.0f, aE - 10.0f);
+  CHECK(r.ok && r.mirror > 25.0f);
+  CHECK(fabsf(r.aN - aN) < 3.0f && fabsf(r.aE - aE) < 3.0f);
+  CHECK(fabsf(r.bias - bias) < 1.0f);
+  CHECK(r.sdMax < 5.0f && r.sdMax > 0.1f);
+  // Started from the mirror side it still ends at the dongle.
+  RingFit::Result m = f.solve(aN + 60.0f, aE + 120.0f);
+  CHECK(m.ok && fabsf(m.aN - aN) < 3.0f && fabsf(m.aE - aE) < 3.0f);
+  // One 15 m outlier changes it little (Huber).
+  ring(f, 23, 100.0f, -60.0f, 15.0f);
+  r = f.solve(aN, aE);
+  CHECK(r.ok && fabsf(r.aN - aN) < 3.5f && fabsf(r.aE - aE) < 3.5f);
+  // Fewer than 6 rings: no fit.
+  RingFit g;
+  for (int i = 0; i < 5; ++i) ring(g, i, 10.0f * i, 0.0f, 0.0f);
+  CHECK(!g.solve(aN, aE).ok);
+  // Old rings fall out of the 30 s window.
+  RingFit h;
+  for (int i = 0; i < 10; ++i) ring(h, i, 10.0f * i, 0.0f, 0.0f);
+  ring(h, 45.0f, 0.0f, 0.0f, 0.0f);
+  CHECK(h.count() == 1);
+}
+
 int main() {
+  testRingFit();
   testFtmReach();
   testRangeGeometry();
   testSensorManager();

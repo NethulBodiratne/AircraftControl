@@ -94,6 +94,11 @@ int main() {
   memset(&dc, 0, sizeof(dc));
   dc.n = 2; dc.cN[0] = -35.0f; dc.cE[0] = 30.0f; dc.wPct[0] = 64; dc.cN[1] = 12.0f; dc.cE[1] = -44.0f; dc.wPct[1] = 33;
   tlm::encodeDlc(buf, sizeof(buf), st, dc); fputs(buf, stdout);
+  tlm::DftInfo df;
+  memset(&df, 0, sizeof(df));
+  df.ok = 1; df.n = -33.4f; df.e = 28.1f; df.major = 6.2f; df.minor = 2.1f; df.angDeg = 35.0f; df.mirror = 42.0f;
+  df.bias = 0.4f; df.used = 12;
+  tlm::encodeDft(buf, sizeof(buf), st, df); fputs(buf, stdout);
   tlm::RngInfo rg;
   memset(&rg, 0, sizeof(rg));
   rg.n = 2; rg.seq[0] = 65535; rg.code[0] = 10; rg.cN[0] = -120.4f; rg.cE[0] = 230.6f; rg.r[0] = 148.25f; rg.lo[0] = 146.6f; rg.hi[0] = 149.9f;
