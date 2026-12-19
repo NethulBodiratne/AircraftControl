@@ -203,7 +203,7 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
   {
     // dead reckoning: air data + heading must beat the IMU-only solution
     const sim = await BrowserSim.create(() => {}, () => {});
-    sim.setOptions({ wind: 3, windDir: 250 });
+    sim.setOptions({ wind: 3, windDir: 250, obstacles: "none" });
     let hb = 0; const run = (s) => { for (let i = 0; i < s * 20; i++) { sim.advance(0.05); if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++)); } };
     run(4); sim.rx(Protocol.command("mission 4")); run(0.5); sim.rx(Protocol.command("arm yes")); run(14);
     sim.startDeadReckoning(false); run(60);
