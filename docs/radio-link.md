@@ -694,7 +694,7 @@ Stricter limits (4 m, 3 m, Δχ² 50) were no more accurate and slower.
 ## Without a pitot: lift-off speed and bank angle (Dec 19)
 
 Two faults, found when the browser simulator flew without a pitot (22 of 120
-flights ended in a spiral onto a wingtip, seconds after lift-off; 0 of 180
+flights ended in a spiral onto a wingtip, seconds after lift-off; 0 of 120
 with both fixes):
 
 * At lift-off the filter's airspeed restarted at 5 m/s instead of the roll
@@ -703,9 +703,20 @@ with both fixes):
 * The attitude estimator's turn compensation assumed `cruise_speed_mps`
   (12 m/s) while the plane flew 19 m/s. It under-read the bank by up to 15°,
   so the plane banked to 45° and lost height. It now uses the navigation's
-  airspeed while VIO holds it (0.7-2 x cruise speed), else cruise speed.
+  airspeed (0.7-2 x cruise speed) with VIO and while dead reckoning, else
+  cruise speed. Using it with VIO only made camera dropouts worse: the
+  assumed speed jumped at each dropout.
 
-Random pilot with VIO, 32 seeds: home error median 29 → 5 m, worst 140 → 127 m.
+Cold starts, 40 flights each, before → after (median / 90 %):
+
+| | Dongle error | Plane-to-dongle error |
+|---|---|---|
+| clean | 7.5 / 21.8 → 3.2 / 9.7 m | 6.3 / 12.9 → 2.4 / 4.5 m |
+| VIO dropouts | 7.6 / 19.9 → 4.4 / 29.8 m | 4.6 / 8.3 → 2.6 / 5.4 m |
+| no VIO | 26.7 / 74.4 → 10.6 / 43.5 m | 5.2 / 7.7 → 3.5 / 5.2 m |
+
+Time to lock is about the same in the median but longer in the slowest tenth
+with VIO dropouts (44 → 68 s).
 
 ## The bearing to the dongle on the map
 

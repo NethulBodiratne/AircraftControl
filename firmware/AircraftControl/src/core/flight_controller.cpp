@@ -800,7 +800,8 @@ void FlightController::updateEstimates(const FcSensorFrame& s, float dt) {
       trust = 0.05f;
     att_.setAccelTrustScale(trust);
     // Turn compensation needs the flight speed. Without a pitot tube: the
-    // navigation's airspeed while the camera navigation holds it, else the
+    // navigation's airspeed (from VIO, or its thrust-drag model while VIO is
+    // missing: jumping back to the cruise speed there upset the bank), else the
     // cruise speed. Flying faster than the speed assumed here under-reads the
     // bank, and the plane then banks too far.
     float vComp = airspeed_;
@@ -809,7 +810,7 @@ void FlightController::updateEstimates(const FcSensorFrame& s, float dt) {
       vComp = vc;
 #if FC_NAV
       const NavOutput& no = nav_.out();
-      if (no.mode == NAV_VIO) vComp = clampf(no.va, 0.7f * vc, 2.0f * vc);
+      if (no.mode == NAV_VIO || no.mode == NAV_DEADRECKON) vComp = clampf(no.va, 0.7f * vc, 2.0f * vc);
 #endif
     }
     att_.update(gyro_, accel_, vComp, dt);
