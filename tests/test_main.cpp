@@ -1217,6 +1217,27 @@ static float runCircuit(NavSim& sim, NavFilter& nf, float seconds, bool vioOn, b
 }
 
 static void testNavFilter() {
+  {
+    printf("Navigation filter: lift-off keeps the speed of the take-off roll\n");
+    NavFilter nf;
+    NavInputs in;
+    memset(&in, 0, sizeof(in));
+    in.armed = true;
+    in.timeoutMs = 500.0f;
+    in.minFeatures = 15.0f;
+    in.maxPosSd = 30.0f;
+    in.magBlendTauS = 120.0f;
+    for (int i = 1; i <= 150; ++i) {
+      in.nowUs = static_cast<uint32_t>(i) * 20000u;
+      in.rollSpeed = 12.5f * static_cast<float>(i) / 150.0f;
+      nf.step(in);
+    }
+    in.airborne = true;   // the flight controller zeroes rollSpeed here
+    in.rollSpeed = 0.0f;
+    in.nowUs += 20000u;
+    nf.step(in);
+    CHECK_NEAR(nf.out().va, 12.5f, 0.3f);
+  }
   printf("Navigation filter: VIO in wind, no pitot, no barometer, delayed frames\n");
   {
     NavSim sim;

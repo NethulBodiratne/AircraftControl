@@ -266,7 +266,9 @@ void NavFilter::startAir(const NavInputs& in) {
     x_[VA] = in.airspeed;
     P_[VA][VA] = sqf(1.0f);
   } else {
-    x_[VA] = maxf(in.rollSpeed, 5.0f);
+    // The speed tracked along the take-off roll (in.rollSpeed is already 0 in
+    // the first airborne step). Starting too slow would be blamed on wind.
+    x_[VA] = maxf(maxf(in.rollSpeed, x_[VA]), 5.0f);
     P_[VA][VA] = sqf(3.0f);
   }
   x_[WN] = x_[WE] = 0.0f;

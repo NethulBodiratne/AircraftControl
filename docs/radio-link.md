@@ -691,6 +691,22 @@ Results (thresholds chosen on cold-start seeds 1–10, judged on 11–20;
 
 Stricter limits (4 m, 3 m, Δχ² 50) were no more accurate and slower.
 
+## Without a pitot: lift-off speed and bank angle (Dec 19)
+
+Two faults, found when the browser simulator flew without a pitot (22 of 120
+flights ended in a spiral onto a wingtip, seconds after lift-off; 0 of 180
+with both fixes):
+
+* At lift-off the filter's airspeed restarted at 5 m/s instead of the roll
+  speed (~12.5 m/s): the flight controller zeroes `rollSpeed` in the same
+  step. The difference was taken for wind, up to 13 m/s of it.
+* The attitude estimator's turn compensation assumed `cruise_speed_mps`
+  (12 m/s) while the plane flew 19 m/s. It under-read the bank by up to 15°,
+  so the plane banked to 45° and lost height. It now uses the navigation's
+  airspeed while VIO holds it (0.7-2 x cruise speed), else cruise speed.
+
+Random pilot with VIO, 32 seeds: home error median 29 → 5 m, worst 140 → 127 m.
+
 ## The bearing to the dongle on the map
 
 FTM measures distance, not direction. The ground station works the bearing

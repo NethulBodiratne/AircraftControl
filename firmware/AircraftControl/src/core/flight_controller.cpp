@@ -799,11 +799,19 @@ void FlightController::updateEstimates(const FcSensorFrame& s, float dt) {
         (phase_ == FC_PHASE_CLIMB && phaseTime() < 2.0f))
       trust = 0.05f;
     att_.setAccelTrustScale(trust);
-    // Turn compensation needs the flight speed. Without a pitot tube we
-    // assume cruise speed while airborne (good enough to remove most of the
-    // centripetal error that otherwise makes the filter under-read bank).
+    // Turn compensation needs the flight speed. Without a pitot tube: the
+    // navigation's airspeed while the camera navigation holds it, else the
+    // cruise speed. Flying faster than the speed assumed here under-reads the
+    // bank, and the plane then banks too far.
     float vComp = airspeed_;
-    if (vComp < 0.0f && airborne_) vComp = p_.cruise_speed_mps;
+    if (vComp < 0.0f && airborne_) {
+      const float vc = p_.cruise_speed_mps;
+      vComp = vc;
+#if FC_NAV
+      const NavOutput& no = nav_.out();
+      if (no.mode == NAV_VIO) vComp = clampf(no.va, 0.7f * vc, 2.0f * vc);
+#endif
+    }
     att_.update(gyro_, accel_, vComp, dt);
 #if FC_REDUNDANCY
     // Magnetometer heading: snap on the first fix, follow it quickly while

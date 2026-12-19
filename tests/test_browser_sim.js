@@ -613,6 +613,22 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
   check(noAvoid.crash && /tree/.test(noAvoid.crash), "tree on the climb-out is hit without avoidance: " + noAvoid.crash);
   const avoid = await treeOnClimbOut(true);
   check(!avoid.crash && avoid.sent >= 1 && avoid.landed, "automatic avoidance gets round the tree and lands: " + JSON.stringify(avoid));
+  {
+    // No pitot, flying faster than cruise_speed_mps: the bank angle must not
+    // be under-read (the plane then banked to 45 deg and spiralled down).
+    let crashes = 0, bank = 0;
+    for (let k = 0; k < 6; k++) {
+      let sys = null;
+      const sim = await BrowserSim.create((l) => { const [t, d] = Protocol.parseLine(l); if (t === "SYS") sys = d; }, () => {});
+      sim.setOptions({ fitAirspeed: false, obstacles: "none", wind: 1 + k * 0.5, windDir: -50 + k * 20 });
+      let hb = 0; const run = (s, f) => { for (let i = 0; i < s * 20; i++) { sim.advance(0.05); if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++)); if (f) f(); } };
+      run(5); sim.rx(Protocol.command("magcal start")); run(27); sim.rx(Protocol.command("magcal stop")); run(5);
+      sim.rx(Protocol.command("mission 4")); run(1); sim.rx(Protocol.command("arm yes"));
+      run(35, () => { if (sys && sys.airborne) bank = Math.max(bank, Math.abs(sim.ac.euler()[0]) * 57.3); });
+      if (sim.ac.crashed) crashes++;
+    }
+    check(crashes === 0 && bank < 42, `no pitot: ${crashes} crashes in 6 flights, steepest bank ${bank.toFixed(0)} deg`);
+  }
   console.log("browser simulator:", fails ? `${fails} failures` : "OK");
   process.exit(fails ? 1 : 0);
 })();
