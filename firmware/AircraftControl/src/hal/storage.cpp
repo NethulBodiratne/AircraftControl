@@ -11,6 +11,8 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/stream_buffer.h>
 #include <freertos/task.h>
+#include <esp_task_wdt.h>
+#include <esp_heap_caps.h>
 #endif
 
 namespace hal {
@@ -83,7 +85,27 @@ void saveMission(uint8_t mission) {
     prefs.end();
   }
 }
+
+bool loadWifi(char* ssid, size_t ssidCap, char* pass, size_t passCap) {
+  Preferences prefs;
+  if (!prefs.begin("wifi", true)) return false;
+  prefs.getString("ssid", ssid, ssidCap);
+  prefs.getString("pass", pass, passCap);
+  prefs.end();
+  return ssid[0] != '\0';
+}
+
+void saveWifi(const char* ssid, const char* pass) {
+  Preferences prefs;
+  if (prefs.begin("wifi", false)) {
+    prefs.putString("ssid", ssid);
+    prefs.putString("pass", pass);
+    prefs.end();
+  }
+}
 #else
+bool loadWifi(char* ssid, size_t, char*, size_t) { ssid[0] = '\0'; return false; }
+void saveWifi(const char*, const char*) {}
 bool loadParams(fc::Params&) { return false; }
 bool saveParams(const fc::Params&) { return false; }
 void eraseParams() {}
@@ -95,13 +117,28 @@ void saveMission(uint8_t) {}
 // Flight log
 // ---------------------------------------------------------------------------
 #if HAS_FLASH_LOG
+// The log is held in RAM during the flight and written to flash only once
+// the plane is disarmed. Writing or erasing flash pauses code running from
+// flash on BOTH cores (the caches are switched off), and a 4 KB sector
+// erase takes ~45 ms: written as it came, the 25 Hz log would freeze the
+// control loop for about 9 cycles every second or so.
+//
+// The RAM buffer is in PSRAM where the board has it (the Nano ESP32 has
+// 8 MB; 4 MB holds about 18 minutes). Without PSRAM a 48 KB internal buffer
+// keeps the first ~13 s of each flight; later lines are counted as dropped.
 namespace {
 StreamBufferHandle_t gStream = nullptr;
-volatile bool gOpenRequest = false;
-volatile bool gCloseRequest = false;
-char gNextName[24];
-const size_t kBufBytes = 24 * 1024;
+StaticStreamBuffer_t gStreamStruct;
+TaskHandle_t gWriter = nullptr;
+volatile bool gFlashAllowed = true;  // false from arming to disarm
+volatile bool gIdle = true;          // writer has nothing left to write
+int gNextNumber = 1;
+size_t gBufBytes = 0;
+bool gPsram = false;
+const size_t kPsramBytes = 4u * 1024u * 1024u;
+const size_t kInternalBytes = 48u * 1024u;
 const int kMaxLogs = 20;
+const char kMarker = '\x01';  // "\x01/log007.csv\n" in the stream: start a new file
 
 int highestLogNumber() {
   int best = 0;
@@ -120,60 +157,16 @@ int highestLogNumber() {
   return best;
 }
 
-void writerTask(void*) {
-  File file;
-  static char chunk[512];
-  uint32_t lastFlush = millis();
-  for (;;) {
-    if (gOpenRequest) {
-      if (file) file.close();
-      file = LittleFS.open(gNextName, FILE_WRITE);
-      gOpenRequest = false;
-    }
-    const size_t n = xStreamBufferReceive(gStream, chunk, sizeof(chunk),
-                                          pdMS_TO_TICKS(50));
-    if (n > 0 && file) file.write(reinterpret_cast<uint8_t*>(chunk), n);
-    if (file && millis() - lastFlush > 1000) {
-      file.flush();
-      lastFlush = millis();
-    }
-    if (gCloseRequest && xStreamBufferIsEmpty(gStream)) {
-      if (file) file.close();
-      gCloseRequest = false;
-    }
-  }
-}
-}  // namespace
-
-bool FlightLog::begin() {
-  ok_ = LittleFS.begin(true);  // formats on first use
-  if (!ok_) return false;
-  gStream = xStreamBufferCreate(kBufBytes, 1);
-  if (!gStream) {
-    ok_ = false;
-    return false;
-  }
-  // Run the writer on the other core (where available) at low priority.
-#if CONFIG_FREERTOS_UNICORE
-  xTaskCreate(writerTask, "fclog", 4096, nullptr, 1, nullptr);
-#else
-  xTaskCreatePinnedToCore(writerTask, "fclog", 4096, nullptr, 1, nullptr, 0);
-#endif
-  return true;
-}
-
-void FlightLog::startFlight() {
-  if (!ok_) return;
-  int n = highestLogNumber() + 1;
-  // Keep the newest kMaxLogs files and at least 25 % free space.
-  for (int old = n - kMaxLogs; old > 0; --old) {
+// Keeps the newest kMaxLogs files and at least 25 % free space. Runs in the
+// writer task, only while disarmed.
+void pruneLogs(int newest) {
+  for (int old = newest - kMaxLogs; old > 0; --old) {
     char name[24];
     snprintf(name, sizeof(name), "/log%03d.csv", old);
     if (LittleFS.exists(name)) LittleFS.remove(name);
   }
-  if (LittleFS.totalBytes() > 0 &&
-      LittleFS.usedBytes() > LittleFS.totalBytes() * 3 / 4) {
-    for (int old = 1; old < n; ++old) {
+  if (LittleFS.totalBytes() > 0 && LittleFS.usedBytes() > LittleFS.totalBytes() * 3 / 4) {
+    for (int old = 1; old < newest; ++old) {
       char name[24];
       snprintf(name, sizeof(name), "/log%03d.csv", old);
       if (LittleFS.exists(name)) {
@@ -182,15 +175,119 @@ void FlightLog::startFlight() {
       }
     }
   }
-  snprintf(gNextName, sizeof(gNextName), "/log%03d.csv", n);
-  gOpenRequest = true;
-  active_ = true;
+}
+
+void writerTask(void*) {
+  File file;
+  static char chunk[1024];
+  size_t have = 0, at = 0;  // chunk[at..have) still to write
+  char name[24];
+  size_t nameLen = 0;
+  bool inMarker = false;
+  for (;;) {
+    // Nothing touches flash while armed: sleep until disarm wakes us.
+    if (!gFlashAllowed) {
+      ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+      continue;
+    }
+    if (at == have) {
+      // Event-driven: block until there is something to write. The short
+      // timeout only lets an open file be closed once the buffer is empty.
+      have = xStreamBufferReceive(gStream, chunk, sizeof(chunk), file ? pdMS_TO_TICKS(200) : portMAX_DELAY);
+      at = 0;
+      if (have == 0) {
+        if (file) file.close();  // flushes
+        gIdle = true;
+        continue;
+      }
+      gIdle = false;
+    }
+    if (!gFlashAllowed) continue;  // armed again while we waited: keep the chunk
+    // Split the chunk at file markers.
+    while (at < have && gFlashAllowed) {
+      if (inMarker) {
+        const char c = chunk[at++];
+        if (c == '\n') {
+          name[nameLen] = '\0';
+          inMarker = false;
+          if (file) file.close();
+          pruneLogs(atoi(name + 4));
+          file = LittleFS.open(name, FILE_WRITE);
+        } else if (nameLen + 1 < sizeof(name)) {
+          name[nameLen++] = c;
+        }
+        continue;
+      }
+      size_t end = at;
+      while (end < have && chunk[end] != kMarker) ++end;
+      if (end > at && file) file.write(reinterpret_cast<uint8_t*>(chunk + at), end - at);
+      at = end;
+      if (at < have && chunk[at] == kMarker) {
+        ++at;
+        inMarker = true;
+        nameLen = 0;
+      }
+    }
+  }
+}
+
+// LittleFS on the board's data partition: "spiffs" on most ESP32 boards,
+// "ffat" on the Nano ESP32's default layout (app3M_fat9M_16MB).
+bool mountFs() {
+  if (LittleFS.begin(true)) return true;
+  return LittleFS.begin(true, "/littlefs", 10, "ffat");
+}
+}  // namespace
+
+bool FlightLog::begin() {
+  ok_ = mountFs();
+  if (!ok_) return false;
+  gNextNumber = highestLogNumber() + 1;
+  uint8_t* storage = nullptr;
+#if defined(BOARD_HAS_PSRAM) || defined(CONFIG_SPIRAM)
+  if (psramFound()) {
+    storage = static_cast<uint8_t*>(heap_caps_malloc(kPsramBytes + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (storage) {
+      gBufBytes = kPsramBytes;
+      gPsram = true;
+    }
+  }
+#endif
+  if (!storage) {
+    storage = static_cast<uint8_t*>(heap_caps_malloc(kInternalBytes + 1, MALLOC_CAP_8BIT));
+    gBufBytes = kInternalBytes;
+  }
+  if (storage) gStream = xStreamBufferCreateStatic(gBufBytes, 1, storage, &gStreamStruct);
+  if (!gStream) {
+    ok_ = false;
+    return false;
+  }
+#if CONFIG_FREERTOS_UNICORE
+  xTaskCreate(writerTask, "fclog", 4096, nullptr, 1, &gWriter);
+#else
+  xTaskCreatePinnedToCore(writerTask, "fclog", 4096, nullptr, 1, &gWriter, 0);
+#endif
+  return true;
+}
+
+void FlightLog::startFlight() {
+  if (!ok_) return;
+  gFlashAllowed = false;  // from now until disarm, RAM only
+  char marker[24];
+  const int len = snprintf(marker, sizeof(marker), "%c/log%03d.csv\n", kMarker, gNextNumber++);
+  if (xStreamBufferSpacesAvailable(gStream) >= static_cast<size_t>(len)) {
+    xStreamBufferSend(gStream, marker, len, 0);
+    active_ = true;
+  } else {
+    ++dropped_;  // still writing an earlier flight and the buffer is full
+  }
 }
 
 void FlightLog::endFlight() {
-  if (!ok_ || !active_) return;
-  gCloseRequest = true;
+  if (!ok_) return;
   active_ = false;
+  gFlashAllowed = true;
+  if (gWriter) xTaskNotifyGive(gWriter);  // write the flight to flash now
 }
 
 void FlightLog::line(const char* text) {
@@ -204,14 +301,30 @@ void FlightLog::line(const char* text) {
   xStreamBufferSend(gStream, "\n", 1, 0);
 }
 
+size_t FlightLog::pending() const { return gStream ? xStreamBufferBytesAvailable(gStream) : 0; }
+size_t FlightLog::capacity() const { return gBufBytes; }
+bool FlightLog::inPsram() const { return gPsram; }
+bool FlightLog::busy() const { return !gIdle || pending() > 0; }
+
 void FlightLog::list(Print& out) {
   if (!ok_) {
     out.println(F("flash log not available"));
     return;
   }
+  out.print(F("buffer "));
+  out.print(static_cast<unsigned long>(gBufBytes / 1024));
+  out.print(gPsram ? F(" KB in PSRAM, ") : F(" KB internal (no PSRAM), "));
+  out.print(static_cast<unsigned long>(pending()));
+  out.print(F(" bytes waiting, dropped "));
+  out.println(static_cast<unsigned long>(dropped_));
+  if (active_ || busy()) {
+    out.println(F("(files are listed once the plane is disarmed and the log is written)"));
+    return;
+  }
   File root = LittleFS.open("/");
   File f = root.openNextFile();
   while (f) {
+    esp_task_wdt_reset();  // long flash work: keep the watchdog fed
     out.print(f.name());
     out.print(F("  "));
     out.print(static_cast<unsigned long>(f.size()));
@@ -226,6 +339,10 @@ void FlightLog::list(Print& out) {
 
 void FlightLog::dump(Print& out, int index) {
   if (!ok_) return;
+  if (active_ || busy()) {
+    out.println(F("log busy: disarm and wait for the write to finish"));
+    return;
+  }
   char name[24];
   snprintf(name, sizeof(name), "/log%03d.csv", index);
   File f = LittleFS.open(name, FILE_READ);
@@ -235,6 +352,7 @@ void FlightLog::dump(Print& out, int index) {
   }
   uint8_t buf[256];
   while (f.available()) {
+    esp_task_wdt_reset();
     const size_t n = f.read(buf, sizeof(buf));
     out.write(buf, n);
   }
@@ -243,7 +361,7 @@ void FlightLog::dump(Print& out, int index) {
 }
 
 void FlightLog::eraseAll(Print& out) {
-  if (!ok_ || active_) {
+  if (!ok_ || active_ || busy()) {
     out.println(F("cannot erase now"));
     return;
   }
@@ -258,7 +376,10 @@ void FlightLog::eraseAll(Print& out) {
     f = root.openNextFile();
   }
   root.close();
-  for (int i = 0; i < count; ++i) LittleFS.remove(names[i]);
+  for (int i = 0; i < count; ++i) {
+    esp_task_wdt_reset();
+    LittleFS.remove(names[i]);
+  }
   out.println(F("logs erased"));
 }
 #else
@@ -269,6 +390,10 @@ void FlightLog::line(const char*) {}
 void FlightLog::list(Print& out) { out.println(F("no flash log on this board")); }
 void FlightLog::dump(Print&, int) {}
 void FlightLog::eraseAll(Print&) {}
+size_t FlightLog::pending() const { return 0; }
+size_t FlightLog::capacity() const { return 0; }
+bool FlightLog::inPsram() const { return false; }
+bool FlightLog::busy() const { return false; }
 #endif
 
 }  // namespace hal

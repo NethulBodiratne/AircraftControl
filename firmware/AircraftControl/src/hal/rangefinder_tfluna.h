@@ -17,6 +17,9 @@ class RangefinderTfLuna {
   // distanceM: metres. inLimits: true if strength and distance are valid.
   bool read(float* distanceM, bool* inLimits);
   bool ok() const { return ok_; }
+  // Measurement rate (TF-Luna registers 0x26/0x27, frames per second).
+  // Fewer laser frames = less power; used to idle on the ground.
+  bool setFrameRate(uint16_t hz);
 
  private:
   uint8_t addr_ = 0x10;

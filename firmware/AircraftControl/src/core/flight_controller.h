@@ -14,9 +14,16 @@
 #include "attitude_estimator.h"
 #include "events.h"
 #include "fc_types.h"
+#include "inflight_cal.h"
 #include "mixer.h"
+#include "nav_filter.h"
+#include "pilink.h"
 #include "params.h"
 #include "pid.h"
+#include "sensor_manager.h"
+#include "fly_by_wire.h"
+#include "ftm_reach.h"
+#include "takeoff_perf.h"
 
 namespace fc {
 
@@ -45,15 +52,114 @@ class FlightController {
   void update(const FcSensorFrame& s, uint32_t nowUs, FcOutputs& out);
 
   const FcStatus& status() const { return st_; }
+  const CalStatus& calStatus() const { return cal_.status(); }
 
   // Ask for a new sensor calibration (only honoured while disarmed).
   void requestCalibration();
   // Immediate disarm (console "kill"); only honoured on the ground unless
   // force is true.
   void requestDisarm(bool force);
+  // Obstacle avoidance from the ground station: 1 climb, 2 turn left,
+  // 3 turn right, 0 cancel. Bounded by avoid_* parameters and time-limited.
+  // Returns false (and emits EV_AVOID_REFUSED) if not allowed now.
+  bool requestAvoid(int kind);
+  // Ground-station "glide": motor off, circle down and land, now.
+  bool requestGlide();
+  // Retractable gear, pilot command (manual flying only, or "down" any time).
+  bool requestGear(bool down);
+  // Bench calibration of the gear position feedback (disarmed, plane held
+  // off the ground): drives the gear up then down and stores both servo
+  // readings in gear_fb_up / gear_fb_down. Result in EV_GEAR_CAL.
+  bool requestGearCal();
+  bool gearCalRunning() const { return gearCalStage_ != 0; }
+  // Nothing to fly and nothing running: the app may poll at minimum rates.
+  bool idle() const;
+
+  // ---- restart in the air (watchdog, crash or brown-out) ----
+  // What the board keeps across a warm reset so it can carry on: the gyro
+  // bias, the ground pressure reference and the runway heading.
+  struct AirState {
+    float gyroBias[3];
+    float groundPressurePa;
+    float headingRef;
+  };
+  // True while armed and airborne: the app saves airState() each second.
+  bool inFlight() const { return armed_ && airborne_; }
+  AirState airState() const;
+  // Call once after begin() when the board restarted while flying: skips
+  // the ground calibration, arms in the air and glides down (motor off).
+  void airRestart(const AirState& a);
+
+  // Take-off performance and landing-gear state for telemetry.
+  struct TakeoffInfo {
+    TakeoffSpeeds speeds;
+    float rollSpeed;      // m/s estimated during the roll
+    float rollDist;       // m rolled
+    uint8_t gear;         // 0 none, 1 fixed, 2 up, 3 moving, 4 down, 5 not confirmed
+    uint8_t gearPos;      // servo feedback: 0 up .. 100 down, 255 = no feedback
+    float touchdownVz;    // m/s at the last touchdown (- = down)
+    uint8_t fbwStab;      // 1 when manual flying is stabilized
+    float accelRatio;     // last take-off roll: measured / predicted acceleration
+  };
+  const TakeoffInfo& takeoff() const { return tk_; }
+  int avoidActive() const { return avoidKind_; }
+
+  // ---- redundant sensors (sensor_manager.h) ----
+  // Compass calibration: start, then turn the plane through every
+  // orientation; it finishes by itself (or call with start = false).
+  bool requestMagCal(bool start);
+  // Compass motor test (disarmed, propeller ON - hold the plane).
+  bool requestMagMot(bool start);
+  // Zero the two-barometer airspeed (as_src = 1); keep the pitot covered.
+  void requestAirspeedZero();
+#if FC_REDUNDANCY
+  const RedundancyStatus& redundancy() const { return smgr_.status(); }
+#endif
+  // ---- visual-inertial navigation (Pi Zero, pi/vio) ----
+  // Messages from the Pi; the app reads them off the UART and hands them
+  // over. They are applied in the next update().
+  void pushVio(const pilink::Vio& m);
+  void pushFix(const pilink::Fix& m);
+  void pushPiHealth(const pilink::Health& h);
+  // What to tell the Pi (sent at 5 Hz): whether to run VIO, and the state
+  // it needs. vio_req decides whether the Pi's camera is on at all.
+  void piState(pilink::State* st) const;
+  // True while the Pi has reported its health within the last 3 s.
+  bool piAlive() const;
+  const pilink::Health& piHealth() const { return piHealth_; }
+#if FC_NAV
+  const NavOutput& nav() const { return nav_.out(); }
+  const NavFilter& navFilter() const { return nav_; }
+  // Simulator baseline only ("the dongle is at the take-off point", the old
+  // assumption): start this flight with the dongle given.
+  void navSetDongleForTest(float n, float e, float sd) { nav_.setDongleForTest(n, e, sd); }
+  // A radio range to the ground dongle (FTM session, or an RSSI median),
+  // applied in the next navigation step.
+  void pushRange(const RangeMeas& m) { nav_.addRange(m); }
+  // Every finished FTM session, good or not (ftm_reach.h): ok with its slant
+  // range, or a failure; countable = the link itself was fine (dongle heard
+  // in the last 0.5 s, not long-range mode, no width change).
+  void ftmSession(bool ok, float range, bool countable);
+  // For telemetry: the FTM reach now, the range judged against it (0 =
+  // none), state bit 0 = turning back, bit 1 = out of reach (sessions
+  // failing).
+  struct ReachInfo { float reach, range; uint8_t state; };
+  ReachInfo reachInfo() const { return ReachInfo{ftmReach_.reach, reachRange_, static_cast<uint8_t>((reachBack_ ? 1 : 0) | (reachOut_ ? 2 : 0))}; }
+#endif
+
+  // The sensor readings the controller actually used last cycle (after the
+  // redundancy layer picked the healthy ones); raw is returned without it.
+  const FcSensorFrame& usedFrame(const FcSensorFrame& raw) const {
+#if FC_REDUNDANCY
+    (void)raw;
+    return sel_;
+#else
+    return raw;
+#endif
+  }
 
  private:
-  enum YawMode { YAW_NONE, YAW_DAMPER, YAW_STEER };
+  enum YawMode { YAW_NONE, YAW_DAMPER, YAW_STEER, YAW_FLARE };
   enum CircuitLeg { LEG_TURN_DOWNWIND, LEG_DOWNWIND, LEG_TURN_FINAL };
 
   // --- helpers ---
@@ -68,9 +174,44 @@ class FlightController {
   void handleDisarmed(const FcSensorFrame& s, float dt);
   bool tryArm(const FcSensorFrame& s);
   void disarm();
+  void chooseLandingHeading();
   void startLandingCircuit();
   void enterEmergencyLand();
+  void enterLinkRecover(bool fence = false);
+#if FC_NAV
+  void checkFence();
+#endif
+  // Heading back to the take-off point when the navigation knows where the
+  // plane is and it is further than link_home_r_m; false otherwise.
+  bool homeHeading(float* hdg) const;
+  // While flying home on the navigation's word: if the radio range grows
+  // instead of shrinking, the position (or which side of home the plane is
+  // on) is wrong; stop homing until VIO is back.
+  void checkHoming(bool homing);
+  uint32_t homeCheckMs_ = 0;
+  float homeCheckRange_ = 0.0f;
+  bool homeDoubt_ = false;
+  bool handoffHome_ = false;     // hand-off orbit: home reached once
+  bool homeWindSet_ = false;     // wind when homing started (no VIO)
+  float homeWindN_ = 0.0f, homeWindE_ = 0.0f;
+  uint32_t boundSinceMs_ = 0;    // a lower bound beyond the estimate since
+  // Geofence and homing helpers
+  uint32_t fenceSinceMs_ = 0;
+  bool fenceReturn_ = false;     // LINK_RECOVER phase flown because of the fence
+  bool fenceToDongle_ = false;   // that breach was the radio range: home = the dongle
+  bool manualBlock_ = false;     // the plane took over: manual needs the switch released first
+  float rateRange_ = 0.0f, rateRangeRate_ = 0.0f;  // range-rate homing
+  uint32_t rateRangeMs_ = 0;
+  bool rateValid_ = false;
+  uint32_t linkLostMs_ = 0;      // LINK_RECOVER: when the link was lost
+  bool rcWasHealthy_ = false;
+  bool linkRecoverUsed_ = false;
+  bool rolloutOwnHeading_ = false;   // landed > 20 deg off the runway heading: gentle steering  // LINK_RECOVER already used since the pilot last flew
+  uint32_t linkBackSinceMs_ = 0; // LINK_RECOVER: link healthy again since
   void runControllers(const FcSensorFrame& s, float dt, Efforts& e);
+  void runInflightCal(float dt, Efforts& e);
+  void checkCrash(const FcSensorFrame& s);
+  void applyAvoidance();
   void resetControllers();
   bool isFlyingPhase(uint8_t ph) const;
   bool rcModeSwitchManual(const FcSensorFrame& s) const;
@@ -98,8 +239,56 @@ class FlightController {
   // --- sensor health ---
   uint32_t lastImuMs_, lastBaroMs_, lastRangeMs_, lastAirspeedMs_, lastRcMs_;
   bool imuHealthy_, baroHealthy_, rangeHealthy_, airspeedHealthy_, rcHealthy_;
+  uint32_t rangeResumeMs_ = 0;  // rangefinder restarted after a pause, waiting for its first sample
+  bool rangeWasPaused_ = false;
   bool rcEverSeen_;
   float batteryV_;
+  float batteryA_;      // A from the current sensor, < 0 if none
+  // fly-by-wire, take-off performance, landing gear
+  FlyByWire fbw_;
+  FbwCommand fbwCmd_;
+  TakeoffInfo tk_;
+  uint32_t tkCalcMs_;
+  float rollAccelSum_, rollPredSum_;
+  uint32_t rollAccelN_;
+  bool v1Passed_, v2Reached_, accelChecked_, runwayEndWarned_;
+  float touchdownPitch_;
+  float landHdg_ = 0.0f;         // landing direction (take-off heading or its reciprocal, into wind)
+  bool landChosen_ = false;
+  float rolloutHdg_ = 0.0f;      // roll-out steering target (moves if weathervaning wins)
+  uint32_t steerSatSinceMs_ = 0;
+  float prevSteerErr_ = 0.0f;
+  float rolloutElev_ = 0.0f;     // roll-out elevator (tail-dragger), slewed
+  uint32_t tailDownSinceMs_ = 0;  // roll-out: full up elevator since
+  float armPitch_ = 0.0f;       // attitude it was armed in (resting on its wheels)
+  bool gearCmdDown_, gearPilotDown_;
+  uint32_t gearMoveMs_;
+  uint8_t gearRetries_;
+  bool lastGearDownCmd_;
+  float baroTempC_;
+  void updateGear(const FcSensorFrame& s);
+  bool gearReady() const;
+  float gearPosition(uint16_t raw) const;
+  bool gearJammed_;
+  float brakeV_;        // ground speed estimate while braking, m/s
+  bool brakeActive_;
+  uint8_t gearCalStage_;
+  uint32_t gearCalMs_;
+  float airDensity() const;
+  uint32_t motorFailSinceMs_;  // high throttle with no current since
+  bool rangeRejected_ = false;   // rangefinder disagrees with the barometer
+  uint32_t rangeAgreeSinceMs_ = 0;
+  uint32_t brakeStillSinceMs_ = 0;
+  bool airRestartPending_ = false;
+  float groundPressureRef_ = 0.0f;
+  void glidePitch();             // motor-off glide: pitch holds glide speed
+  bool canReverse() const;       // reverse-thrust braking allowed now
+  bool magYawInit_;
+#if FC_REDUNDANCY
+  SensorManager smgr_;
+  FcSensorFrame sel_;   // the frame after sensor selection
+#endif
+  bool glideForced_;    // "glide" command: glide down even if glide_failsafe = 0
   uint32_t battLowSinceMs_, battCritSinceMs_;
   uint32_t faults_;
 
@@ -117,10 +306,19 @@ class FlightController {
   // --- derived measurements ---
   float gyro_[3];       // bias-corrected
   float accel_[3];
+  uint32_t navQuietSinceMs_ = 0;  // gyro and accelerometer quiet since (0 = moving)
+  uint8_t dlStatePrev_ = 0, dlRechecksPrev_ = 0, fitReopensPrev_ = 0;
+  float fitApart_ = 0.0f;  // m between the re-check fit and the located dongle (for the event)
   float airspeed_;      // m/s, < 0 if unavailable
   float agl_;           // m
   bool aglFromRange_;
   float lastRangeAgl_;
+  // Ground-relative height and climb rate from the rangefinder and the
+  // accelerometer only (no barometer), for the flare and the touchdown.
+  float gH_ = 0.0f, gVz_ = 0.0f;
+  bool gOk_ = false;
+  float climbRateForControl() const;
+  float runwayAccel() const;
   float pressureLp_;
 
   // --- mission state ---
@@ -156,6 +354,56 @@ class FlightController {
   bool controlsActive_;   // false => neutral surfaces
   bool manual_;
   float manualRoll_, manualPitch_, manualYaw_, manualThr_;
+
+  // --- in-flight calibration ---
+  InflightCal cal_;
+  bool tuneTurning_;
+  bool lowEnergy_;          // stall protection active
+  uint32_t stillSinceMs_;   // crash detection: motionless near the ground since
+  int avoidKind_;           // 0 none, 1 climb, 2 left, 3 right
+  uint32_t avoidUntilMs_;
+  float avoidHdg_;
+  float avoidAlt_;
+  uint32_t lowEnergySinceMs_, lowEnergyOkSinceMs_;
+  float tuneHdg_;
+  uint32_t tuneLegMs_;
+
+  // --- visual-inertial navigation ---
+  pilink::Health piHealth_;
+  uint32_t piHealthMs_ = 0;
+  bool piWasAlive_ = false;
+  bool piWasUv_ = false;
+  bool piWasHot_ = false;
+  uint8_t vioResetSeq_ = 0;
+  bool vioMedium_ = false;    // auto quality: medium settings in use
+  bool noBaroVioAlt_ = false; // flying on VIO height (no barometer)
+#if FC_NAV
+  NavFilter nav_;
+  uint32_t navStepMs_ = 0;
+  uint8_t navModePrev_ = NAV_OFF;
+  void runNav(float dt);
+  bool vioHeightUsable() const;
+  // Staying within FTM reach in autonomous flight (search, orbit, circuit,
+  // tune): turn back past 80 % of the reach, resume under 60 %.
+  FtmReach ftmReach_;
+  bool reachBack_ = false, reachOut_ = false;
+  float reachRange_ = 0.0f;
+  void updateReach();
+  int8_t reachSteer(float* v) const;
+  bool nearTakeoff() const;
+  void fallbackCentre(float* cN, float* cE) const;
+  void applySteer(int8_t kind, float v);
+  float circleRoll(float cN, float cE, float R) const;
+  int8_t loiter(float* hdg, float* R, bool search);
+  void sideCentre(float n, float e, float R, float* cN, float* cE) const;
+  // The dongle search (SEARCH phase)
+  bool wantSearch() const;
+  static const float kEarlySearchAltM;
+  int8_t searchMode_ = -1;      // -1 not started, 0 range band, 1 circle
+  uint8_t searchBand_ = 0;      // band: 0 circling, 1 closing in, 2 opening out
+  float searchHold_ = 0.0f;     // heading held while opening out
+#endif
+  void enterMission();          // after the climb (or the search): orbit, tune or circuit
 
   FcStatus st_;
 };

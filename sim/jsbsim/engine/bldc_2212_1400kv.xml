@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<!-- A2212 1400 Kv outrunner on a 3S LiPo (the v1 aircraft's motor).
+     Coil resistance and no-load current are typical catalogue values for
+     the A2212/10T; replace them with your own measurements. -->
+<brushless_dc_motor name="A2212 1400Kv">
+  <velocityconstant> 1400 </velocityconstant>
+  <coilresistance> 0.065 </coilresistance>
+  <noloadcurrent> 0.9 </noloadcurrent>
+  <maxvolts> 10.8 </maxvolts>  <!-- loaded 3S pack -->
+</brushless_dc_motor>

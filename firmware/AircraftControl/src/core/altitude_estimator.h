@@ -25,12 +25,16 @@ class AltitudeEstimator {
   // Zero the barometric reference (call on the ground, before take-off).
   void setGroundReference(float pressurePa) { refPressure_ = pressurePa; }
   bool hasReference() const { return refPressure_ > 0.0f; }
+  float groundReference() const { return refPressure_; }
 
   // accelUp: earth-frame vertical acceleration, up positive, gravity removed.
   void predict(float accelUp, float dt);
   void correctBaro(float pressurePa);
   // Height measured by a downward rangefinder, already tilt-compensated.
   void correctRange(float heightM);
+  // Height from another source (VIO, when no barometer works), at the
+  // barometer's gains.
+  void correctHeight(float heightM) { correct(heightM, kPos_, kVel_, kBias_); }
 
   float altitude() const { return h_; }   // m, up +, above take-off point
   float climbRate() const { return vz_; } // m/s, up +

@@ -1,0 +1,615 @@
+/* In-browser simulator: the REAL flight software (WebAssembly build of
+ * firmware/AircraftControl/src/core + link) flying the stand-in aircraft
+ * (fdm.js). The ground-station screen talks to it only through the telemetry
+ * protocol, exactly as it would to the real plane.
+ *
+ *   sensors (noise, bias, vibration, limits)  ->  flight core  ->  servos/ESC
+ *        ^                                                           |
+ *        +----------------------- fdm.js physics <-------------------+
+ */
+"use strict";
+(function () {
+  const D2R = Math.PI / 180, G = 9.80665;
+  const FDM_HZ = 400, FC_EVERY = 2;              // physics 400 Hz, flight core 200 Hz
+  // name, MsgId, interval s (USB profile), interval s (power saving) - as tlm::Scheduler
+  const TLM = [["SYS", 0, 0.25, 1.0], ["ATT", 1, 0.04, 0.25], ["ALT", 2, 0.1, 0.5], ["OUT", 3, 0.1, 1.0],
+    ["IMU", 4, 0.04, 2.0], ["RC", 5, 0.2, 2.0], ["SEN", 6, 0.5, 4.0], ["CAL", 7, 0.5, 4.0], ["SPD", 8, 1.0, 4.0], ["RED", 9, 0.5, 4.0], ["TKO", 10, 0.5, 4.0],
+    ["NAV", 11, 0.1, 2.0], ["PI", 12, 0.5, 4.0], ["LNK", 13, 0.5, 2.0], ["DLC", 14, 1.0, 4.0], ["RNG", 15, 0.25, 2.0], ["DFT", 16, 1.0, 4.0]];
+  // Sensor periods (s), normal / power saving - as app.cpp kRatesNormal / kRatesSave
+  const RATES = { normal: { baro: 0.02, range: 0.01, aspd: 0.02, imu2: 0.01 }, save: { baro: 0.1, range: 0.1, aspd: 0.1, imu2: 0.1 },
+    // on the ground with nothing to do: just above the health timeouts
+    idle: { baro: 0.2, range: 0.2, aspd: 0.2, imu2: 0.08 } };
+  // Earth's field at the simulated field, gauss, NED (about 0.5 G, dip 66 deg)
+  const EARTH_FIELD = [0.2, 0.0, 0.45];
+  // Magnetometer errors: hard iron (G), soft iron (scale), current
+  // interference (G per A). The boom compass sits far from the power wires;
+  // the backup compass (inside the backup IMU at the CG) does not.
+  const MAGS = {
+    1: { h: [0.03, -0.02, 0.01], s: [1.0, 1.03, 0.97], c: [3e-4, 2e-4, -2e-4], noise: 0.002 },
+    2: { h: [0.08, 0.05, -0.04], s: [0.98, 1.0, 1.04], c: [2.0e-3, -1.5e-3, 1.5e-3], noise: 0.003 },
+  };
+  const ORIGIN = [45.0, -75.0];                  // simulated field position for the GPS
+  // Obstacles: {n, e (m from the take-off point), h height, r radius / half-size, cls}
+  // Around the field: west of the runway and beyond the ends of the
+  // circuit (the circuit flies east of the runway, north -230..+320 m).
+  const FIELD = [
+    { n: 40, e: -45, h: 14, r: 4, cls: "tree" }, { n: 110, e: -60, h: 18, r: 5, cls: "tree" },
+    { n: 190, e: -50, h: 15, r: 4, cls: "tree" }, { n: -60, e: -70, h: 16, r: 5, cls: "tree" },
+    { n: -20, e: -110, h: 12, r: 9, cls: "building" }, { n: 420, e: 40, h: 18, r: 5, cls: "tree" },
+    { n: -330, e: 50, h: 10, r: 10, cls: "building" }, { n: 250, e: -90, h: 13, r: 4, cls: "tree" },
+  ];
+
+  // "On the flight path": a tall tree straight ahead on the climb-out.
+  const PATH = [{ n: 105, e: 0, h: 17, r: 4, cls: "tree" }];
+  const CAM = { hfov: 90, aspect: 16 / 9, range: 150 };  // wide-angle camera, 640x360
+
+  // ---- Simulated Pi Zero running VIO (port of sim/vio_sim.py) -------------
+  // It answers the flight computer through the same entry points the
+  // firmware uses for the Pi's UART: VIO results at 20 Hz with 60 ms of lag,
+  // in its own frame (unknown rotation and a scale error from north/metres,
+  // slow heading and scale drift, velocity noise), health once a second.
+  // It needs half a second of motion above 2 m/s to start. Failures: vio
+  // (tracking lost while set, then a restart with a new frame and origin),
+  // pi (the Pi stops answering).
+  const VIO_RUN = 2, ST_OFF = 0, ST_INIT = 1, ST_OK = 2, ST_LOST = 4;
+  class SimPi {
+    constructor() {
+      const g = () => FDM.gauss();
+      this.a0 = (Math.random() * 2 - 1) * Math.PI;    // VIO frame vs north
+      this.s0 = 1 + g() * 0.05;                        // scale error
+      this.yawDrift = g() * 1.0 * D2R / 60;            // rad/s
+      this.seq = 0; this.status = ST_OFF; this.runSince = null; this.movingSince = null;
+      this.origin = [0, 0, 0]; this.hWalk = 0; this.sWalk = 0; this.queue = [];
+      this.nextFrame = 0; this.nextHealth = 0; this.frames = 0; this.features = 0; this.wasLost = false;
+    }
+    step(t, X, ac, fail) {
+      if (fail.pi) { this.queue = []; this.status = ST_OFF; this.runSince = null; return; }
+      const req = X.fc_pi_state(0), quality = X.fc_pi_state(1), busy = req === VIO_RUN;
+      if (t >= this.nextHealth) {
+        this.nextHealth = t + 1;
+        X.fc_push_pi_health(busy ? (quality ? 45 : 30) : 3, busy ? 58 : 45, busy ? 700 : 600, busy ? 55 : 0, quality);
+      }
+      if (!busy) { this.status = ST_OFF; this.runSince = null; this.queue = []; return; }
+      const [n, e] = ac.pos, h = -ac.pos[2], [vn, ve, vd] = ac.vel, psi = ac.euler()[2];
+      if (this.runSince == null) {             // VIO starts: new session, origin here
+        this.runSince = t; this.seq = (this.seq + 1) & 255; this.origin = [n, e, h];
+        this.status = ST_INIT; this.movingSince = null; this.hWalk = this.sWalk = 0;
+      }
+      if (this.status === ST_INIT) {
+        if (Math.hypot(vn, ve) > 2) { this.movingSince = this.movingSince ?? t; if (t - this.movingSince > 0.5) this.status = ST_OK; }
+        else this.movingSince = null;
+      }
+      if (fail.vio && this.status !== ST_INIT) { this.status = ST_LOST; this.wasLost = true; }
+      if (!fail.vio && this.wasLost) {         // re-initialised quickly: new frame and origin
+        this.wasLost = false; this.seq = (this.seq + 1) & 255; this.origin = [n, e, h]; this.status = ST_OK; this.hWalk = 0;
+      }
+      if (t >= this.nextFrame) {
+        const dt = 1 / 20, g = () => FDM.gauss();
+        this.nextFrame = t + dt; this.frames++;
+        this.hWalk += g() * 0.05 * Math.sqrt(dt); this.sWalk += g() * 0.002 * Math.sqrt(dt);
+        const a = this.a0 + this.yawDrift * (t - this.runSince), sc = this.s0 + this.sWalk, c = Math.cos(a), sn = Math.sin(a);
+        const dn = n - this.origin[0], de = e - this.origin[1];
+        const st = this.status, feats = st === ST_OK ? Math.round(90 + 30 * g()) : st === ST_LOST ? 0 : 8;
+        this.features = Math.max(0, feats);
+        this.queue.push([t + 0.06, [Math.floor(t * 1e6) >>> 0, sc * (c * dn + sn * de), sc * (-sn * dn + c * de), -sc * (h - this.origin[2]) + this.hWalk,
+          sc * (c * vn + sn * ve) + g() * 0.1, sc * (-sn * vn + c * ve) + g() * 0.1, sc * vd + g() * 0.1,
+          ((psi - a + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI, 1.0, 0.15, this.features, st, this.seq]]);
+      }
+      while (this.queue.length && this.queue[0][0] <= t) X.fc_push_vio(...this.queue.shift()[1]);
+    }
+  }
+
+  let wasmModule = null;
+  function b64ToBytes(b64) {
+    const bin = atob(b64), out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  async function loadModule() {
+    if (!wasmModule) wasmModule = await WebAssembly.compile(b64ToBytes(window.FC_WASM_B64));
+    return wasmModule;
+  }
+  async function newFlightComputer() {
+    const env = { powf: Math.pow, atan2f: Math.atan2, cosf: Math.cos, sinf: Math.sin, asinf: Math.asin, tanf: Math.tan, acosf: Math.acos, logf: Math.log, expf: Math.exp,
+      fminf: (a, b) => (a !== a ? b : b !== b ? a : Math.min(a, b)), fmaxf: (a, b) => (a !== a ? b : b !== b ? a : Math.max(a, b)) };
+    const inst = await WebAssembly.instantiate(await loadModule(), { env });
+    const X = inst.exports;
+    X.__wasm_call_ctors();
+    X.fc_init();
+    const enc = new TextEncoder(), dec = new TextDecoder();
+    return {
+      X,
+      read(n) { return dec.decode(new Uint8Array(X.memory.buffer, X.fc_io(), n)); },
+      cstr(ptr) { const m = new Uint8Array(X.memory.buffer); let e = ptr; while (m[e]) e++; return dec.decode(m.subarray(ptr, e)); },
+      write(s) {
+        const b = enc.encode(s.slice(0, 250) + "\0");
+        new Uint8Array(X.memory.buffer, X.fc_io(), b.length).set(b);
+      },
+    };
+  }
+
+  // The stand-in airframe re-geared like the real plane: a tail dragger. The
+// mains move ahead of the CG (about 18 degrees, as in the gear workbench),
+// the nose wheel goes and a steerable tail wheel takes its place, giving a
+// 10 degree tail-down attitude (above the 8 degree flare pitch).
+function tailWheelModel(A) {
+  const cgx = A.cg[0], h = 0.12, mainX = cgx - h * Math.tan(17 * Math.PI / 180), tailX = 0.78;
+  const tailZ = -h + (tailX - mainX) * Math.tan(10 * Math.PI / 180);
+  const contacts = A.contacts.filter((c) => c.name !== "NOSE").map((c) => {
+    if (/MAIN/.test(c.name)) return { ...c, pos: [mainX, c.pos[1], -h] };
+    if (c.name === "TAIL") return { ...c, pos: [tailX + 0.02, 0, tailZ + 0.03] };   // the tail cone above the wheel
+    return c;
+  });
+  // Negative steer: a tail wheel turns the opposite way to a nose wheel
+  // for the same rudder (it swings the tail, not the nose).
+  contacts.push({ name: "TAIL_WHEEL", type: "BOGEY", pos: [tailX, 0, tailZ], k: 150, c: 6, mu: 0.5, roll: 0.06, steer: -25 });
+  return { ...A, contacts };
+}
+let tailModelCache = null;
+// The v1 aircraft (v1plane) already has its tail wheel; only the old
+// nose-wheel stand-in gets re-geared.
+const TAIL_MODEL = () => tailModelCache || (tailModelCache =
+  window.AIRCRAFT.contacts.some((c) => c.name === "TAIL_WHEEL") ? window.AIRCRAFT : tailWheelModel(window.AIRCRAFT));
+
+class BrowserSim {
+    constructor(fc, onLine, onSimEvent) {
+      this.fc = fc;
+      this.onLine = onLine;          // telemetry/console line -> ground station
+      this.onSimEvent = onSimEvent;  // crash etc.
+      this.opts = {
+        timeScale: 1, wind: 0, windDir: 270, turbulence: 0, batteryMah: 1000, cells: 3,
+        fitAirspeed: true, fitCurrent: true, fitRange: true, rangeType: "vl53l1x", fitImu2: true, fitMags: true, fitPitotBaro: true, fitGps: false, fitEsc: false, detector: true, obstacles: "field",
+        // Navigation hardware: the Pi running VIO, and the ESP32 dongle on the
+        // laptop (link tiers, long-range mode, FTM and signal-strength ranges).
+        fitPi: true, fitDongle: true, rssiP0: -30, ftmRange: 150,
+        // Where the dongle really is (m north, east of the take-off point:
+        // the flight software is not told, it finds it every flight), ground
+        // reflections (m at low elevation), outlier FTM sessions (%), the
+        // channel width setting and how FTM does at 40 MHz (noise x).
+        dongleN: -35, dongleE: 30, multipath: 1, ftmOutliers: 2, radioBw: 1, ftm40Gain: 0.6,
+        vibration: 0.15, linkDelayMs: 40, lossPct: 0, tailWheel: true,
+        massScale: 1, cgShift: 0, ailEffect: 1, elevEffect: 1, rollAsym: 0,
+        fail: { imu: false, baro: false, range: false, airspeed: false, gps: false, motor: false, link: false,
+          imu2: false, baro2: false, mag1: false, mag2: false, imuFreeze: false, magNoise: false, gearStuck: false, gearJam: false, noGearFb: false,
+          vio: false, pi: false, dongle: false },
+      };
+      this.queueOut = []; this.queueIn = [];
+      this._aircraftParams();
+      this.resetAircraft();
+    }
+    // The simulated airframe's data, as a pilot would enter it (the same
+    // values sim/sil.py uses: AIRCRAFT in sil.py, exported with the model),
+    // so the flight computer computes the right take-off speeds for it.
+    _aircraftParams() {
+      const A = window.AIRCRAFT, X = this.fc.X;
+      const clMax = Math.max(...A.aero.CL_alpha_table.map((r) => r[1]));
+      const set = (name, v) => { this.pidx = {}; this._param(name); if (this.pidx[name] >= 0) X.fc_param_set_at(this.pidx[name], v); };
+      const P = (A.sim && A.sim.params) || {};
+      for (const k of Object.keys(P)) set(k, P[k]);
+      set("mass_kg", A.mass * (this.opts.massScale || 1));
+      set("wing_area_m2", A.S);
+      set("cl_max", clMax);
+      if (P.static_thrust_n === undefined) set("static_thrust_n", 9.0);
+      if (P.prop_speed_mps === undefined) set("prop_speed_mps", 28.0);
+      set("tail_dragger", this.opts.tailWheel ? 1 : 0);
+      // retractable mains, like the real plane (the stand-in keeps fixed gear)
+      set("gear_type", this.opts.tailWheel ? 2 : 1);
+      if (P.runway_length_m === undefined) set("runway_length_m", 30);
+      // Gear servo feedback as calibrated on the bench (ADC counts up / down).
+      set("gear_fb_up", 900);
+      set("gear_fb_down", 3100);
+      // Navigation: VIO when the Pi is fitted, the dongle's signal model
+      // (calibrated on the bench on the real plane: docs/radio-link.md).
+      set("vio_enable", this.opts.fitPi ? 1 : 0);
+      set("rssi_p0_dbm", this.opts.rssiP0);
+      this.pidx = {};
+    }
+    static async create(onLine, onSimEvent) {
+      return new BrowserSim(await newFlightComputer(), onLine, onSimEvent);
+    }
+    // Parameters as numbers, by index.
+    // One parameter by name (index looked up once; the C string is read from memory).
+    _param(name) {
+      const X = this.fc.X;
+      this.pidx = this.pidx || {};
+      if (this.pidx[name] == null) {
+        const n = X.fc_param_count();
+        for (let i = 0; i < n; i++) if (this.fc.cstr(X.fc_param_name_at(i)) === name) { this.pidx[name] = i; break; }
+        if (this.pidx[name] == null) this.pidx[name] = -1;
+      }
+      return this.pidx[name] >= 0 ? X.fc_param_get_at(this.pidx[name]) : 0;
+    }
+    _params() {
+      const X = this.fc.X, n = X.fc_param_count(), out = [];
+      for (let i = 0; i < n; i++) out.push(X.fc_param_get_at(i));
+      return out;
+    }
+    _restore(values) {
+      if (!values) return;
+      const X = this.fc.X;
+      values.forEach((v, i) => X.fc_param_set_at(i, v));
+    }
+    // Like switching the real plane off and on: unsaved parameters are lost,
+    // saved ones come back.
+    async powerCycle() {
+      this.fc = await newFlightComputer();
+      this._aircraftParams();
+      this._restore(this.saved);
+      this.queueIn = []; this.queueOut = [];
+      this.resetAircraft();
+    }
+    // Carry the plane back to the runway and restart the flight computer,
+    // keeping the parameters exactly as they are now (saved or not).
+    async resetPlane() {
+      const keep = this._params();
+      this.fc = await newFlightComputer();
+      this._restore(keep);
+      this.queueIn = []; this.queueOut = [];
+      this.resetAircraft();
+    }
+    resetAircraft() {
+      const o = this.opts;
+      this.ac = new FDM.Aircraft(o.tailWheel ? TAIL_MODEL() : window.AIRCRAFT, {
+        massScale: o.massScale, cgShift: o.cgShift, ailEffect: o.ailEffect, elevEffect: o.elevEffect,
+        rollAsym: o.rollAsym, wind: o.wind, windDir: o.windDir, turbulence: o.turbulence,
+        batteryMah: o.batteryMah, cells: o.cells, motorFail: o.fail.motor, heading: 0,
+      });
+      if (this.t == null) this.t = 0;
+      this.origin = [0, 0];
+      this.k = 0;
+      const gs = () => FDM.gauss();
+      this.bias = { g: [gs() * 0.01, gs() * 0.01, gs() * 0.01], a: [gs() * 0.08, gs() * 0.08, gs() * 0.08] };
+      this.wasFlying = false; this.gearPos = null; this.baroDrift = 0; this.baro2Drift = 0; this.tumbleUntil = 0; this.next = {};
+      this.bias2 = { g: [gs() * 0.01, gs() * 0.01, gs() * 0.01], a: [gs() * 0.1, gs() * 0.1, gs() * 0.1] };
+      this.baro2Offset = 35 + gs() * 10;   // the two barometers never read the same this.crashSent = false;
+      this.last = { baro: -1, range: -1, aspd: -1, batt: -1, gps: -1, esc: -1, obs: -1, imu2: -1, mag: -1, baro2: -1 };
+      this.sens = { gyro: [0, 0, 0], accel: [0, 0, -G] };
+      this.track = []; this.dr = null;
+      this.pi = new SimPi();
+      this.heard = true; this.lr = false; this.ftmLog = []; this.wasSess = false; this.sessSeen = 0; this.okSeen = 0;
+      this.navTrack = [];
+      this.fc.X.fc_radio_enable(this.opts.fitDongle ? 1 : 0, this.opts.ftmRange, Math.floor(Math.random() * 1e6));
+      this._radioConfig();
+    }
+    setOptions(p) {
+      Object.assign(this.opts, p);
+      if (p.fail) this.opts.fail = Object.assign({}, this.opts.fail, p.fail);
+      const o = this.opts, a = this.ac.opts;
+      Object.assign(a, { massScale: o.massScale, cgShift: o.cgShift, ailEffect: o.ailEffect, elevEffect: o.elevEffect,
+        rollAsym: o.rollAsym, wind: o.wind, windDir: o.windDir, turbulence: o.turbulence, batteryMah: o.batteryMah,
+        cells: o.cells, motorFail: o.fail.motor });
+      // Swapping the landing gear needs a new airframe (on the runway) and
+      // the matching flight-computer setting.
+      if (p.fitPi !== undefined || p.rssiP0 !== undefined) {
+        this.pidx = {}; const X = this.fc.X;
+        const setp = (k, v) => { this._param(k); if (this.pidx[k] >= 0) X.fc_param_set_at(this.pidx[k], v); };
+        setp("vio_enable", o.fitPi ? 1 : 0); setp("rssi_p0_dbm", o.rssiP0);
+      }
+      if (p.fitDongle !== undefined || p.ftmRange !== undefined)
+        this.fc.X.fc_radio_enable(o.fitDongle ? 1 : 0, o.ftmRange, Math.floor(Math.random() * 1e6));
+      if (p.multipath !== undefined || p.ftmOutliers !== undefined || p.radioBw !== undefined || p.ftm40Gain !== undefined) this._radioConfig();
+      if (p.tailWheel !== undefined && this.ac.m !== (o.tailWheel ? TAIL_MODEL() : window.AIRCRAFT)) {
+        this._aircraftParams();
+        if (this.ac.parked) this.resetAircraft();
+      }
+    }
+
+    // ---- ground station -> aircraft --------------------------------------
+    rx(line) {
+      if (/^(\$CMD,)?save\b/.test(line.trim())) this.saved = this._params();
+      // Compass calibration needs someone to turn the plane around: the
+      // simulator does that (for the magnetometers only) for 25 s.
+      if (/^(\$CMD,)?(#\d+\s+)?magcal\s+start\b/.test(line.trim())) this.tumbleUntil = this.t + 25;
+      if (/^(\$CMD,)?(#\d+\s+)?magcal\s+stop\b/.test(line.trim())) this.tumbleUntil = 0;
+      // Compass motor test: someone holds the plane still while the prop spins.
+      if (/^(\$CMD,)?(#\d+\s+)?magmot\s+start\b/.test(line.trim())) this.holdUntil = this.t + 16;
+      if (this.opts.fail.link || Math.random() * 100 < this.opts.lossPct) return;
+      this.queueIn.push([this.t + this.opts.linkDelayMs / 1000, line]);
+    }
+    _deliverIn() {
+      while (this.queueIn.length && this.queueIn[0][0] <= this.t) {
+        const [, line] = this.queueIn.shift();
+        // Through the dongle: lost while the plane does not hear it. (The
+        // simulator keeps the telemetry coming so you can watch what the
+        // plane does; the real link goes quiet both ways.)
+        if (this.opts.fitDongle && !this.heard) continue;
+        this.fc.write(line.replace(/[\r\n]+$/, ""));
+        this.fc.X.fc_rx(Math.floor(this.t * 1000));
+      }
+    }
+    _send(line) {
+      if (this.opts.fail.link || Math.random() * 100 < this.opts.lossPct) return;
+      this.queueOut.push([this.t + this.opts.linkDelayMs / 1000, line]);
+    }
+    _deliverOut() {
+      while (this.queueOut.length && this.queueOut[0][0] <= this.t) this.onLine(this.queueOut.shift()[1]);
+    }
+
+    // ---- main loop -------------------------------------------------------
+    advance(wallDt) {
+      const simDt = Math.min(0.25, wallDt) * this.opts.timeScale;
+      const steps = Math.round(simDt * FDM_HZ);
+      for (let i = 0; i < steps; i++) this._tick(1 / FDM_HZ);
+    }
+    _tick(dt) {
+      const held = this.t < (this.holdUntil || 0) && this.ac.parked;
+      const keep = held ? { pos: this.ac.pos.slice(), q: this.ac.q.slice() } : null;
+      this.ac.step(dt);
+      if (!this.ac.onGround && -this.ac.pos[2] > 1) this.wasFlying = true;
+      if (this.wasFlying && (this.ac.onGround || this.ac.bellyContact) && (this.gearPos ?? 1) < 0.99 && !this.ac.crashed)
+        this.ac.crashed = "belly landing: the gear was not down";
+      if (keep) { this.ac.pos = keep.pos; this.ac.q = keep.q; this.ac.vel = [0, 0, 0]; this.ac.w = [0, 0, 0]; }
+      this.t += dt;
+      this.k++;
+      // collision with an obstacle
+      if (!this.ac.crashed) {
+        const ac = this.ac, hgt = -ac.pos[2];
+        for (const o of this.obstacles()) {
+          if (Math.hypot(ac.pos[0] - o.n, ac.pos[1] - o.e) < o.r + 0.4 && hgt < o.h) {
+            ac.crashed = `flew into a ${o.cls} (${o.h} m tall)`;
+            break;
+          }
+        }
+      }
+      if (this.ac.crashed && !this.crashSent) {
+        this.crashSent = true;
+        this.onSimEvent({ type: "crash", text: this.ac.crashed });
+      }
+      if (this.k % FC_EVERY === 0) this._fcStep(dt * FC_EVERY);
+      this._deliverOut();
+    }
+    _fcStep(dt) {
+      const X = this.fc.X, ac = this.ac, o = this.opts, f = o.fail, t = this.t, n = FDM.gauss;
+      this._deliverIn();
+      // IMU: truth + bias + noise; vibration grows with throttle
+      const vib = o.vibration * ac.act.thr;
+      const g = ac.w.map((v, i) => v + this.bias.g[i] + n() * (0.003 + 0.02 * vib));
+      const acc = ac.specificForce.map((v, i) => v + this.bias.a[i] + n() * (0.04 + 1.5 * vib));
+      this.sens = { gyro: g, accel: acc, dt };
+      if (f.imuFreeze) {  // a frozen bus: the same numbers again and again
+        this.frozen = this.frozen || { g: g.slice(), a: acc.slice() };
+        X.fc_set_imu(...this.frozen.g, ...this.frozen.a, 1);
+      } else {
+        this.frozen = null;
+        X.fc_set_imu(g[0], g[1], g[2], acc[0], acc[1], acc[2], f.imu ? 0 : 1);
+      }
+      // Power saving follows the flight controller's parameter
+      if (t - (this.last.ps || -9) > 0.5) {
+        this.last.ps = t;
+        this.idle = X.fc_out(6) > 0.5;
+        this.powerSave = this._param("power_save") > 0.5 || this.idle;
+        this.gearType = this._param("gear_type");
+      }
+      const R = this.idle ? RATES.idle : this.powerSave ? RATES.save : RATES.normal;
+      // Retractable gear: travels in 1.5 s. Its servo's potentiometer is read
+      // back (ADC counts, a little noise). gearStuck: stuck up for good;
+      // gearJam: jams 40 % of the way up when retracting.
+      if (this.gearType > 1.5) {
+        // gearStuck: the first retraction in flight goes up and stays up.
+        if (f.gearStuck && this.wasFlying && X.fc_out(5) <= 0.5) this.gearStuckUp = true;
+        if (!f.gearStuck) this.gearStuckUp = false;
+        const want = X.fc_out(5) > 0.5 && !this.gearStuckUp ? 1 : 0;
+        this.gearPos = this.gearPos == null ? 1 : this.gearPos;
+        const floor = f.gearJam ? 0.6 : 0;
+        this.gearPos = Math.max(want < this.gearPos ? floor : 0, Math.min(1, this.gearPos + Math.sign(want - this.gearPos) * dt / 1.5));
+        X.fc_set_gear_fb(f.noGearFb ? 0xFFFF : Math.round(900 + 2200 * this.gearPos + n() * 6));
+      } else {
+        this.gearPos = 1;
+        X.fc_set_gear_fb(0xFFFF);
+      }
+      ac.gearPos = this.gearPos;  // folded legs: no wheels, no gear drag
+      // Barometer 50 Hz (10 Hz power saving)
+      const alt = -ac.pos[2], hMsl = 70 + alt;
+      let baroNew = 0;
+      if (t - this.last.baro >= R.baro) {
+        this.last.baro = t; baroNew = 1;
+        this.baroDrift += n() * 0.02;
+        this.baroP = 101325 * Math.pow(1 - 2.25577e-5 * hMsl, 5.25588) + n() * 1.2 + this.baroDrift - 0.01 * ac.aero.qbar;
+      }
+      X.fc_set_baro(this.baroP || 101325, 15 - 0.0065 * hMsl, f.baro ? 0 : 1, f.baro ? 0 : baroNew);
+      // Rangefinder, tilt < 40 deg. TF-Luna lidar: 100 Hz, 0.2..8 m.
+      // VL53L1X time of flight (short mode, sunlight): 25 Hz, 0.04..1.3 m.
+      if (o.fitRange) {
+        const tof = o.rangeType === "vl53l1x";
+        const [roll, pitch] = ac.euler();
+        const cosT = Math.cos(roll) * Math.cos(pitch);
+        // Sensor in the ventral hatch (the model's range_sensor, structural
+        // x aft / z up): its height above flat ground, the beam along body down.
+        const rs = (ac.m.sim && ac.m.sim.range_sensor) || [ac.m.cg[0] - 0.10, 0, ac.m.cg[2] - 0.02];
+        const bx = -(rs[0] - ac.m.cg[0]), by = rs[1], bz = -(rs[2] - ac.m.cg[2]);
+        const down = -Math.sin(pitch) * bx + Math.sin(roll) * Math.cos(pitch) * by + cosT * bz;
+        const hs = -ac.pos[2] - down;
+        const slant = hs / Math.max(cosT, 0.05);
+        const ok = slant >= (tof ? 0.04 : 0.2) && slant <= (tof ? 1.3 : 8) && cosT > Math.cos(40 * D2R);
+        let isNew = 0;
+        if (t - this.last.range >= Math.max(R.range, tof ? 0.04 : 0)) { this.last.range = t; isNew = 1; this.rangeM = slant + n() * 0.02; this.rangeOk = ok; }
+        X.fc_set_range(this.rangeM || 0, f.range ? 0 : 1, f.range ? 0 : isNew, this.rangeOk ? 1 : 0);
+      } else X.fc_set_range(0, 0, 0, 0);
+      // Pitot 50 Hz
+      if (o.fitAirspeed) {
+        let isNew = 0;
+        if (t - this.last.aspd >= R.aspd) { this.last.aspd = t; isNew = 1; this.dp = ac.aero.qbar + n() * 1.0; }
+        X.fc_set_airspeed(this.dp || 0, f.airspeed ? 0 : 1, f.airspeed ? 0 : isNew);
+      } else X.fc_set_airspeed(0, 0, 0);
+      this._redundant(t, R, alt, hMsl);
+      X.fc_set_battery(ac.battV + n() * 0.01, 1);
+      if (o.fitCurrent) X.fc_set_current(ac.current + n() * 0.05, 1); else X.fc_set_current(0, 0);
+      // Flight core
+      const wasParked = ac.parked;
+      ac.parked = !X.fc_step(Math.floor(t * 1e6));  // disarmed: held on the ground
+      // Each flight's navigation starts at the point where it was armed: keep
+      // the truth in the same frame (and start a fresh true track).
+      if (wasParked && !ac.parked) { this.origin = [ac.pos[0], ac.pos[1]]; this.track = []; this.navTrack = []; this.ftmLog = []; }
+      if (o.fitPi) this.pi.step(t, X, ac, f);
+      this._radio(t);
+      ac.cmd.ail_l = X.fc_out(0) * D2R; ac.cmd.ail_r = X.fc_out(1) * D2R;
+      ac.cmd.elev = X.fc_out(2) * D2R; ac.cmd.rud = X.fc_out(3) * D2R; ac.cmd.thr = X.fc_out(4);
+      let len;
+      const T = Math.floor(t * 1000);
+      while ((len = X.fc_tx())) { X.fc_tlm_note(T, len, 0); this._send(this.fc.read(len)); }
+      // Telemetry (same encoder as the board). NAV goes out as often as the
+      // radio's airtime budget allows (2-10 Hz; 10 Hz without the dongle,
+      // as on the USB cable), like the plane.
+      for (const [name, id, iv, ivSave] of TLM) {
+        if (t >= (this.next[name] || 0)) {
+          const navIv = name === "NAV" && !this.powerSave ? X.fc_nav_interval_ms(T, o.fitDongle ? 0 : 1) / 1000 : 0;
+          this.next[name] = t + (navIv || (this.powerSave ? ivSave : iv));
+          const l = X.fc_tlm(id, NaN);
+          if (l) { X.fc_tlm_note(T, l, name === "NAV" ? 1 : 0); this._send(this.fc.read(l)); }
+        }
+      }
+      this._extras(t);
+      this._deadReckoning(dt);
+      if (this.k % 40 === 0) {
+        const og = this.origin || [0, 0];
+        this.track.push([ac.pos[0] - og[0], ac.pos[1] - og[1]]);
+        if (this.track.length > 4000) this.track.shift();
+        // the navigation's estimate beside it (modes VIO, dead reckoning, rough)
+        if (X.fc_nav_at(0) >= 1) { this.navTrack.push([X.fc_nav_at(1), X.fc_nav_at(2)]); if (this.navTrack.length > 4000) this.navTrack.shift(); }
+        else if (this.navTrack.length && !ac.parked) this.navTrack.push(null);
+      }
+    }
+    _radioConfig() {
+      const o = this.opts, X = this.fc.X;
+      X.fc_radio_config(o.multipath, o.ftmOutliers, o.ftm40Gain, 0.5, 150, 900);
+      this._param("radio_bw");
+      if (this.pidx.radio_bw >= 0) X.fc_param_set_at(this.pidx.radio_bw, +o.radioBw);
+    }
+    // Radio to the dongle (opts.dongleN/E from the take-off point, 1 m up):
+    // path loss with exponent 2.2 from the signal at 1 m; the flight core's
+    // radio model does the rest (sim/common/radio_sim.h, as the PC simulator).
+    _radio(t) {
+      const o = this.opts, X = this.fc.X, ac = this.ac;
+      if (!o.fitDongle) { this.heard = true; this.lr = false; return; }
+      const slant = Math.hypot(ac.pos[0] - o.dongleN, ac.pos[1] - o.dongleE, -ac.pos[2] - 1);
+      const rssi = o.fail.dongle ? -200 : o.rssiP0 - 22 * Math.log10(Math.max(slant, 1));
+      const r = X.fc_radio_step(Math.floor(t * 1000), slant, rssi, ac.euler()[0]);
+      this.heard = (r & 1) === 1; this.lr = (r & 2) === 2;
+      // FTM sessions for the ground station's timeline (truth side).
+      // A finished session bumps the session count (the next one can start
+      // in the same step, so "running" alone does not show the gap).
+      const sess = X.fc_radio_at(2) > 0.5, count = X.fc_radio_at(0), okCount = X.fc_radio_at(1);
+      const last = this.ftmLog[this.ftmLog.length - 1];
+      if (count !== this.sessSeen) {
+        if (last && last.ok === null) { last.t1 = t; last.ok = okCount > (this.okSeen || 0); }
+        this.sessSeen = count; this.okSeen = okCount;
+      }
+      const cur = this.ftmLog[this.ftmLog.length - 1];
+      if (sess && (!cur || cur.ok !== null))
+        this.ftmLog.push({ t0: t, t1: t + (X.fc_radio_at(4) - X.fc_radio_at(3)) / 1000, ok: null, bw: X.fc_radio_at(12), acq: X.fc_nav_at(10) === 2 });
+      this.wasSess = sess;
+      while (this.ftmLog.length > 200) this.ftmLog.shift();
+    }
+    // What only the simulator knows about navigation and the radio (truth).
+    navTruth() {
+      const X = this.fc.X, ac = this.ac;
+      const o = this.opts, og = this.origin || [0, 0];
+      // Positions from this flight's take-off point (where it was armed), as
+      // the navigation measures them; fromRunway: from the runway start.
+      return { pos: [ac.pos[0] - og[0], ac.pos[1] - og[1]], est: [X.fc_nav_at(1), X.fc_nav_at(2)], mode: X.fc_nav_at(0), sd: X.fc_nav_at(3),
+        dongle: [o.dongleN - og[0], o.dongleE - og[1]], fromRunway: Math.hypot(ac.pos[0], ac.pos[1]),
+        dl: { st: X.fc_nav_at(10), n: X.fc_nav_at(11), e: X.fc_nav_at(12), sd: X.fc_nav_at(13), r0: X.fc_nav_at(14) },
+        bw: X.fc_radio_at(5), apBw: X.fc_radio_at(10), bwSwitches: X.fc_radio_at(7), bwFallbacks: X.fc_radio_at(8), tainted: X.fc_radio_at(9),
+        slant: Math.hypot(ac.pos[0] - o.dongleN, ac.pos[1] - o.dongleE, -ac.pos[2] - 1), heard: this.heard, lr: this.lr, track: this.track, navTrack: this.navTrack,
+        ftm: this.ftmLog, sessions: X.fc_radio_at(0), sessionsOk: X.fc_radio_at(1), t: this.t, pi: this.pi };
+    }
+    // Backup IMU (100 Hz), two magnetometers (50 Hz), pitot barometer (50 Hz)
+    _redundant(t, R, alt, hMsl) {
+      const X = this.fc.X, ac = this.ac, o = this.opts, f = o.fail, n = FDM.gauss;
+      if (o.fitImu2) {
+        let isNew = 0;
+        if (t - this.last.imu2 >= R.imu2) {
+          this.last.imu2 = t; isNew = 1;
+          const vib = o.vibration * ac.act.thr;
+          this.g2 = ac.w.map((v, i) => v + this.bias2.g[i] + n() * (0.004 + 0.025 * vib));
+          this.a2 = ac.specificForce.map((v, i) => v + this.bias2.a[i] + n() * (0.05 + 1.5 * vib));
+        }
+        const g2 = this.g2 || [0, 0, 0], a2 = this.a2 || [0, 0, -G];
+        X.fc_set_imu2(g2[0], g2[1], g2[2], a2[0], a2[1], a2[2], f.imu2 ? 0 : 1, f.imu2 ? 0 : isNew);
+      } else X.fc_set_imu2(0, 0, 0, 0, 0, -G, 0, 0);
+      if (o.fitMags) {
+        let isNew = 0;
+        if (t - this.last.mag >= R.baro) { this.last.mag = t; isNew = 1; }
+        // Orientation the magnetometers see: the aircraft's, or a person
+        // turning it through every direction during compass calibration.
+        let q = ac.q;
+        if (t < this.tumbleUntil) {
+          const u = 25 - (this.tumbleUntil - t);
+          q = FDM.qFromEuler(Math.sin(u * 0.9) * 2.6, Math.sin(u * 0.37) * 1.4, u * 1.3);
+        }
+        const b = FDM.qRotT(q, EARTH_FIELD), amps = ac.current;
+        for (const k of [1, 2]) {
+          const M = MAGS[k];
+          if (isNew) {
+            this["mag" + k] = b.map((v, i) => v * M.s[i] + M.h[i] + M.c[i] * amps + n() * M.noise +
+              (f.magNoise && k === 1 ? 0.25 * Math.sin(t * 3 + i) : 0));
+          }
+          const m = this["mag" + k] || [0, 0, 0], bad = k === 1 ? f.mag1 : f.mag2;
+          X.fc_set_mag(k, m[0], m[1], m[2], bad ? 0 : 1, bad ? 0 : isNew);
+        }
+      } else { X.fc_set_mag(1, 0, 0, 0, 0, 0); X.fc_set_mag(2, 0, 0, 0, 0, 0); }
+      if (o.fitPitotBaro) {
+        let isNew = 0;
+        if (t - this.last.baro2 >= R.baro) {
+          this.last.baro2 = t; isNew = 1;
+          this.baro2Drift += n() * 0.02;
+          this.baro2P = 101325 * Math.pow(1 - 2.25577e-5 * hMsl, 5.25588) + 0.98 * Math.max(0, ac.aero.qbar) +
+            this.baro2Offset + this.baro2Drift + n() * 1.3;
+        }
+        X.fc_set_baro2(this.baro2P || 101325, f.baro2 ? 0 : 1, f.baro2 ? 0 : isNew);
+      } else X.fc_set_baro2(0, 0, 0);
+    }
+    // Hardware that v1 does not have yet (switch on in the simulator panel)
+    _extras(t) {
+      const ac = this.ac, o = this.opts, P = window.Protocol, T = Math.floor(t * 1000);
+      if (o.fitGps && !o.fail.gps && t - this.last.gps >= 0.2) {
+        this.last.gps = t;
+        const lat = ORIGIN[0] + ac.pos[0] / 111320, lon = ORIGIN[1] + ac.pos[1] / (111320 * Math.cos(ORIGIN[0] * D2R));
+        const gs = Math.hypot(ac.vel[0], ac.vel[1]), trk = (Math.atan2(ac.vel[1], ac.vel[0]) / D2R + 360) % 360;
+        this._send(P.frame("GPS", T, 3, 12, lat.toFixed(7), lon.toFixed(7), (70 - ac.pos[2]).toFixed(1), gs.toFixed(2), trk.toFixed(1)));
+      }
+      if (o.fitEsc && t - this.last.esc >= 0.2) {
+        this.last.esc = t;
+        this._send(P.frame("ESC", T, Math.round(ac.aero.rpm), ac.current.toFixed(1), (25 + ac.current * 1.5).toFixed(0), ac.battV.toFixed(2)));
+      }
+      // Simulated detector on the camera picture: what a vision model would
+      // report (angles are exact; distance has the error a single camera has).
+      if (o.detector && t - this.last.obs >= 0.2) {
+        this.last.obs = t;
+        const [, pitch, yaw] = ac.euler(), hgt = -ac.pos[2];
+        const vfov = 2 * Math.atan(Math.tan(CAM.hfov / 2 * D2R) / CAM.aspect) / D2R;
+        for (const ob of this.obstacles()) {
+          const dn = ob.n - ac.pos[0], de = ob.e - ac.pos[1], d = Math.hypot(dn, de);
+          if (d < 3 || d > CAM.range) continue;
+          const brg = ((Math.atan2(de, dn) - yaw) / D2R + 540) % 360 - 180;
+          const elev = Math.atan2(ob.h / 2 - hgt, d) / D2R, top = Math.atan2(ob.h - hgt, d) / D2R;
+          const width = 2 * Math.atan(ob.r / d) / D2R;
+          // in the picture? (relative to where the camera points)
+          if (Math.abs(brg) - width / 2 > CAM.hfov / 2 || Math.abs(elev - pitch / D2R) > vfov / 2 + 10) continue;
+          if (width * 640 / CAM.hfov < 6) continue;           // too small to detect
+          const dEst = d * (1 + FDM.gauss() * 0.08);
+          this._send(P.frame("OBS", T, ob.cls, Math.min(0.97, 1.05 - d / 200).toFixed(2), brg.toFixed(1), elev.toFixed(1),
+            dEst.toFixed(1), top.toFixed(1), width.toFixed(1)));
+        }
+      }
+    }
+
+    // ---- dead reckoning experiment (deadreckon.js) ----------------------------
+    startDeadReckoning(perfect) { this.dr = new DeadReckoning(this.ac, perfect); }
+    _deadReckoning(dt) { if (this.dr) this.dr.step(this.ac, this.sens, dt); }
+
+    truth() {
+      const ac = this.ac, [roll, pitch, yaw] = ac.euler();
+      return { t: this.t, pos: ac.pos, vel: ac.vel, roll: roll / D2R, pitch: pitch / D2R, yaw: (yaw / D2R + 360) % 360,
+        V: ac.aero.V, alpha: ac.aero.alpha / D2R, agl: ac.agl(), thrust: ac.aero.thrust, rpm: ac.aero.rpm, current: ac.current,
+        battV: ac.battV, soc: ac.soc(), crashed: ac.crashed, onGround: ac.onGround, load: Math.hypot(...ac.specificForce) / G };
+    }
+    obstacles() {
+      const o = this.opts.obstacles;
+      return o === "none" ? [] : o === "path" ? FIELD.concat(PATH) : FIELD;
+    }
+    camera() { return CAM; }
+  }
+
+  window.BrowserSim = BrowserSim;
+})();

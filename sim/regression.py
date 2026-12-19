@@ -23,7 +23,12 @@ import sil  # noqa: E402
 
 # name, sil.py arguments, extra criteria
 #   need_complete: mission must finish with the aircraft disarmed on the ground
-#   max_sink:      worst acceptable touchdown sink rate (m/s)
+#   max_sink:      worst acceptable touchdown sink rate (m/s); default
+#                  MAX_SINK, what the carbon-rod legs take at 1.1 kg
+#   motor_off:     after "motor off" / glide-down the throttle must stay 0
+#   belly:         the landing must be on the belly (gear stuck up)
+#   stay_down:     must never leave the ground (rejected take-off)
+MAX_SINK = 0.9
 SCENARIOS = [
     ("taxi", "--mission taxi", {}),
     ("circuit_calm", "--mission circuit", {}),
@@ -44,26 +49,125 @@ SCENARIOS = [
     ("rc_lost_in_manual", "--mission orbit --manual 30-40 --fail rc@35", {}),
     # Without an IMU nothing can be controlled: we only require that the
     # motor is cut and the trimmed glide lands survivably.
-    ("imu_fails_in_flight", "--mission orbit --fail imu@40 --duration 90",
-     {"need_complete": False, "max_sink": 3.0}),
+    # In-flight calibration: the stand-in plane, and a plane that differs
+    # from the model (weak controls, warped wing). Both must learn and land.
+    ("tune_all", "--mission tune --set cal_mask=15 --duration 230", {}),
+    ("tune_different_plane", "--mission tune --set cal_mask=15 --duration 230 "
+     "--ail-effect 0.5 --elev-effect 0.6 --roll-asym 0.004 --wind 2 "
+     "--turbulence 1", {}),
+    # The same different plane flying a normal circuit with no calibration.
+    ("different_plane_untuned", "--mission circuit --ail-effect 0.5 "
+     "--elev-effect 0.6 --roll-asym 0.004", {}),
+    # The main IMU dies: the backup (ICM-20948) takes over without a jump
+    # and the mission carries on.
+    ("imu_fails_in_flight", "--mission orbit --fail imu@40", {}),
+    # Both IMUs dead: nothing can be controlled. We only require that the
+    # motor is cut; the 2 m plane's trimmed glide from 9 m may well end
+    # wingtip-first.
+    ("both_imus_fail", "--mission orbit --fail imu@40 --fail imu2@40 --duration 90",
+     {"need_complete": False, "max_sink": 9.0, "allow_crash": True}),
+    # ---- the v1 aircraft's own cases (December 2026 review) ----
+    ("heavy_1250g", "--mission circuit --mass 1.25", {}),
+    ("light_1000g", "--mission circuit --mass 1.0", {}),
+    ("cg_aft_8mm", "--mission circuit --mass 1.15 --cg-shift 0.008", {}),
+    ("tailwind_takeoff_2mps", "--mission circuit --wind 2 --wind-dir 180", {}),
+    ("retractable_gear", "--mission circuit --gear-type 2", {}),
+    ("gear_stuck_up_belly", "--mission circuit --gear-type 2 --fail gearstuck@20 "
+     "--duration 220", {"belly": True, "motor_off": True}),
+    ("reverse_thrust_braking", "--mission circuit --set esc_3d=1", {}),
+    ("motor_dies_on_roll_above_v1", "--mission circuit --fail motor@8.0",
+     {"stay_down": True}),
+    ("motor_dies_in_flight", "--mission orbit --fail motor@25",
+     {"motor_off": True}),
+    ("rangefinder_freezes", "--mission circuit --fail rangefreeze@15", {}),
+    ("rangefinder_stuck_low", "--mission circuit --fail rangestuck@15", {}),
+    ("glide_down_command_no_pitot", "--mission orbit --no-pitot --set orbit_time_s=300 "
+     "--fail motor@40", {"motor_off": True}),
+    # ---- visual-inertial navigation (simulated Pi, sim/vio_sim.py) ----
+    # Navigation error is measured in the flight software's heading frame.
+    ("vio_circuit_wind4", "--mission circuit --vio --wind 4 --wind-dir 30", {"nav_max": 40.0}),
+    ("vio_long_legs_wind3", "--mission circuit --vio --wind 3 --wind-dir 90 --set cruise_time_s=60",
+     {"nav_max": 60.0}),
+    ("vio_no_compass", "--mission circuit --vio --no-mag --wind 3", {"nav_max": 40.0}),
+    ("vio_lost_15s", "--mission circuit --vio --fail vio@25", {"nav_max": 60.0}),
+    ("pi_dies_in_flight", "--mission circuit --vio --fail pi@25", {}),
+    # No barometer at all: VIO supplies the height, take-off to landing.
+    ("vio_height_no_baro", "--mission circuit --vio --set vio_enable=2 --fail baro@0 --fail pitot@0",
+     {"nav_max": 40.0}),
+    ("both_baros_fail_vio", "--mission orbit --vio --fail baro@30 --fail pitot@30", {}),
+    # Radio link to the ground dongle (docs/radio-link.md), no pitot (the
+    # airspeed comes from the thrust-drag model). Flown out by hand until the
+    # link drops: LNKWAIT climbs and heads home, then orbits and lands.
+    # All radio runs sit 26 s longer on the ground before arming (as a real
+    # plane does): the ground ring to the dongle, which the plane finds on
+    # every flight.
+    # No VIO, no pitot, flown ~450 m out: dead reckoning plus signal-strength
+    # ranges bring it back to within a few hundred metres (over seeds 40-44:
+    # 117-389 m now, 13-491 m before the dongle was found every flight), not
+    # onto the runway.
+    # The pilot takes over at the end of the climb (38 s), before any search
+    # or orbit: where the plane is when the stretch starts changed the
+    # result more than the recovery itself did (the old code with the orbit
+    # at 18 deg instead of 20 landed 89-542 m over six seeds). Judged on the
+    # median of six.
+    ("radio_flyaway_link_lost", "--mission orbit --radio --no-pitot --arm-at 30 --manual 38-63 "
+     "--wind 2 --duration 273", {"phase": "LNKWAIT", "seeds": 6, "home_within_median": 400.0, "radial_median": 150.0}),
+    # A random pilot (banks, climbs, dives, often far out) for a minute, no
+    # VIO, no pitot: FTM close in, RSSI further out keep the distance from
+    # home within a fraction of it (one ground antenna gives no bearing).
+    ("radio_random_pilot", "--mission orbit --radio --no-pitot --rssi-p0 -30 --arm-at 30 "
+     "--manual 46-106 --pilot random --wind 3 --duration 286", {"radial": 60.0}),
+    ("radio_random_pilot_vio", "--mission orbit --radio --vio --no-pitot --rssi-p0 -30 --arm-at 30 "
+     "--manual 46-106 --pilot random --wind 3 --duration 286",
+     # Over 8 seeds: a random pilot makes any single flight a coin toss (a
+     # range alone cannot correct a bearing error), so judge the median and
+     # the worst flight.
+     # (16 seeds: at 8 the median moved from 18 to 47 m with nothing but
+     # the shape of the orbit before the pilot took over.)
+     # (32 seeds since 40 MHz was parked, Dec 19: at 20 MHz three sets of 16
+     # gave medians of 26, 30 and 10 m, and CI's set 37-40 m; 48 flights
+     # pooled: 24 m at 20 MHz, 14.5 m at 40 MHz.)
+     {"seeds": 32, "radial_median": 40.0, "radial_worst": 150.0}),
+    # The ground station's frames stop during a random-pilot segment (the
+    # laptop dies, not the radio): the same climb-and-home step.
+    ("radio_rc_lost_random_pilot", "--mission orbit --radio --no-pitot --rssi-p0 -30 --arm-at 30 "
+     "--manual 46-86 --pilot random --fail rc@71 --duration 246", {"phase": "LNKWAIT"}),
+    # The dongle 75 m from the take-off point (the plane is not told): found
+    # in flight, the circuit and the landing as usual.
+    ("radio_dongle_offset_vio", "--mission orbit --radio --vio --no-pitot --rssi-p0 -30 --arm-at 30 "
+     "--dongle=-60,45 --duration 330", {}),
+    # Geofence 150 m from the take-off point: a random pilot flying out is
+    # taken over and brought back inside, then the hand-off orbit and landing.
+    ("fence_hand_flown", "--mission orbit --radio --vio --no-pitot --rssi-p0 -30 --arm-at 30 "
+     "--manual 46-140 --pilot random --set fence_r_m=150 --duration 320",
+     {"event": "GEOFENCE", "max_dist": 300.0}),
+    # Radio-range geofence (FTM to the dongle, no position needed).
+    ("fence_radio_range", "--mission orbit --radio --no-pitot --rssi-p0 -30 --arm-at 30 "
+     "--manual 46-140 --pilot random --set fence_range_m=120 --duration 320",
+     {"event": "GEOFENCE"}),
+    # Auto circuit with the radio but no VIO or pitot: nothing to break.
+    ("radio_circuit_no_pitot", "--mission circuit --radio --no-pitot --arm-at 30 --wind 3", {}),
+    # VIO required (vio_enable 2) but no Pi answering: never arms.
+    ("vio_required_no_pi", "--mission circuit --set vio_enable=2 --duration 20",
+     {"need_complete": False, "refused": True}),
 ]
 
 
 def _run_one(job):
     name, argline, crit, seed = job
-    args = sil.build_parser().parse_args(argline.split() + [
-        "--seed", str(seed), "--name", name])
+    args = sil.finish_args(sil.build_parser().parse_args(argline.split() + [
+        "--seed", str(seed), "--name", name]))
     args.manual_windows = [tuple(map(float, w.split("-"))) for w in args.manual]
     args.glitch_windows = [tuple(map(float, w.split("-"))) for w in args.glitch]
     if args.manual_windows:
         args.rc = True
     result, _, events = sil.run(args)
     need_complete = crit.get("need_complete", True)
-    max_sink = crit.get("max_sink", args.max_sink)
+    max_sink = crit.get("max_sink", MAX_SINK)
     problems = []
     if need_complete and not result["completed"]:
         problems.append("mission did not complete")
-    if result["crashed"] and not (
+    if result["crashed"] and not crit.get("allow_crash") and not (
             "hard landing" in result["crashed"] and not need_complete):
         problems.append(result["crashed"])
     sink = result["touchdown_sink_mps"]
@@ -71,6 +175,39 @@ def _run_one(job):
         problems.append(f"touchdown sink {-sink:.2f} m/s > {max_sink}")
     if result["max_roll_est_err_deg"] > 15.0:
         problems.append(f"roll estimate error {result['max_roll_est_err_deg']:.1f} deg")
+    if crit.get("motor_off"):
+        thr = result["motor_off_max_throttle"]
+        if thr is None:
+            problems.append("no motor-off event")
+        elif thr > 0.0:
+            problems.append(f"motor ran after motor off (throttle {thr:.2f})")
+    if crit.get("belly") and not result["belly_landing"]:
+        problems.append("expected a belly landing")
+    if "nav_max" in crit:
+        e = result.get("nav_max_err_m")
+        if e is None:
+            problems.append("no VIO navigation in flight")
+        elif e > crit["nav_max"]:
+            problems.append(f"navigation error {e:.1f} m > {crit['nav_max']}")
+    if crit.get("refused"):
+        if result["max_alt_m"] > 1.0 or not any("arming refused" in ev[2] for ev in events):
+            problems.append("expected arming to be refused")
+    if "radial" in crit:
+        e = result.get("nav_radial_excess_m")
+        if e is None or e > crit["radial"]:
+            problems.append(f"distance-from-home error {e:.0f} m beyond 25% of the distance > {crit['radial']}")
+    if "event" in crit and not any(crit["event"] in ev[2] for ev in events):
+        problems.append(f"no '{crit['event']}' event")
+    if "max_dist" in crit and (result.get("max_dist_m") or 0.0) > crit["max_dist"]:
+        problems.append(f"flew {result.get('max_dist_m'):.0f} m from the take-off point (> {crit['max_dist']})")
+    if "phase" in crit and crit["phase"] not in result.get("phases_seen", []):
+        problems.append(f"never entered {crit['phase']}")
+    if "home_within" in crit:
+        d = result.get("landing_distance_from_start_m")
+        if d is None or d > crit["home_within"]:
+            problems.append(f"landed {d} m from the take-off point (> {crit['home_within']})")
+    if crit.get("stay_down") and result["max_alt_m"] > 1.0:
+        problems.append(f"left the ground ({result['max_alt_m']:.1f} m) after the motor failed")
     return name, problems, result
 
 
@@ -82,10 +219,22 @@ def random_scenarios(n, seed):
         wind = round(rng.uniform(0, 4), 1)
         wdir = round(rng.uniform(-60, 60))  # mostly into the runway
         turb = rng.choice([0, 0, 1, 2])
-        extra = rng.choice(["", "", "--airspeed", "--no-rangefinder"])
+        mass = round(rng.uniform(1.0, 1.25), 3)   # the v1 plane as it may weigh
+        cg = round(rng.uniform(-0.006, 0.006), 4) if mass > 1.05 else 0.0
+        extra = rng.choice(["", "", "--no-pitot", "--no-rangefinder", "--rangefinder tfluna"])
+        if rng.random() < 0.3:
+            # A hand-flown stretch by a random pilot over the radio link,
+            # sometimes with a fault in the middle of it.
+            a = rng.randint(18, 30)
+            b = a + rng.randint(20, 60)
+            fault = rng.choice(["", "", f"--fail rc@{(a + b) // 2 + 26}", f"--fail pitot@{a + 31}",
+                                f"--fail baro@{a + 31}", "--vio"])
+            # (26 s longer on the ground first: the ring to the dongle)
+            extra += (f" --radio --rssi-p0 {rng.choice([-30, -35, -40])} --arm-at 30 --manual {a + 26}-{b + 26} "
+                      f"--pilot random {fault} --duration 326")
         out.append((f"mc{i:03d}_{mission}",
                     f"--mission {mission} --wind {wind} --wind-dir {wdir} "
-                    f"--turbulence {turb} {extra}".strip(), {}))
+                    f"--turbulence {turb} --mass {mass} --cg-shift {cg} {extra}".strip(), {}))
     return out
 
 
@@ -95,21 +244,63 @@ def main():
     ap.add_argument("--monte-carlo", type=int, default=20)
     ap.add_argument("--jobs", type=int, default=max(1, mp.cpu_count() - 1))
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--only", default="", help="run only the named scenarios whose name contains this")
     a = ap.parse_args()
 
     scen = list(SCENARIOS)
     if not a.quick:
         scen += random_scenarios(a.monte_carlo, a.seed)
-    jobs = [(n, s, c, a.seed + i) for i, (n, s, c) in enumerate(scen)]
+    jobs = []
+    for i, (n, s, c) in enumerate(scen):
+        if a.only not in n:
+            continue
+        for k in range(c.get("seeds", 1)):
+            jobs.append((n, s, c, a.seed + i + 1000 * k))
     with mp.Pool(a.jobs) as pool:
-        results = pool.map(_run_one, jobs)
+        flights = pool.map(_run_one, jobs)
+
+    # Scenarios flown over several seeds: every flight must pass its own
+    # checks; the home-distance error is judged on the median and the worst.
+    crit_of = {n: c for n, _, c in scen}
+    results, groups = [], {}
+    for name, problems, r in flights:
+        if crit_of[name].get("seeds", 1) > 1:
+            groups.setdefault(name, []).append((problems, r))
+        else:
+            results.append((name, problems, r))
+    for name, runs in groups.items():
+        c = crit_of[name]
+        problems = [f"seed {k + 1}: {p}" for k, (ps, _) in enumerate(runs) for p in ps]
+        def median(xs):
+            xs = sorted(xs)
+            return xs[len(xs) // 2] if len(xs) % 2 else 0.5 * (xs[len(xs) // 2 - 1] + xs[len(xs) // 2])
+        ex = sorted((r.get("nav_radial_excess_m") if r.get("nav_radial_excess_m") is not None else 1e9) for _, r in runs)
+        med, worst = median(ex), ex[-1]
+        summary = f"{len(runs)} seeds, home error median {med:.0f} m, worst {worst:.0f} m"
+        if "radial_median" in c and med > c["radial_median"]:
+            problems.append(f"distance-from-home error median {med:.0f} m > {c['radial_median']}")
+        if "radial_worst" in c and worst > c["radial_worst"]:
+            problems.append(f"distance-from-home error worst {worst:.0f} m > {c['radial_worst']}")
+        if "home_within_median" in c:
+            land = [r.get("landing_distance_from_start_m") if r.get("landing_distance_from_start_m") is not None
+                    else 1e9 for _, r in runs]
+            lm = median(land)
+            summary = (f"{len(runs)} seeds, landed median {lm:.0f} m (range {min(land):.0f}-{max(land):.0f} m), "
+                       f"home error median {med:.0f} m")
+            if lm > c["home_within_median"]:
+                problems.append(f"landed median {lm:.0f} m from the take-off point > {c['home_within_median']}")
+        r0 = dict(runs[0][1])
+        r0["_seeds"] = summary
+        results.append((name, problems, r0))
 
     fails = 0
     for name, problems, r in results:
         sink = r["touchdown_sink_mps"]
-        info = (f"alt {r['max_alt_m']:5.1f} m  sink {(-sink if sink else 0):4.2f} m/s"
+        info = (f"{r['mass_kg']:.2f} kg  alt {r['max_alt_m']:5.1f} m  sink {(-sink if sink else 0):4.2f} m/s"
                 f"  dist {r['landing_distance_from_start_m']:6.1f} m"
                 f"  roll-est-err {r['max_roll_est_err_deg']:4.1f} deg")
+        if "_seeds" in r:
+            info = r["_seeds"]
         if problems:
             fails += 1
             print(f"FAIL {name:28s} {info}  <- {'; '.join(problems)}")

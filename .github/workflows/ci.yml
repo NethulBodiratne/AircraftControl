@@ -18,8 +18,39 @@ jobs:
         run: cmake -S . -B build && cmake --build build -j
       - name: Unit tests
         run: ctest --test-dir build --output-on-failure
+      - name: Telemetry protocol (firmware C++ vs ground station Python)
+        run: python3 tests/test_protocol.py
+      - name: Ground station hands every frame to the browser
+        run: |
+          pip install -r ground/requirements.txt
+          python3 tests/test_gcs_server.py
       - name: Flight regression (fixed scenarios + 20 random)
         run: python3 sim/regression.py --monte-carlo 20
+      - name: Cold starts (the dongle somewhere new each flight; median of 5)
+        run: python3 sim/coldstart.py --flights 5 --no-baseline --median
+      - name: Ground-station link against the simulator
+        run: python3 tests/test_gcs_link.py
+      - name: Browser simulator (flight core compiled to WebAssembly)
+        run: |
+          sudo apt-get install -y clang lld
+          sim/wasm/build.sh
+          node tests/test_browser_sim.js
+
+  pi-vio:
+    # The Pi program (pi/vio). Basalt is too heavy for CI; the program is
+    # built with libcamera (camera code compiled, no camera present) and
+    # without Basalt, and its unit and link tests run.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libcamera headers
+        run: sudo apt-get update && sudo apt-get install -y libcamera-dev
+      - name: Build
+        run: cmake -S pi/vio -B pi/vio/build && cmake --build pi/vio/build -j
+      - name: Tests (clock sync, blade mask, exposure, recorder, link over a pty)
+        run: ctest --test-dir pi/vio/build --output-on-failure
+      - name: Shell scripts parse
+        run: for f in pi/vio/scripts/*.sh; do sh -n "$f"; done
 
   firmware:
     runs-on: ubuntu-latest
@@ -29,6 +60,8 @@ jobs:
         fqbn:
           - esp32:esp32:nano_nora
           - esp32:esp32:XIAO_ESP32S3
+          # ESP32-S3-DevKitC-1 N16R8: the v1 profile (DEVKITC1_V1) by default
+          - esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M
           - esp32:esp32:esp32
           - arduino:avr:mega
     steps:
@@ -40,5 +73,68 @@ jobs:
           arduino-cli config set board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core update-index
           arduino-cli core install "$(echo '${{ matrix.fqbn }}' | cut -d: -f1-2)"
-      - name: Compile
+      # On the Nano ESP32 the default build IS the flying configuration
+      # (NANO_ESP32_V1: Wi-Fi, Pi switch on D2, gear, boom compass on Wire1).
+      - name: Compile (default; on the Nano ESP32 the v1 aircraft profile)
         run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} firmware/AircraftControl
+      # The ESP32 has no double-precision hardware: fail on any float silently
+      # widened to double in our own code (core/ and link/ are also checked
+      # with -Wdouble-promotion in the host build).
+      - name: Double-promotion check (Nano ESP32)
+        if: matrix.fqbn == 'esp32:esp32:nano_nora'
+        run: |
+          arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-Wdouble-promotion" firmware/AircraftControl 2>&1 | tee build.log
+          grep -E "sketch/.*Wdouble-promotion" build.log | sed -E 's#.*sketch/##' | sort -u > promo.txt || true
+          echo "double promotions in firmware sources: $(wc -l < promo.txt)"; cat promo.txt
+          test ! -s promo.txt
+      # -Os (Arduino's default) vs -O2: program size against the 3 MB app
+      # partition, and the RAM sections. Which one flies is decided by the
+      # board's own "loop max" (docs/performance.md); this only reports the cost.
+      - name: Size report, -Os vs -O2 (Nano ESP32)
+        if: matrix.fqbn == 'esp32:esp32:nano_nora'
+        run: |
+          for o in Os O2; do
+            arduino-cli compile -b ${{ matrix.fqbn }} --build-property "compiler.optimization_flags=-$o" --output-dir out_$o firmware/AircraftControl > /dev/null
+          done
+          SIZE=$(ls ~/.arduino15/packages/esp32/tools/esp-x32/*/bin/xtensa-esp32s3-elf-size | head -1)
+          echo "| build | flash code+data (bytes) | IRAM | DRAM | of 3 MB app partition |" >> $GITHUB_STEP_SUMMARY
+          echo "|---|---|---|---|---|" >> $GITHUB_STEP_SUMMARY
+          for o in Os O2; do
+            elf=$(ls out_$o/*.elf)
+            bin=$(ls out_$o/*.ino.bin)
+            flash=$(stat -c %s "$bin")
+            iram=$($SIZE -A "$elf" | awk '/^\.iram0\.(text|vectors)/{s+=$2} END{print s}')
+            dram=$($SIZE -A "$elf" | awk '/^\.dram0\.(data|bss)/{s+=$2} END{print s}')
+            pct=$(awk -v f=$flash 'BEGIN{printf "%.1f %%", 100*f/3145728}')
+            echo "-$o: image $flash bytes ($pct of the app partition), IRAM $iram, DRAM $dram"
+            echo "| -$o | $flash | $iram | $dram | $pct |" >> $GITHUB_STEP_SUMMARY
+          done
+      - name: Compile the bare bench board (no v1 profile)
+        if: matrix.fqbn == 'esp32:esp32:nano_nora'
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DNANO_ESP32_V1=0" firmware/AircraftControl
+      # The radio UART uses the Nano's D0/D1, which are the mission switch and
+      # the gear servo: the pin check refuses that unless both are moved off.
+      - name: Compile the DevKitC-1 bare bench board (no v1 profile)
+        if: startsWith(matrix.fqbn, 'esp32:esp32:esp32s3')
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DDEVKITC1_V1=0" firmware/AircraftControl
+      # (Not the DevKitC-1: all its clean pins are in use, so it has no radio UART.)
+      - name: Compile with the telemetry radio link (TELEM_UART 1)
+        if: matrix.fqbn != 'esp32:esp32:XIAO_ESP32S3' && matrix.fqbn != 'esp32:esp32:nano_nora' && !startsWith(matrix.fqbn, 'esp32:esp32:esp32s3')
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DTELEM_UART=1" firmware/AircraftControl
+      - name: Compile the Nano ESP32 with the telemetry radio (gear and mission bit 2 off)
+        if: matrix.fqbn == 'esp32:esp32:nano_nora'
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DNANO_ESP32_V1=0 -DTELEM_UART=1 -DPIN_GEAR_SERVO=-1 -DPIN_GEAR_FB=-1 -DPIN_MISSION_2=-1" firmware/AircraftControl
+      - name: Compile with Wi-Fi telemetry (TELEM_UART 2, ESP32 only)
+        if: startsWith(matrix.fqbn, 'esp32:')
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DTELEM_UART=2" firmware/AircraftControl
+      # Radio link to the ground dongle (docs/radio-link.md): link tiers,
+      # long-range mode, ESP-NOW and FTM. The S3 and the Nano ESP32 (also an
+      # S3) have FTM; the classic ESP32 builds the RSSI-only variant.
+      - name: Compile with the ground dongle link (GS_DONGLE 1, ESP32 only)
+        if: startsWith(matrix.fqbn, 'esp32:')
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DTELEM_UART=2 -DGS_DONGLE=1" firmware/AircraftControl
+      - name: Compile the ground dongle and the FTM bench sketch (ESP32-S3)
+        if: matrix.fqbn == 'esp32:esp32:XIAO_ESP32S3'
+        run: |
+          arduino-cli compile --warnings default -b ${{ matrix.fqbn }} firmware/Dongle
+          arduino-cli compile --warnings default -b ${{ matrix.fqbn }} firmware/FtmBench

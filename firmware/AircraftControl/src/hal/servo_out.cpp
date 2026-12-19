@@ -30,6 +30,19 @@ void ServoOut::begin(const int8_t pins[kMaxServos],
   }
 }
 
+void ServoOut::attach(uint8_t ch, int8_t pin, uint16_t us) {
+  if (ch >= kMaxServos || pin < 0 || pins_[ch] >= 0) return;
+  pins_[ch] = pin;
+  us_[ch] = us;
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcAttach(pin, kFreq, kBits);
+#else
+  ledcSetup(ch, kFreq, kBits);
+  ledcAttachPin(pin, ch);
+#endif
+  write(ch, us);
+}
+
 void ServoOut::write(uint8_t ch, uint16_t us) {
   if (ch >= kMaxServos || pins_[ch] < 0) return;
   us_[ch] = us;
@@ -37,6 +50,27 @@ void ServoOut::write(uint8_t ch, uint16_t us) {
   ledcWrite(pins_[ch], usToDuty(us));
 #else
   ledcWrite(ch, usToDuty(us));
+#endif
+}
+
+void SingleServo::begin(int8_t pin, uint16_t initialUs) {
+  pin_ = pin;
+  if (pin_ < 0) return;
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcAttach(pin_, kFreq, kBits);
+#else
+  ledcSetup(7, kFreq, kBits);  // channel 7: clear of the main outputs (0-4)
+  ledcAttachPin(pin_, 7);
+#endif
+  write(initialUs);
+}
+
+void SingleServo::write(uint16_t us) {
+  if (pin_ < 0) return;
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcWrite(pin_, usToDuty(us));
+#else
+  ledcWrite(7, usToDuty(us));
 #endif
 }
 
@@ -96,6 +130,17 @@ void ServoOut::begin(const int8_t pins[kMaxServos],
   interrupts();
 }
 
+void ServoOut::attach(uint8_t ch, int8_t pin, uint16_t us) {
+  if (ch >= kMaxServos || pin < 0 || pins_[ch] >= 0) return;
+  pinMode(pin, OUTPUT);
+  digitalWrite(pin, LOW);
+  write(ch, us);
+  noInterrupts();
+  pins_[ch] = pin;
+  gPins[ch] = pin;
+  interrupts();
+}
+
 void ServoOut::write(uint8_t ch, uint16_t us) {
   if (ch >= kMaxServos) return;
   if (us < 800) us = 800;
@@ -126,6 +171,14 @@ void ServoOut::begin(const int8_t pins[kMaxServos],
     gServo[i].attach(pins_[i], 800, 2200);
     gServo[i].writeMicroseconds(initialUs[i]);
   }
+}
+
+void ServoOut::attach(uint8_t ch, int8_t pin, uint16_t us) {
+  if (ch >= kMaxServos || pin < 0 || pins_[ch] >= 0) return;
+  pins_[ch] = pin;
+  us_[ch] = us;
+  gServo[ch].attach(pin, 800, 2200);
+  gServo[ch].writeMicroseconds(us);
 }
 
 void ServoOut::write(uint8_t ch, uint16_t us) {

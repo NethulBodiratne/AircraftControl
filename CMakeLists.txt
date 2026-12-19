@@ -10,7 +10,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 set(FW_SRC ${CMAKE_SOURCE_DIR}/firmware/AircraftControl/src)
-file(GLOB CORE_SOURCES ${FW_SRC}/core/*.cpp)
+file(GLOB CORE_SOURCES ${FW_SRC}/core/*.cpp ${FW_SRC}/link/*.cpp)
 
 if(MSVC)
   set(WARN /W4)
@@ -39,3 +39,14 @@ add_executable(core_tests tests/test_main.cpp)
 target_link_libraries(core_tests PRIVATE flightcore)
 target_compile_options(core_tests PRIVATE ${WARN})
 add_test(NAME core_tests COMMAND core_tests)
+
+# Prints sample telemetry frames; tests/test_protocol.py checks that the
+# Python ground station decodes exactly what the firmware encodes.
+add_executable(telemetry_sample tests/telemetry_sample.cpp)
+target_link_libraries(telemetry_sample PRIVATE flightcore)
+target_compile_options(telemetry_sample PRIVATE ${WARN})
+
+# Replay profiler (tests/profile): times the flight core on a recorded flight.
+add_executable(profile_replay tests/profile/profile_replay.cpp sim/native/sil_api.cpp)
+target_link_libraries(profile_replay PRIVATE flightcore)
+target_include_directories(profile_replay PRIVATE ${FW_SRC} sim/native)

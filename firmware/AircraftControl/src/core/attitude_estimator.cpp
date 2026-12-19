@@ -129,4 +129,26 @@ void AttitudeEstimator::updateEuler() {
                 1.0f - 2.0f * (q2_ * q2_ + q3_ * q3_));
 }
 
+// Pre-multiply by a rotation about NED z: q' = qz(angle) * q.
+void AttitudeEstimator::rotateYaw(float angle) {
+  const float c = cosf(0.5f * angle), z = sinf(0.5f * angle);
+  const float a0 = q0_, a1 = q1_, a2 = q2_, a3 = q3_;
+  q0_ = c * a0 - z * a3;
+  q1_ = c * a1 - z * a2;
+  q2_ = c * a2 + z * a1;
+  q3_ = c * a3 + z * a0;
+  const float n = sqrtf(q0_ * q0_ + q1_ * q1_ + q2_ * q2_ + q3_ * q3_);
+  if (n > 1e-6f) { q0_ /= n; q1_ /= n; q2_ /= n; q3_ /= n; }
+  updateEuler();
+}
+
+void AttitudeEstimator::correctYaw(float heading, float rate, float dt) {
+  const float err = wrapPi(heading - yaw_);
+  rotateYaw(err * clampf(rate * dt, 0.0f, 1.0f));  // time constant 1/rate
+}
+
+void AttitudeEstimator::snapYaw(float heading) {
+  rotateYaw(wrapPi(heading - yaw_));
+}
+
 }  // namespace fc
