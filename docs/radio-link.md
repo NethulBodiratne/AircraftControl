@@ -366,7 +366,7 @@ restores the immediate landing.
 | `dl_fit_sd_m`, `dl_fit_frac`, `dl_fit_mirror` | 5, 0.05, 25 | the fit lock's limits: error (m, or fraction of the range), mirror Δχ² |
 | `orbit_r_m` | 50 | orbit radius beside the located dongle (or the take-off point), on the circuit side |
 | `search_alt_m` | 0 | lowest height for the search and the orbit's circles (0 = `target_alt_m`); set above the trees where there are some |
-| `radio_bw` | 1 | 0 = 20 MHz only, 1 = 40 MHz on a strong link when FTM is no worse there, 2 = 40 MHz whenever the link allows |
+| `radio_bw` | 0 | 0 = 20 MHz only (default since Dec 19: 40 MHz parked, see deferred.md), 1 = 40 MHz on a strong link when FTM is no worse there, 2 = 40 MHz whenever the link allows |
 | `ftm_off20_m`, `ftm_off40_m` | 0, 0 | FTM offset per width (bench; subtracted) |
 | `ftm_sd20_m`, `ftm_sd40_m` | 1.5, 1.5 | FTM error floor per width (bench) |
 | `rssi_p0_dbm`, `rssi_exp` | −40, 2.2 | signal at 1 m and path-loss exponent (calibrate on the bench) |

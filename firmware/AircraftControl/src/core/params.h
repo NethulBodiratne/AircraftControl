@@ -217,7 +217,7 @@
   X(dl_fit_mirror, 25.0f, 1.0f, 999.0f, "ring fit lock: chi-square the mirror image must add (999 = only when both fits meet)") \
   X(rssi_bank, 0.0f, 0.0f, 2.0f, "Experiment (A/B test): signal strength in the dongle search. 0 = a capped nudge every 2 s, 1 = every range (capped), 2 = every range, full weight") \
   X(nav_exp, 0.0f, 0.0f, 7.0f, "Experiment (A/B test), add: 1 = distrust the airspeed model while manoeuvring, 2 = floors on VIO scale (3 %) and heading offset (2 deg), 4 = ranges correct the VIO scale once located") \
-  X(radio_bw, 1.0f, 0.0f, 2.0f, "dongle link channel width: 0 = 20 MHz only, 1 = 40 MHz when the link is strong and FTM is no worse, 2 = 40 MHz whenever the link allows") \
+  X(radio_bw, 0.0f, 0.0f, 2.0f, "dongle link channel width: 0 = 20 MHz only, 1 = 40 MHz when the link is strong and FTM is no worse, 2 = 40 MHz whenever the link allows") \
   X(ftm_off20_m, 0.0f, -10.0f, 10.0f, "FTM range offset at 20 MHz (bench calibration: subtracted)") \
   X(ftm_off40_m, 0.0f, -10.0f, 10.0f, "FTM range offset at 40 MHz (bench calibration: subtracted)") \
   X(ftm_sd20_m, 1.5f, 0.3f, 10.0f, "FTM range error floor at 20 MHz (reflections, calibration), m") \

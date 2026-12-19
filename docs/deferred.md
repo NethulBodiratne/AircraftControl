@@ -109,3 +109,10 @@ to be found.
   orbit mission in `multipath` and `bw40_ftm_worse`, one propeller strike
   with the random pilot). `python3 sim/coldstart.py --flights 20
   --no-baseline` reproduces it.
+
+* **40 MHz parked (Dec 19)**: `radio_bw` now defaults to 0 (20 MHz only). The
+  code stays (set `radio_bw` 1 or 2 to try it). Before turning it back on, fix
+  the issues in the power and radio-link audit: the `$BW` request lost in
+  batched UDP, the FTM spread that includes the plane's motion, per-width
+  statistics that never reset, and the dongle's untracked fall-back to 20 MHz;
+  then run the bench switching and 40 MHz jitter tests.

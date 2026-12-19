@@ -51,8 +51,8 @@ SCENARIOS = [
     # no VIO: the plane's own position drifts ~60 m from take-off in 30 s, so the dongle's place in take-off
     # coordinates mostly measures that drift; homing uses the position relative to the dongle, judged here
     ("no_vio", "", {"rel_med": 40}),
-    ("bw40_strong_link", "--vio --rssi-p0 -22", {"lock": 60, "dl_err": 15, "rel_med": 15, "bw_up": True, "dmax": 40}),
-    ("bw40_ftm_worse", "--vio --rssi-p0 -22 --ftm40-gain 1.8 --bias40 1.5",
+    ("bw40_strong_link", "--vio --rssi-p0 -22 --set radio_bw=1", {"lock": 60, "dl_err": 15, "rel_med": 15, "bw_up": True, "dmax": 40}),
+    ("bw40_ftm_worse", "--vio --rssi-p0 -22 --set radio_bw=1 --ftm40-gain 1.8 --bias40 1.5",
      {"lock": 60, "dl_err": 15, "rel_med": 15, "bw_trial": True, "dmax": 40}),
     # Hand-flown with a random pilot, then the ground station dies (laptop):
     # LNKWAIT climbs and heads for the take-off point whatever the dongle's
