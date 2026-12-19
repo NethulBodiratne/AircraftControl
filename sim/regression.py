@@ -124,7 +124,10 @@ SCENARIOS = [
      # the worst flight.
      # (16 seeds: at 8 the median moved from 18 to 47 m with nothing but
      # the shape of the orbit before the pilot took over.)
-     {"seeds": 16, "radial_median": 40.0, "radial_worst": 150.0}),
+     # (32 seeds since 40 MHz was parked, Dec 19: at 20 MHz three sets of 16
+     # gave medians of 26, 30 and 10 m, and CI's set 37-40 m; 48 flights
+     # pooled: 24 m at 20 MHz, 14.5 m at 40 MHz.)
+     {"seeds": 32, "radial_median": 40.0, "radial_worst": 150.0}),
     # The ground station's frames stop during a random-pilot segment (the
     # laptop dies, not the radio): the same climb-and-home step.
     ("radio_rc_lost_random_pilot", "--mission orbit --radio --no-pitot --rssi-p0 -30 --arm-at 30 "
