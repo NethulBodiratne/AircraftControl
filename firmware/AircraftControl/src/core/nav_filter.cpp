@@ -124,6 +124,13 @@ void NavFilter::reset() {
   // while the plane sits disarmed, and is cleared when the plane moves.
   loc_.reset();
   fit_.reset();
+  fitPN_ = fitPE_ = fitHoriz_ = 0.0f;
+  fitDisMs_ = 0;
+  fitReopens_ = 0;
+  out_.fitOk = 0;
+  out_.fitLocked = 0;
+  out_.fitCheck = 0;
+  out_.fitReopens = 0;
   dlState_ = DL_NONE;
   r0_ = sd0_ = 0.0f;
   softMs_ = 0;
@@ -692,6 +699,17 @@ uint8_t NavFilter::processRange(const RangeMeas& r, const NavInputs& in, float* 
     return REC_REJECTED;
   }
   if (r.kind == 1) {
+    // The re-check fit (VIO only: without VIO the path itself is what drifts).
+    {
+      const uint32_t nowMs = in.nowUs / 1000u;
+      if (in.dlFit >= 1 && !besideLock_ && lastVioMs_ != kNever && nowMs - lastVioMs_ < 2000u) {
+        const float pathVar = sqf(0.015f * sqrtf(pN * pN + pE * pE));
+        ringFitStep(in, r.t_us * 1e-6f, pN, pE, dz, r.range,
+                    sqrtf(sqf(ftmSd(r, dz)) + 0.5f * (P_[PN][PN] + P_[PE][PE]) + pathVar),
+                    sqrtf(maxf(sqf(r.range) - dz * dz, 0.0f)));
+        if (dlState_ != DL_LOCKED) return REC_USED;  // the re-check re-opened the lock
+      }
+    }
     z[0] = r.range;
     hx[0] = rs;
     H[0][PN] = dN / rs;
@@ -813,12 +831,44 @@ uint8_t NavFilter::processRange(const RangeMeas& r, const NavInputs& in, float* 
 // ruled out by dl_fit_mirror, residuals consistent (chi2/dof <= 3), and the
 // leading cluster (>= 60 % of the weight) within the fit's 3 sigma + 5 m.
 // The lock itself is the leading cluster's, as with the usual rule.
+// After the lock (with VIO) the fit goes on with fresh rings, starting
+// from the located dongle: a re-check. A fit that passes the same tests but
+// lies more than its 3 sigma + 10 m from the located dongle for 10 s in a
+// row (dl_fit 2) re-opens the lock.
+// The solve is split over two control cycles (~1 ms each on the ESP32-S3
+// with 40 rings): begin() here, finish() at the start of the next step().
 void NavFilter::ringFitStep(const NavInputs& in, float tS, float pN, float pE, float dz, float range, float sd,
-                            float horiz, bool vioNow) {
+                            float horiz) {
+  if (fit_.pending()) {
+    // Two FTM ranges in one cycle (rare): finish the first now.
+    const uint8_t st = dlState_;
+    ringFitFinish(in);
+    if (dlState_ != st) return;
+  }
   fit_.add(tS, pN, pE, dz, range, sd);
-  const DongleLocator::Summary s = loc_.summary();
-  const RingFit::Result f = fit_.solve(s.mN, s.mE);
-  if (!f.ok) return;
+  fitPN_ = pN;
+  fitPE_ = pE;
+  fitHoriz_ = horiz;
+  if (dlState_ == DL_LOCKED) {
+    fit_.begin(x_[AN], x_[AE]);
+  } else {
+    const DongleLocator::Summary s = loc_.summary();
+    fit_.begin(s.mN, s.mE);
+  }
+}
+
+void NavFilter::ringFitFinish(const NavInputs& in) {
+  const RingFit::Result f = fit_.finish();
+  const uint32_t nowMs = in.nowUs / 1000u;
+  const bool vioNow = lastVioMs_ != kNever && nowMs - lastVioMs_ < 2000u;
+  const bool locked = dlState_ == DL_LOCKED;
+  if (!f.ok) {
+    if (locked) {
+      out_.fitCheck = 0;
+      fitDisMs_ = 0;
+    }
+    return;
+  }
   out_.fitOk = 1;
   out_.fitN = f.aN;
   out_.fitE = f.aE;
@@ -830,9 +880,32 @@ void NavFilter::ringFitStep(const NavInputs& in, float tS, float pN, float pE, f
   out_.fitBias = f.bias;
   out_.fitPathW = f.pathWidth;
   out_.fitUsed = f.used;
-  if (in.dlFit < 2 || !vioNow) return;
-  const float lim = maxf(in.dlFitSd, in.dlFitFrac * horiz);
-  if (f.sdMax > lim || f.mirror < in.dlFitMirror || f.chi2 > 3.0f * maxf(f.dof, 1.0f)) return;
+  const float lim = maxf(in.dlFitSd, in.dlFitFrac * fitHoriz_);
+  const bool good = f.sdMax <= lim && f.mirror >= in.dlFitMirror && f.chi2 <= 3.0f * maxf(f.dof, 1.0f);
+  if (locked) {
+    // The re-check.
+    if (!good || !vioNow) {
+      out_.fitCheck = 0;
+      fitDisMs_ = 0;
+      return;
+    }
+    const float d = sqrtf(sqf(f.aN - x_[AN]) + sqf(f.aE - x_[AE]));
+    if (d <= 3.0f * f.sdMax + 10.0f) {
+      out_.fitCheck = 1;
+      fitDisMs_ = 0;
+      return;
+    }
+    out_.fitCheck = 2;
+    if (fitDisMs_ == 0) fitDisMs_ = nowMs ? nowMs : 1;
+    if (in.dlFit >= 2 && !besideLock_ && nowMs - fitDisMs_ >= 10000u) {
+      if (fitReopens_ < 255) ++fitReopens_;
+      out_.fitReopens = fitReopens_;
+      reopenDongle(fitPN_, fitPE_, fitHoriz_, nowMs);
+    }
+    return;
+  }
+  if (in.dlFit < 2 || !vioNow || !good) return;
+  const DongleLocator::Summary s = loc_.summary();
   if (s.leadW < 0.6f) return;
   if (sqrtf(sqf(s.mN - f.aN) + sqf(s.mE - f.aE)) > 3.0f * f.sdMax + 5.0f) return;
   float m[4], C[4][4];
@@ -891,7 +964,7 @@ void NavFilter::bankRange(const RangeMeas& r, const NavInputs& in, float pN, flo
       return;
     }
     if (in.dlFit >= 1) ringFitStep(in, tS, pN, pE, dz, r.range, sqrtf(sqf(sdr) + 0.5f * f * (P_[PN][PN] + P_[PE][PE]) + pathVar),
-                                   horiz, vioNow);
+                                   horiz);
     return;
   }
   if (!loc_.seeded()) return;
@@ -960,6 +1033,8 @@ void NavFilter::lockDongle(const float m[4], const float C[4][4], float tau) {
     P_[PE][PE] += ppE;
   }
   dlState_ = DL_LOCKED;
+  fitDisMs_ = 0;
+  out_.fitCheck = 0;
   stage1Ms_ = 0;
   nisEw_ = 1.0f;
   sinceStage_ = 0;
@@ -973,6 +1048,9 @@ void NavFilter::lockDongle(const float m[4], const float C[4][4], float tau) {
 void NavFilter::reopenDongle(float pN, float pE, float horiz, uint32_t nowMs) {
   fit_.reset();
   out_.fitLocked = 0;
+  out_.fitOk = 0;
+  out_.fitCheck = 0;
+  fitDisMs_ = 0;
   (void)nowMs;
   const float oN = x_[AN], oE = x_[AE];
   const float oSd = sqrtf(P_[AN][AN] + P_[AE][AE]);
@@ -1201,6 +1279,8 @@ void NavFilter::step(const NavInputs& in) {
     fixPending_ = false;
     processFix(fixQ_, in);
   }
+  // The second half of a ring-fit solve begun in the previous cycle.
+  if (fit_.pending()) ringFitFinish(in);
   {
     const uint32_t nowMs = in.nowUs / 1000u;
     const bool ftmRecent = lastFtmMs_ != kNever && nowMs - lastFtmMs_ < 3000u;

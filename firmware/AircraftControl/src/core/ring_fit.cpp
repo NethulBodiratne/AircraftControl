@@ -90,8 +90,8 @@ float RingFit::fitFrom(const float x0[3], float x[3], float Ninv[3][3], int* use
   return chi2;
 }
 
-RingFit::Result RingFit::solve(float gN, float gE) const {
-  Result o;
+static RingFit::Result emptyResult(float gN, float gE) {
+  RingFit::Result o;
   o.ok = false;
   o.aN = gN;
   o.aE = gE;
@@ -104,7 +104,14 @@ RingFit::Result RingFit::solve(float gN, float gE) const {
   o.mirror = 0.0f;
   o.pathWidth = 0.0f;
   o.used = 0;
-  if (n_ < 6) return o;
+  return o;
+}
+
+bool RingFit::begin(float gN, float gE) {
+  pending_ = false;
+  gN_ = gN;
+  gE_ = gE;
+  if (n_ < 6) return false;
   // The path: mean and principal direction of the ring centres.
   float mN = 0.0f, mE = 0.0f;
   for (int k = 0; k < n_; ++k) {
@@ -124,29 +131,40 @@ RingFit::Result RingFit::solve(float gN, float gE) const {
   sNE /= n_;
   sEE /= n_;
   const float tr = sNN + sEE, disc = sqrtf(fmaxf(0.25f * (sNN - sEE) * (sNN - sEE) + sNE * sNE, 0.0f));
-  o.pathWidth = sqrtf(fmaxf(0.5f * tr - disc, 0.0f));
+  pathW_ = sqrtf(fmaxf(0.5f * tr - disc, 0.0f));
   const float th = 0.5f * atan2f(2.0f * sNE, sNN - sEE);  // along the path
   const float uN = cosf(th), uE = sinf(th);
   // The guess mirrored across the path's line.
   const float dN = gN - mN, dE = gE - mE;
   const float along = dN * uN + dE * uE;
   const float pN = along * uN, pE = along * uE;
+  x0b_[0] = mN + pN - (dN - pN);
+  x0b_[1] = mE + pE - (dE - pE);
+  x0b_[2] = 0.0f;
   const float x0a[3] = {gN, gE, 0.0f};
-  const float x0b[3] = {mN + pN - (dN - pN), mE + pE - (dE - pE), 0.0f};
-  float xa[3], xb[3], Na[3][3], Nb[3][3];
-  int ua = 0, ub = 0;
-  const float ca = fitFrom(x0a, xa, Na, &ua);
-  const float cb = fitFrom(x0b, xb, Nb, &ub);
-  const bool aBest = ca <= cb;
-  const float* x = aBest ? xa : xb;
-  const float (*Ni)[3] = aBest ? Na : Nb;
-  const float cBest = aBest ? ca : cb, cOther = aBest ? cb : ca;
+  ca_ = fitFrom(x0a, xa_, Na_, &ua_);
+  pending_ = true;
+  return true;
+}
+
+RingFit::Result RingFit::finish() {
+  Result o = emptyResult(gN_, gE_);
+  if (!pending_) return o;
+  pending_ = false;
+  o.pathWidth = pathW_;
+  float xb[3], Nb[3][3];
+  int ub = 0;
+  const float cb = fitFrom(x0b_, xb, Nb, &ub);
+  const bool aBest = ca_ <= cb;
+  const float* x = aBest ? xa_ : xb;
+  const float (*Ni)[3] = aBest ? Na_ : Nb;
+  const float cBest = aBest ? ca_ : cb, cOther = aBest ? cb : ca_;
   if (cBest >= 1e8f) return o;
-  o.used = static_cast<uint8_t>(aBest ? ua : ub);
+  o.used = static_cast<uint8_t>(aBest ? ua_ : ub);
   if (o.used < 6) return o;
   o.dof = static_cast<float>(o.used) - 2.0f;  // (the bias has its prior)
   o.chi2 = cBest;
-  const float sepN = xa[0] - xb[0], sepE = xa[1] - xb[1];
+  const float sepN = xa_[0] - xb[0], sepE = xa_[1] - xb[1];
   o.mirror = (sepN * sepN + sepE * sepE < 9.0f) ? 999.0f : fminf(cOther - cBest, 999.0f);
   // Covariance, inflated by the residuals when they are larger than the
   // stated range errors.
@@ -161,6 +179,11 @@ RingFit::Result RingFit::solve(float gN, float gE) const {
   o.sdMax = sqrtf(fmaxf(0.5f * t2 + d2, 0.0f));
   o.ok = true;
   return o;
+}
+
+RingFit::Result RingFit::solve(float gN, float gE) {
+  if (!begin(gN, gE)) return emptyResult(gN, gE);
+  return finish();
 }
 
 }  // namespace fc

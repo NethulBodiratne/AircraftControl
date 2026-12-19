@@ -151,7 +151,7 @@ def main():
           "'old' = the same flight with the dongle assumed at the take-off point.")
     print(f"\n{'scenario':22s} {'seed':>4s} {'dongle m':>8s} {'lock s':>6s} {'dl err':>6s} "
           f"{'rel med':>7s} {'rel max':>7s} {'home max':>8s} | {'old rel med':>11s} {'old rel max':>11s} "
-          f"{'old home max':>12s} | {'bw sw/fb':>8s} {'tainted':>7s} {'out %':>5s} {'search':>6s} {'at lock':>7s}  result")
+          f"{'old home max':>12s} | {'bw sw/fb':>8s} {'tainted':>7s} {'out %':>5s} {'search':>6s} {'at lock':>7s} {'reopen':>6s}  result")
     for name, seed, baseline, dongle, res, problems in results:
         if baseline:
             continue
@@ -166,7 +166,7 @@ def main():
               f"{fmt(b.get('nav_max_err_m') if b else None):>12s} | "
               f"{res.get('bw_switches', 0):>3d}/{res.get('bw_fallbacks', 0):<4d} {res.get('ftm_tainted', 0):>7d} "
               f"{100 * res.get('out_of_reach_frac', 0):5.0f} {res.get('search_s', 0):6.0f} "
-              f"{fmt(res.get('rel_err_at_lock_m')):>7s}  "
+              f"{fmt(res.get('rel_err_at_lock_m')):>7s} {res.get('dl_fit_reopens', 0):>6d}  "
               f"{'PASS' if ok else 'FAIL: ' + '; '.join(problems)}")
     if a.median:
         fails = 0
@@ -202,8 +202,7 @@ def main():
             note = ""
             sw = med([r[4].get("bw_switches", 0) for r in fl])
             if crit.get("bw_trial") and sw > 2:
-                # printed, not judged, until this rule is revisited (planned: allow up to 4 width changes)
-                note = f"  (note: median {sw} width changes > 2, not judged yet)"
+                probs.append(f"median {sw} width changes although FTM is worse at 40 MHz")
             if "phase" in crit and sum(1 for r in fl if crit["phase"] in r[4].get("phases_seen", [])) * 2 < len(fl):
                 probs.append(f"entered {crit['phase']} in fewer than half")
             fails += 1 if probs else 0

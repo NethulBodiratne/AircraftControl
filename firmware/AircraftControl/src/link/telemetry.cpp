@@ -556,6 +556,7 @@ size_t encodeDft(char* buf, size_t cap, const FcStatus& s, const DftInfo& d) {
   w.addFloat(d.bias, 1);
   w.addUInt(d.used);
   w.addUInt(d.locked);
+  w.addUInt(d.check);
   return w.finish();
 }
 

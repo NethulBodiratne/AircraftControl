@@ -207,6 +207,7 @@
   X(ftm_period_ms, 200.0f, 200.0f, 2000.0f, "FTM time between bursts when fixed, ms (steps of 100)") \
   X(ftm_airtime_pct, 3.0f, 0.5f, 15.0f, "FTM airtime budget on a good link, % of the radio's time") \
   X(ftm_acquire_s, 120.0f, 0.0f, 600.0f, "FTM at its fastest while the dongle's bearing is not resolved, at most this long after take-off (0 = never)") \
+  X(ftm_acq_period_ms, 300.0f, 200.0f, 1000.0f, "FTM burst period while finding the dongle (from the take-off roll), ms (steps of 100)") \
   X(ftm_reach_m, 150.0f, 40.0f, 1000.0f, "FTM ranging reach (slant), m: autonomous flight turns back at 80 %; shortened in flight when sessions fail closer") \
   X(search_rmin_m, 30.0f, 10.0f, 200.0f, "dongle search, range band: turn away below this range, m") \
   X(search_rmax_frac, 0.6f, 0.3f, 0.8f, "dongle search, range band: turn back above this fraction of the FTM reach") \

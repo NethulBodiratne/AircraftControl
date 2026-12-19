@@ -1956,7 +1956,14 @@ static void testRadioLink() {
     c.rssi = -60;
     c.loss = 0.0f;
     c.connected = true;
+    // Not before three FTM sessions at 20 MHz (the comparison base).
+    c.nowMs = 1000;
+    for (int i = 0; i < 12; ++i) { c.nowMs += 1000; CHECK(b.update(c, f) == -1); }
+    CHECK(b.reason() == BW_R_WAIT);
+    for (int i = 0; i < 3; ++i) f.report(500u + 100u * i, true, 16, 15, 800, 1.5f, 0);
     // Strong link: 40 MHz only after 10 s of it.
+    BandwidthController b2;
+    b = b2;
     c.nowMs = 1000;
     CHECK(b.update(c, f) == -1);
     c.nowMs = 10500;
@@ -1967,6 +1974,11 @@ static void testRadioLink() {
     b.onAck(11400, BW_40);
     CHECK(b.bw() == BW_40 && b.pauseFtm(12000) && !b.pauseFtm(12500));
     CHECK(b.tainted(11000, 11300) && b.tainted(12300, 13000) && !b.tainted(12500, 14000));
+    // Within 7 s of the change, loss from the change itself does not count ...
+    c.loss = 0.4f;
+    c.nowMs = 13000;
+    CHECK(b.update(c, f) == -1 && b.bw() == BW_40);
+    c.loss = 0.0f;
     // Signal falls below -72 dBm: back to 20 MHz at once.
     c.nowMs = 20000;
     b.update(c, f);
@@ -2107,10 +2119,24 @@ static void testRingFit() {
   ring(f, 23, 100.0f, -60.0f, 15.0f);
   r = f.solve(aN, aE);
   CHECK(r.ok && fabsf(r.aN - aN) < 3.5f && fabsf(r.aE - aE) < 3.5f);
+  // In two halves (two control cycles): the same answer.
+  {
+    const RingFit::Result one = f.solve(aN + 10.0f, aE - 10.0f);
+    CHECK(!f.pending() && f.begin(aN + 10.0f, aE - 10.0f) && f.pending());
+    const RingFit::Result two = f.finish();
+    CHECK(!f.pending() && two.ok && two.aN == one.aN && two.aE == one.aE && two.mirror == one.mirror &&
+          two.sdMax == one.sdMax && two.used == one.used);
+    CHECK(!f.finish().ok);                      // nothing begun
+    f.begin(aN, aE);
+    RingFit c = f;
+    c.reset();
+    CHECK(!c.pending());                        // a reset drops a half-done solve
+  }
   // Fewer than 6 rings: no fit.
   RingFit g;
   for (int i = 0; i < 5; ++i) ring(g, i, 10.0f * i, 0.0f, 0.0f);
   CHECK(!g.solve(aN, aE).ok);
+  CHECK(!g.begin(aN, aE) && !g.pending());
   // Old rings fall out of the 30 s window.
   RingFit h;
   for (int i = 0; i < 10; ++i) ring(h, i, 10.0f * i, 0.0f, 0.0f);

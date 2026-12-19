@@ -294,11 +294,12 @@ class FlightCore:
         self._lib.fc_radio_config(self._h, float(mp_amp), float(outlier_pct), float(ftm40_gain), float(bias40),
                                   int(sw_min_ms), int(sw_max_ms))
 
-    FIT_FIELDS = ("fit_ok", "fit_n", "fit_e", "fit_sd", "fit_mirror", "fit_bias", "fit_pathw", "fit_used", "fit_locked")
+    FIT_FIELDS = ("fit_ok", "fit_n", "fit_e", "fit_sd", "fit_mirror", "fit_bias", "fit_pathw", "fit_used", "fit_locked",
+                  "fit_check", "fit_reopens")
 
     def nav_fit(self):
         """The FTM ring fit (ring_fit.h)."""
-        buf = (ctypes.c_float * 9)()
+        buf = (ctypes.c_float * 11)()
         self._lib.fc_nav_fit(self._h, buf)
         return dict(zip(self.FIT_FIELDS, list(buf)))
 

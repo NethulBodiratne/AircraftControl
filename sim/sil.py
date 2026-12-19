@@ -435,6 +435,10 @@ def run(args):
     elif not args.radio and not any(s.strip().startswith("vio_enable") for s in (args.set or [])):
         core.set_param("vio_enable", 0)   # no Pi in this run (the navigation stays on with --radio)
     dongle_ne = tuple(float(x) for x in args.dongle.split(","))
+    if isinstance(getattr(args, "wrong_lock", None), str):
+        wt, wv = args.wrong_lock.split(":")
+        wv = [float(x) for x in wv.split(",")]
+        args.wrong_lock = (float(wt), wv[0], wv[1], wv[2] if len(wv) > 2 else 5.0)
     if args.radio:
         # Ground dongle at --dongle N,E from the take-off point, antenna 1 m up.
         # The flight software is not told where: it finds it every flight.
@@ -526,6 +530,11 @@ def run(args):
                 if args.assume_dongle_home and out.armed and not radio_rows["baseline_set"]:
                     core.nav_dongle_known(0.0, 0.0, 0.5)  # the old assumption
                     radio_rows["baseline_set"] = True
+                if args.wrong_lock and out.armed and not radio_rows.get("wrong_set") and t >= args.wrong_lock[0]:
+                    # A wrong lock (test of the re-checks): the true dongle moved by (dN, dE).
+                    core.nav_dongle_known(dongle_ne[0] + args.wrong_lock[1], dongle_ne[1] + args.wrong_lock[2],
+                                          args.wrong_lock[3])
+                    radio_rows["wrong_set"] = True
                 if not out.armed:
                     radio_rows["baseline_set"] = False
                 radio_rows["slant"] = slant
@@ -762,6 +771,7 @@ def run(args):
                        "dl_lock_s": (radio_rows["lock_t"] - radio_rows["liftoff_t"])
                        if radio_rows["lock_t"] is not None and radio_rows["liftoff_t"] is not None else None,
                        "dl_fit_locked": any(r.get("fit_locked", 0) > 0.5 for r in rows),
+                       "dl_fit_reopens": int(max((r.get("fit_reopens", 0) for r in rows), default=0)),
                        "dl_state_end": int(ri["dl_state"]), "dl_rechecks": int(ri["dl_rechecks"]),
                        "bw_switches": int(ri["bw_switches"]), "bw_fallbacks": int(ri["bw_fallbacks"]),
                        "ftm_tainted": int(ri["sessions_tainted"]), "dongle_true": list(dongle_ne)})
@@ -972,6 +982,8 @@ def build_parser():
     ap.add_argument("--assume-dongle-home", action="store_true",
                     help="baseline for comparison: tell the navigation the dongle is at the take-off "
                          "point (the old assumption)")
+    ap.add_argument("--wrong-lock", default=None, metavar="T:DN,DE[,SD]",
+                    help="at T s force the located dongle (dN, dE) m off the truth, sd SD (default 5): tests the re-checks")
     ap.add_argument("--multipath", type=float, default=0.0,
                     help="ground reflections: extra FTM range at low elevation, m (e.g. 2)")
     ap.add_argument("--ftm-outliers", type=float, default=0.0,

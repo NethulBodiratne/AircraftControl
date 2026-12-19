@@ -144,7 +144,8 @@ struct FtmContext {
   float posSd;           // m, navigation position uncertainty
   float horiz;           // m, estimated horizontal distance to the dongle (<0 = unknown)
   float height;          // m, height above the dongle's antenna
-  bool acquire;          // the dongle's bearing is not resolved yet: fastest sessions
+  bool acquire;
+  uint8_t acqPeriod100ms; // burst period while acquiring (ftm_acq_period_ms), 0 = 200 ms          // the dongle's bearing is not resolved yet: fastest sessions
   bool bwPause;          // the channel width is changing: no session
 };
 
@@ -260,6 +261,13 @@ struct BwThresholds {
   uint32_t backoffMs = 30000; // after a fall-back; doubles if it keeps happening
   uint32_t backoffMaxMs = 240000;
   float ftmWorse = 1.3f;   // 40 MHz spread more than this x the 20 MHz spread: worse
+  // After a change of width settles, packet loss and the link tier are not
+  // judged for this long: the change itself blanks the link for up to ~1 s,
+  // which shows as loss for two 2 s loss windows, and a better tier must then
+  // hold 3 s. Judged on that blip, every 40 MHz trial fell back within 2 s,
+  // before FTM at 40 MHz was ever measured. Weak signal, a lost link and FTM
+  // still count at once.
+  uint32_t graceMs = 7000;
 };
 
 class BandwidthController {

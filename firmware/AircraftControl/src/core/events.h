@@ -118,7 +118,8 @@
   X(EV_SEARCH, 0, "searching for the ground station: circle radius, m (0 = holding a range band)") \
   X(EV_SEARCH_DONE, 0, "search over, mission next: 1 = ground station located, 0 = time up") \
   X(EV_REACH_BACK, 1, "near the edge of FTM ranging: turning back, m") \
-  X(EV_REACH_SHORT, 1, "FTM ranging reaches less far than set: reach now, m")
+  X(EV_REACH_SHORT, 1, "FTM ranging reaches less far than set: reach now, m") \
+  X(EV_DONGLE_FIT_DOUBT, 1, "FTM rings cross away from the located dongle for 10 s: finding it again, m apart")
 
 namespace fc {
 

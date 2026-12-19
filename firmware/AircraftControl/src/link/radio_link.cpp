@@ -262,7 +262,7 @@ FtmChoice FtmController::next(const FtmContext& c) {
     // On the ground: long sessions (64 frames, 4 s) for the ring to the
     // dongle. Finding the dongle's bearing: short sessions, back to back.
     if (!c.armed) { budget = 0.5f; wantPeriod = 5; reason = FTM_R_GROUND; }
-    else if (c.acquire) { wantPeriod = 2; reason = FTM_R_ACQUIRE; }
+    else if (c.acquire) { wantPeriod = c.acqPeriod100ms >= 2 ? c.acqPeriod100ms : 2; reason = FTM_R_ACQUIRE; }
     else if (c.vioOk && c.posSd < 5.0f) { wantPeriod = 5; reason = FTM_R_NEED_LOW; }
     if (c.armed && c.height > 3.0f && c.horiz >= 0.0f && c.horiz < 0.7f * c.height) {
       // Nearly overhead: a range says little about horizontal position.
@@ -307,7 +307,10 @@ FtmChoice FtmController::next(const FtmContext& c) {
   // (about two sessions), except stepping down after a failure or into a
   // pause/weak link, which happens at once.
   const bool down = ch.frames < last_.frames || ch.period100ms > last_.period100ms;
-  const bool urgent = (reason == FTM_R_WEAK || reason == FTM_R_SAVE) && down;
+  // Starting the search (take-off) switches at once: the first seconds,
+  // close to the ground station, are the best for ranges.
+  const bool urgent = ((reason == FTM_R_WEAK || reason == FTM_R_SAVE) && down) ||
+                      (reason == FTM_R_ACQUIRE && last_.reason != FTM_R_ACQUIRE);
   if (last_.run && (ch.frames != last_.frames || ch.period100ms != last_.period100ms) && !urgent &&
       !(validFrac_ < 0.3f && down)) {
     if (!candSet_ || cand_.frames != ch.frames || cand_.period100ms != ch.period100ms) {
@@ -395,11 +398,13 @@ int BandwidthController::update(const BwContext& c, const FtmController& ftm) {
   }
   if (cur_ == BW_40) {
     if (state_ != 0) return -1;
+    const bool grace = static_cast<int32_t>(now - lastChangeEndMs_) < static_cast<int32_t>(th.graceMs);
+    const bool linkHeld = c.connected && !c.longRange && c.tier != TIER_LOST;
     uint8_t why = 0;
     if (c.mode == 0) why = BW_R_OFF;
-    else if (!linkOk) why = BW_R_LINK;
+    else if (grace ? !linkHeld : !linkOk) why = BW_R_LINK;
     else if (c.rssi != 127 && c.rssi < th.downDbm) why = BW_R_WEAK;
-    else if (c.loss > th.downLoss) why = BW_R_LOSS;
+    else if (!grace && c.loss > th.downLoss) why = BW_R_LOSS;
     else if (ftm40Poor) why = BW_R_FTM;
     if (!why) { reason_ = BW_R_UP; return -1; }
     reason_ = why;
@@ -418,7 +423,11 @@ int BandwidthController::update(const BwContext& c, const FtmController& ftm) {
   if (state_ != 0) return -1;
   if (c.mode == 0) { reason_ = BW_R_OFF; goodTiming_ = false; return -1; }
   if (c.handFlown) { reason_ = BW_R_MANUAL; goodTiming_ = false; return -1; }
-  const bool strong = linkOk && c.rssi != 127 && c.rssi >= th.upDbm && c.loss <= th.upLoss && !ftm40Poor;
+  // (In mode 1 not before three FTM sessions at 20 MHz: without them the
+  // 40 MHz trial has nothing to compare with, and FTM worse at 40 MHz was
+  // never noticed.)
+  const bool base20 = c.mode != 1 || ftm.sessionsBw(0) >= 3;
+  const bool strong = linkOk && c.rssi != 127 && c.rssi >= th.upDbm && c.loss <= th.upLoss && !ftm40Poor && base20;
   if (!strong) {
     goodTiming_ = false;
     if (reason_ == BW_R_UP || reason_ == BW_R_OFF || reason_ == BW_R_MANUAL) reason_ = BW_R_WAIT;

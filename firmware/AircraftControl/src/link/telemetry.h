@@ -184,6 +184,7 @@ struct DftInfo {
   uint8_t ok;
   float n, e, major, minor, angDeg, mirror, bias;
   uint8_t used, locked;
+  uint8_t check;  // after the lock: 1 = the fit agrees with the located dongle, 2 = it disagrees
 };
 size_t encodeDft(char* buf, size_t cap, const FcStatus& s, const DftInfo& d);
 size_t encodeLnk(char* buf, size_t cap, const FcStatus& s, const LnkInfo& l);

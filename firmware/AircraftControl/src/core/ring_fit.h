@@ -47,13 +47,19 @@ class RingFit {
   };
 
   RingFit() { reset(); }
-  void reset() { n_ = 0; head_ = 0; }
+  void reset() { n_ = 0; head_ = 0; pending_ = false; }
   int count() const { return n_; }
   // One FTM ring: time (s), the plane's position (m), its height above the
   // dongle's antenna (m), the slant range and its 1-sigma (m).
   void add(float tS, float pN, float pE, float dz, float range, float sd);
   // Fit, starting from the guess (gN, gE) and its mirror across the path.
-  Result solve(float gN, float gE) const;
+  Result solve(float gN, float gE);
+  // The same in two halves, for two control cycles (each half is ~1 ms on
+  // the ESP32-S3 with 40 rings): begin() fits from the guess, finish() from
+  // the mirror and combines. begin() returns false with fewer than 6 rings.
+  bool begin(float gN, float gE);
+  bool pending() const { return pending_; }
+  Result finish();
 
  private:
   struct Ring { float t, pN, pE, dz, r, sd; };
@@ -63,6 +69,10 @@ class RingFit {
   const Ring& at(int k) const { return q_[(head_ - n_ + k + kMax) % kMax]; }
   Ring q_[kMax];
   int n_, head_;
+  // between begin() and finish()
+  bool pending_;
+  float gN_, gE_, pathW_, x0b_[3], xa_[3], Na_[3][3], ca_;
+  int ua_;
 };
 
 }  // namespace fc

@@ -50,7 +50,11 @@ inline void fillFtmContext(FtmContext& c, fc::FlightController& fc, uint32_t now
   c.posSd = n.posSd;
   c.horiz = n.dlHoriz;  // -1 while unknown
   c.height = st.altitude_m - p.anchor_up_m;
-  c.acquire = acq.on(nowMs, st.airborne && n.dlState == fc::DL_ACQUIRE, p.ftm_acquire_s);
+  // From the take-off roll on (not only once airborne): the first seconds,
+  // close to the ground station, are the best for ranges.
+  c.acquire = acq.on(nowMs, (st.airborne || st.phase == FC_PHASE_TAKEOFF_ROLL) && n.dlState == fc::DL_ACQUIRE,
+                     p.ftm_acquire_s);
+  c.acqPeriod100ms = static_cast<uint8_t>(p.ftm_acq_period_ms / 100.0f + 0.5f);
   c.bwPause = bwPause;
 }
 
@@ -107,13 +111,16 @@ inline void fillDlc(tlm::DlcInfo& d, const fc::FlightController& fc) {
 #endif
 }
 
-// The FTM ring fit for the DFT message (while the dongle is not located).
+// The FTM ring fit for the DFT message: while the dongle is being found,
+// and after the lock while the re-check has a verdict.
 inline void fillDft(tlm::DftInfo& d, const fc::FlightController& fc) {
   memset(&d, 0, sizeof(d));
 #if FC_NAV
   const fc::NavOutput& n = fc.nav();
   d.locked = n.fitLocked;
-  if (n.dlState != fc::DL_ACQUIRE || !n.fitOk) return;
+  const bool locked = n.dlState == fc::DL_LOCKED;
+  if (!n.fitOk || !(n.dlState == fc::DL_ACQUIRE || (locked && n.fitCheck))) return;
+  d.check = locked ? n.fitCheck : 0;
   d.ok = 1;
   d.n = n.fitN;
   d.e = n.fitE;

@@ -3113,7 +3113,10 @@ void FlightController::runNav(float dt) {
   }
   navModePrev_ = o.mode;
   if (o.dlState == DL_LOCKED && dlStatePrev_ != DL_LOCKED) emit(EV_DONGLE_LOCK, sqrtf(o.dlN * o.dlN + o.dlE * o.dlE));
-  if (o.dlRechecks > dlRechecksPrev_) emit(EV_DONGLE_RECHECK, o.dlRechecks);
+  if (o.fitReopens > fitReopensPrev_) emit(EV_DONGLE_FIT_DOUBT, fitApart_);
+  else if (o.dlRechecks > dlRechecksPrev_) emit(EV_DONGLE_RECHECK, o.dlRechecks);
+  fitReopensPrev_ = o.fitReopens;
+  if (o.dlState == DL_LOCKED) fitApart_ = sqrtf(sqf(o.fitN - o.dlN) + sqf(o.fitE - o.dlE));
   dlStatePrev_ = o.dlState;
   dlRechecksPrev_ = o.dlRechecks;
 }

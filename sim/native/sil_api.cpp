@@ -329,13 +329,14 @@ FC_EXPORT void fc_radio_config(void* h, float mp_amp_m, float outlier_pct, float
 // Baseline for comparisons only: the dongle given at (n, e) for this flight
 // (call after arming), as the navigation assumed before it located it.
 // FTM ring fit (ring_fit.h): ok, north, east, error ellipse semi-major (m),
-// mirror chi-square, bias, path width, rings used, locked by the fit
-// (9 floats).
+// mirror chi-square, bias, path width, rings used, locked by the fit,
+// re-check verdict, re-check re-opens (11 floats).
 FC_EXPORT void fc_nav_fit(void* h, float* o) {
   const fc::NavOutput& n = static_cast<Sim*>(h)->fc.nav();
-  const float v[9] = {static_cast<float>(n.fitOk), n.fitN, n.fitE, n.fitSd, n.fitMirror, n.fitBias, n.fitPathW,
-                      static_cast<float>(n.fitUsed), static_cast<float>(n.fitLocked)};
-  for (int i = 0; i < 9; ++i) o[i] = v[i];
+  const float v[11] = {static_cast<float>(n.fitOk), n.fitN, n.fitE, n.fitSd, n.fitMirror, n.fitBias, n.fitPathW,
+                       static_cast<float>(n.fitUsed), static_cast<float>(n.fitLocked), static_cast<float>(n.fitCheck),
+                       static_cast<float>(n.fitReopens)};
+  for (int i = 0; i < 11; ++i) o[i] = v[i];
 }
 
 FC_EXPORT void fc_nav_dongle_known(void* h, float n, float e, float sd) {

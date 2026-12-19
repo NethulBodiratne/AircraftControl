@@ -293,8 +293,25 @@ function drawNavMap(cv, compact) {
     }
   }
   // where the FTM rings cross (ring fit, DFT): point, 1-sigma ellipse and a
-  // bearing wedge from the plane; "?" while the mirror image is not ruled out
+  // bearing wedge from the plane; "?" while the mirror image is not ruled out.
+  // After the lock (re-check): the point and ellipse only, red with a line to
+  // the located dongle while they disagree.
   const dft = fresh("DFT", 5) ? msg("DFT") : null;
+  const recheck = located && dft && dft.ok && (dft.check | 0) > 0;
+  if (!compact && S.settings.map_ring_fit !== false && recheck) {
+    const fx = X(dft.e), fy = Y(dft.n), bad = (dft.check | 0) === 2, apart = Math.hypot(dft.n - l.dl_n, dft.e - l.dl_e);
+    ctx.strokeStyle = bad ? COLORS.e : COLORS.c; ctx.fillStyle = ctx.strokeStyle; ctx.lineWidth = 1.5;
+    ctx.save(); ctx.translate(fx, fy); ctx.rotate((dft.ang || 0) * Math.PI / 180 - Math.PI / 2);
+    ctx.globalAlpha = bad ? 0.15 : 0.06; ctx.beginPath(); ctx.ellipse(0, 0, Math.max(2, dft.major * sc), Math.max(2, dft.minor * sc), 0, 0, 7); ctx.fill();
+    ctx.globalAlpha = bad ? 0.8 : 0.4; ctx.stroke(); ctx.restore();
+    ctx.beginPath(); ctx.moveTo(fx - 4, fy); ctx.lineTo(fx + 4, fy); ctx.moveTo(fx, fy - 4); ctx.lineTo(fx, fy + 4); ctx.stroke();
+    if (bad) {
+      ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(fx, fy); ctx.lineTo(X(l.dl_e), Y(l.dl_n)); ctx.stroke(); ctx.setLineDash([]);
+      ctx.globalAlpha = 1; ctx.font = font(11);
+      ctx.fillText(`rings cross ${apart.toFixed(0)} m from the located dongle — re-checking`, fx + 8, fy + 14);
+    }
+    ctx.globalAlpha = 1;
+  }
   if (!compact && S.settings.map_ring_fit !== false && dlSt === 2 && dft && dft.ok) {
     const fx = X(dft.e), fy = Y(dft.n), clear = dft.mirror >= 25;
     ctx.strokeStyle = COLORS.c; ctx.fillStyle = COLORS.c; ctx.lineWidth = 1.5;

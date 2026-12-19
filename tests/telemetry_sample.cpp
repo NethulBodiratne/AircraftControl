@@ -97,7 +97,7 @@ int main() {
   tlm::DftInfo df;
   memset(&df, 0, sizeof(df));
   df.ok = 1; df.n = -33.4f; df.e = 28.1f; df.major = 6.2f; df.minor = 2.1f; df.angDeg = 35.0f; df.mirror = 42.0f;
-  df.bias = 0.4f; df.used = 12;
+  df.bias = 0.4f; df.used = 12; df.check = 2;
   tlm::encodeDft(buf, sizeof(buf), st, df); fputs(buf, stdout);
   tlm::RngInfo rg;
   memset(&rg, 0, sizeof(rg));

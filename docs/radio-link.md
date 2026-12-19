@@ -225,9 +225,14 @@ the "range grows while homing" check compares the range with what is
 possible (distance from home + ring + margin, twice in a row) rather than
 expecting it to shrink, because the dongle need not be at home.
 
-**FTM "acquire" mode.** From lift-off (or a re-check) until the dongle is
-located, FTM runs its fastest: 16-frame sessions 200 ms apart (0.8 s each,
-0.6 % airtime), for at most `ftm_acquire_s` (120 s). More sessions give more
+**FTM "acquire" mode.** From the start of the take-off roll (or a re-check)
+until the dongle is located, FTM runs its fastest: 16-frame sessions
+`ftm_acq_period_ms` (300 ms) apart, for at most `ftm_acquire_s` (120 s).
+Starting on the take-off roll rather than at lift-off, and at 300 ms rather
+than the cruise setting's 500 ms, gives the fit its first rings during the
+climb: over 140 cold-start flights the median lock came 18.5 → 13.5 s after
+lift-off, located 132 → 134, error at the moment of lock p90 31 → 23 m (200 ms
+was slightly faster, 11.5 s, but no more accurate and uses more airtime). More sessions give more
 *independent geometry* only as the plane moves; the averaging gain within a
 session is small next to the ~1–2 m reflection floor, so the rate, not the
 frame count, is what speeds up the lock.
@@ -289,8 +294,9 @@ to earn its place, and `radio::BandwidthController` decides on the plane:
 | | Condition |
 |---|---|
 | Start | both ends at 20 MHz (the ESP32-S3 defaults to 40) |
-| Up to 40 | `radio_bw` ≥ 1, tier GOOD, not long-range, signal ≥ −65 dBm, heartbeat loss ≤ 3 %, all for 10 s; not hand-flown; not backing off; (`radio_bw` 1) FTM at 40 MHz no worse than at 20 |
+| Up to 40 | `radio_bw` ≥ 1, tier GOOD, not long-range, signal ≥ −65 dBm, heartbeat loss ≤ 3 %, all for 10 s; not hand-flown; not backing off; (`radio_bw` 1) 3+ FTM sessions at 20 MHz to compare with, and FTM at 40 MHz no worse than at 20 |
 | Down to 20 (at once) | signal < −72 dBm, loss > 8 %, tier not GOOD, long-range mode, not joined, or (`radio_bw` 1) FTM at 40 MHz worse: < 50 % valid frames, or spread > 1.3 × the 20 MHz spread (3+ sessions each) |
+| Grace | for 7 s after a change settles, loss and a WEAK tier do not count (the change's own ~1 s blank shows as loss in two 2 s windows, and a better tier must hold 3 s); weak signal, a lost link, long-range mode and FTM still count at once |
 | Back-off | 30 s after a fall-back, doubling (to 4 min) when it falls back within a minute of going up; FTM-worse holds 20 MHz for 4 min |
 | Handshake | plane: `$BW,40,seq` → dongle sets its access point, answers `$BWACK,40,seq`. No answer in 2 s: back to 20 with a back-off |
 | Safety | the dongle drops back to 20 MHz by itself after 1.5 s without hearing the plane; the plane repeats its width every 3 s; while hand-flown it never switches up (a re-negotiation blip must not cost pilot frames) |
@@ -355,7 +361,8 @@ restores the immediate landing.
 | `ftm_acquire_s` | 120 | fastest FTM while the dongle's bearing is unresolved, at most this long; also the search's time limit (0 = no search) |
 | `ftm_reach_m` | 150 | FTM reach (slant): autonomous flight turns back at 80 %; shortened in flight when sessions fail closer |
 | `search_rmin_m`, `search_rmax_frac` | 30, 0.6 | the search's range band: turn away below, turn back above this fraction of the reach |
-| `dl_fit` | 2 | FTM ring fit: 0 off, 1 shown, 2 also locks early when the geometry is good (VIO only) |
+| `ftm_acq_period_ms` | 300 | FTM session spacing while searching (from the take-off roll until located) |
+| `dl_fit` | 2 | FTM ring fit: 0 off, 1 shown, 2 also locks early when the geometry is good and re-opens a lock it clearly disagrees with (VIO only) |
 | `dl_fit_sd_m`, `dl_fit_frac`, `dl_fit_mirror` | 5, 0.05, 25 | the fit lock's limits: error (m, or fraction of the range), mirror Δχ² |
 | `orbit_r_m` | 50 | orbit radius beside the located dongle (or the take-off point), on the circuit side |
 | `search_alt_m` | 0 | lowest height for the search and the orbit's circles (0 = `target_alt_m`); set above the trees where there are some |
@@ -643,6 +650,22 @@ locator's leading cluster holding ≥ 60 % within the fit's 3 σ + 5 m; the
 lock is then the leading cluster's, as with the usual rule, which still
 locks on its own as before. `dl_fit 1` shows the fit only, `0` turns it off.
 
+**The re-check after the lock** (with VIO): the fit goes on with fresh rings,
+starting from the located dongle. When a fit passes the same tests (error,
+mirror, χ²) but lies more than its 3 σ + 10 m from the located dongle for
+10 s in a row, the lock re-opens through the usual re-check path (`dl_fit 2`
+only; with `dl_fit 1` it is just shown). Event `EV_DONGLE_FIT_DOUBT` with the
+distance apart. Not for a lock measured beside the take-off point (that one
+never re-opens), nor without VIO, where the path itself is what drifts.
+Note: the rings' centres come from the navigation, which the locked dongle
+has already corrected, so a wrong lock pulls the fit part of the way with
+it; the re-check catches gross errors, not small ones.
+
+**CPU.** One solve with 40 rings is ~130 k instructions (~1 ms on the
+ESP32-S3). It is split over two control cycles: the fit from the guess in
+the cycle the ring arrives, the fit from the mirror and the verdict in the
+next, so no cycle carries more than about half of it.
+
 **Faster rings on a weak link.** Beyond ~100 m the link turns WEAK, and FTM
 was cut to 1 % airtime: 32 frames every 500 ms, one ring every 3–4 s. While
 the dongle is not located (≤ `ftm_acquire_s`) the search now keeps its short
@@ -652,7 +675,9 @@ pause.
 **On the map**: the fit's point, its 1-σ ellipse and a wedge for the
 bearing from the plane, labelled with the error, bearing, rings used and
 "mirror?" while the mirror is not ruled out (Settings → "Show where the FTM
-rings cross"). Telemetry: the `DFT` message.
+rings cross"). After the lock, the re-check's point and ellipse, faint while
+it agrees; red, with a dashed line to the located dongle and the distance,
+while it disagrees. Telemetry: the `DFT` message.
 
 Results (thresholds chosen on cold-start seeds 1–10, judged on 11–20;
 "before" is the same flights with step 4's code):

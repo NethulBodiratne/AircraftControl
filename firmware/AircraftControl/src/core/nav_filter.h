@@ -157,8 +157,9 @@ struct NavOutput {
   uint8_t dlClusters; // separate groups (2 = a mirror image not yet resolved)
   float dlLeadW;      // weight of the leading cluster, 0..1
   uint8_t dlRechecks; // times the lock was doubted and re-opened this flight
-  // FTM ring fit (ring_fit.h), while the dongle is not located
-  uint8_t fitOk;      // 1 = a fit this flight
+  // FTM ring fit (ring_fit.h): while the dongle is being found, and after
+  // the lock as a re-check (VIO only)
+  uint8_t fitOk;      // 1 = a current fit (cleared when the lock re-opens)
   float fitN, fitE;   // m from the take-off point
   float fitCNN, fitCNE, fitCEE;  // its position covariance, m^2
   float fitSd;        // m, error ellipse semi-major axis
@@ -167,6 +168,8 @@ struct NavOutput {
   float fitPathW;     // m, how wide the path was across itself
   uint8_t fitUsed;    // rings used
   uint8_t fitLocked;  // 1 = the lock came from the fit
+  uint8_t fitCheck;   // after the lock: 0 = no verdict, 1 = the fit agrees, 2 = it disagrees
+  uint8_t fitReopens; // times the re-check re-opened the lock this flight
   float dlHoriz;      // m, horizontal distance to the dongle (-1 = unknown)
 };
 
@@ -267,8 +270,8 @@ class NavFilter {
   void groundRing(const NavInputs& in);
   void noteMeas(const RangeMeas& q, const NavInputs& in, uint32_t nowMs);
   void seedFromRing(float anchorUp);
-  void ringFitStep(const NavInputs& in, float tS, float pN, float pE, float dz, float range, float sd, float horiz,
-                   bool vioNow);
+  void ringFitStep(const NavInputs& in, float tS, float pN, float pE, float dz, float range, float sd, float horiz);
+  void ringFitFinish(const NavInputs& in);
   void bankRange(const RangeMeas& r, const NavInputs& in, float pN, float pE, float h);
   void lockDongle(const float m[4], const float C[4][4], float tau);
   void reopenDongle(float pN, float pE, float horiz, uint32_t nowMs);
@@ -313,7 +316,10 @@ class NavFilter {
 
   // Ground dongle
   DongleLocator loc_;
-  RingFit fit_;                // where the FTM rings cross (shown; may lock early)
+  RingFit fit_;                // where the FTM rings cross (shown; may lock early; re-checks the lock)
+  float fitPN_, fitPE_, fitHoriz_;  // the newest ring in the fit: centre and horizontal radius
+  uint32_t fitDisMs_;          // since when the re-check has disagreed (0 = it does not)
+  uint8_t fitReopens_;
   uint8_t dlState_;
   float ringT_[8], ringR_[8];  // FTM ranges taken while still on the ground (s, slant m)
   uint8_t ringN_;
