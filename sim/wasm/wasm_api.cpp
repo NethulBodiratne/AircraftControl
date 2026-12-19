@@ -503,6 +503,44 @@ EXPORT float fc_nav_at(int i) {
 }
 
 // ---------------------------------------------------------------------------
+// The dead reckoning page: copies of the plane's own navigation filter that
+// take the same measurements but have other sensors. 0 = no pitot, 1 = with a
+// pitot, 2 = no pitot and no camera navigation from the start on. They start
+// as a copy of the plane's filter at that moment and steer nothing.
+// ---------------------------------------------------------------------------
+namespace {
+const int kShadows = 3;
+fc::NavFilter gShadow[kShadows];
+bool gShadowOn = false;
+float gShadowPitot = -1.0f;
+void shadowVio(const pilink::Vio& m) { gShadow[0].addVio(m); gShadow[1].addVio(m); }
+void shadowRange(const fc::RangeMeas& m) { for (int i = 0; i < kShadows; ++i) gShadow[i].addRange(m); }
+void shadowStep(const fc::NavInputs& in) {
+  for (int i = 0; i < kShadows; ++i) {
+    fc::NavInputs s = in;
+    s.airspeedOk = i == 1 && gShadowPitot > 0.0f;
+    s.airspeed = s.airspeedOk ? gShadowPitot : 0.0f;
+    gShadow[i].step(s);
+  }
+}
+}  // namespace
+EXPORT void fc_shadow_start(int on) {
+  gShadowOn = on != 0;
+  for (int i = 0; i < kShadows; ++i) if (gShadowOn) gShadow[i] = gFc.navFilter();
+  gFc.navTap.vio = gShadowOn ? shadowVio : nullptr;
+  gFc.navTap.range = gShadowOn ? shadowRange : nullptr;
+  gFc.navTap.step = gShadowOn ? shadowStep : nullptr;
+}
+EXPORT void fc_shadow_pitot(float mps) { gShadowPitot = mps; }
+// 0 mode, 1 pN, 2 pE, 3 posSd, 4 dongle state, 5 va, 6 wN, 7 wE
+EXPORT float fc_shadow_at(int k, int i) {
+  if (!gShadowOn || k < 0 || k >= kShadows) return 0.0f;
+  const fc::NavOutput& n = gShadow[k].out();
+  const float v[8] = {static_cast<float>(n.mode), n.pN, n.pE, n.posSd, static_cast<float>(n.dlState), n.va, n.wN, n.wE};
+  return i >= 0 && i < 8 ? v[i] : 0.0f;
+}
+
+// ---------------------------------------------------------------------------
 // Simulated radio link to the ground dongle (sim/common/radio_sim.h).
 // fc_radio_step returns bit 0 = the ground station heard in the last 0.5 s
 // (its frames get through), bit 1 = long-range mode.

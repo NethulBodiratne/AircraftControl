@@ -672,9 +672,8 @@ the dongle is not located (≤ `ftm_acquire_s`) the search now keeps its short
 sessions (16 frames, 200 ms) within the usual budget; SLIM and lost still
 pause.
 
-**On the map**: the fit's point, its 1-σ ellipse and a wedge for the
-bearing from the plane, labelled with the error, bearing, rings used and
-"mirror?" while the mirror is not ruled out (Settings → "Show where the FTM
+**On the map**: the fit's point and its 1-σ ellipse, labelled with the
+error, rings used and "mirror?" while the mirror is not ruled out (Settings → "Show where the FTM
 rings cross"). After the lock, the re-check's point and ellipse, faint while
 it agrees; red, with a dashed line to the located dongle and the distance,
 while it disagrees. Telemetry: the `DFT` message.
@@ -691,6 +690,48 @@ Results (thresholds chosen on cold-start seeds 1–10, judged on 11–20;
 | final dongle error, median / 90 % | 8.6 / 24.8 m | 7.5 / 27.0 m | 8.8 / 25.7 → 8.0 / 27.7 m |
 
 Stricter limits (4 m, 3 m, Δχ² 50) were no more accurate and slower.
+
+## The bearing to the dongle on the map
+
+FTM measures distance, not direction. The ground station works the bearing
+out and draws it for the whole flight (`NavProject.bearing`): while the
+dongle is being found, towards where the rings cross (or the leading
+candidate when it holds over 30 %), dashed, with "mirror?" while the other
+side is not ruled out; once located, from the plane's and the dongle's
+positions. Worse than ±60° reads "no direction yet". Over 40 simulated
+flights it was there 99 % of the airborne time (83 % located, 16 % finding);
+located: median error 1.6°, 90 % 5.6°, inside its stated ± 91 % of the time;
+finding: median 3.1° but 90 % 35°, because it can be on the mirror side.
+
+## Other Wi-Fi networks: tested, not used
+
+Idea: stationary networks nearby as extra landmarks, their positions learned
+in flight from how their signal changes as the plane moves (nothing known
+beforehand). Tested Dec 19 with the real navigation filter: a grid over each
+network's position and strength, its readings fed to the filter as signal
+strength with both uncertainties; "perfect" = positions and strengths given,
+the most it could bring. 80 flights of up to 140 s, 6 networks 80–400 m out (2.7 heard
+on average); VIO and the dongle lost at 45 s where stated. Position error,
+median / 90 %:
+
+| | Dongle only | + learned networks | + perfect knowledge |
+|---|---|---|---|
+| VIO working | 4.6 / 9.2 m | 4.6 / 9.2 m | 4.5 / 9.1 m |
+| VIO lost | 6.7 / 17.4 m | 6.7 / 17.2 m | 6.8 / 17.6 m |
+| VIO and dongle lost | 23.7 / 61.4 m | 22.3 / 58.2 m | 19.9 / 51.1 m |
+
+With 12 networks from 40 m out: no change with VIO or the dongle, 21.4 /
+49.8 m with both lost. The learned positions were wrong by about 70 % of the
+network's distance: the plane stays within ~100 m, so a far network's signal
+hardly changes, and shadowing (±4 dB) hides the rest.
+
+Listening costs the link (60 flights each): one channel (110 ms) every 5 s:
+heartbeats lost 4.2 → 5.4 %, otherwise no change; one channel every second,
+started without regard to FTM: no FTM range got through and the dongle was
+never found; a full scan every 5 s: no link for 21 % of the flight. Networks
+on the dongle's own channel can be heard for free, but with two of them
+nothing changed either. So only the dongle is used. Worth another look only
+for flights that must go on without both VIO and the dongle.
 
 ## Starting the search early when the climb leaves FTM's reach
 

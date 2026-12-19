@@ -3160,6 +3160,9 @@ namespace fc {
 void FlightController::pushVio(const pilink::Vio& m) {
 #if FC_NAV
   nav_.addVio(m);
+#ifdef FC_WASM
+  if (navTap.vio) navTap.vio(m);
+#endif
 #else
   (void)m;
 #endif
@@ -3278,6 +3281,9 @@ void FlightController::runNav(float dt) {
   in.minFeatures = p_.vio_min_features;
   in.maxPosSd = p_.vio_max_pos_sd_m;
   nav_.step(in);
+#ifdef FC_WASM
+  if (navTap.step) navTap.step(in);
+#endif
   const NavOutput& o = nav_.out();
   // Auto quality: medium settings (more features, more power) only while
   // the light ones track too few features; back to light with margin.

@@ -214,10 +214,20 @@ function renderNavTab() {
     ["VIO heading offset", `${fmt(n.vio_hdg_off, 1)}°`], ["Rejected updates", n.rejects],
     ...(fresh("LNK", 4) ? (() => { const l = msg("LNK"); return [
       ["Dongle", `${DONGLE_STATES[l.dl_st] || "?"}${l.dl_st >= 2 ? ` — N ${fmt(l.dl_n, 1)} / E ${fmt(l.dl_e, 1)} m, ±${fmt(l.dl_sd, 1)} m` : ""}`],
+      ["Bearing to the dongle", bearingText(navBearing(n, l, fresh("DFT", 5) ? msg("DFT") : null))],
       ["Ground ring", l.dl_r0 > 0 ? `${fmt(l.dl_r0, 1)} m` : "none"], ["Candidates", `${l.dl_cands} in ${l.dl_clusters} group(s), leading ${fmt(l.dl_lead, 0)} %`],
       ["Re-checks this flight", l.dl_rechecks], ["Channel width", `${l.bw || 20} MHz — ${BW_REASONS[l.bw_reason] || "?"}`]]; })() : []),
   ]) : `<span class="muted">No NAV telemetry yet.</span>`);
   return navWorst(st);
+}
+
+function navBearing(n, l, dft, at) {
+  return window.NavProject && n && n.mode ? NavProject.bearing(at || navShown(n), n, l, dft) : null;
+}
+function bearingText(b) {
+  if (!b) return "—";
+  if (b.state === "searching") return `finding, no direction yet${num(b.dist) ? ` · ${fmt(b.dist, 0)} m away` : ""}`;
+  return `${String(Math.round(b.brg) % 360).padStart(3, "0")}° ±${fmt(Math.max(1, b.half), 0)}° · ${fmt(b.dist, 0)} m · ${b.state}${b.mirror ? ", mirror?" : ""}${b.approx ? " (dead reckoning)" : ""}`;
 }
 
 // Where to draw the plane's estimate: its last report moved forward along
@@ -292,8 +302,7 @@ function drawNavMap(cv, compact) {
       ctx.beginPath(); ctx.arc(cx, cy, 1.8, 0, 7); ctx.fill(); ctx.globalAlpha = 1;
     }
   }
-  // where the FTM rings cross (ring fit, DFT): point, 1-sigma ellipse and a
-  // bearing wedge from the plane; "?" while the mirror image is not ruled out.
+  // where the FTM rings cross (ring fit, DFT): point, 1-sigma ellipse; "?" while the mirror image is not ruled out.
   // After the lock (re-check): the point and ellipse only, red with a line to
   // the located dongle while they disagree.
   const dft = fresh("DFT", 5) ? msg("DFT") : null;
@@ -319,17 +328,7 @@ function drawNavMap(cv, compact) {
     ctx.globalAlpha = 0.12; ctx.beginPath(); ctx.ellipse(0, 0, Math.max(2, dft.major * sc), Math.max(2, dft.minor * sc), 0, 0, 7); ctx.fill();
     ctx.globalAlpha = 0.8; ctx.stroke(); ctx.restore();
     ctx.globalAlpha = 1; ctx.beginPath(); ctx.moveTo(fx - 5, fy); ctx.lineTo(fx + 5, fy); ctx.moveTo(fx, fy - 5); ctx.lineTo(fx, fy + 5); ctx.stroke();
-    if (n && n.mode) {
-      const sh = navShown(n), dN = dft.n - sh.pn, dE = dft.e - sh.pe, dist = Math.hypot(dN, dE);
-      if (dist > 1) {
-        const brg = Math.atan2(dE, dN), half = Math.atan2(dft.major, dist), len = dist * 1.15;
-        ctx.globalAlpha = 0.10; ctx.beginPath(); ctx.moveTo(X(sh.pe), Y(sh.pn));
-        ctx.lineTo(X(sh.pe + len * Math.sin(brg - half)), Y(sh.pn + len * Math.cos(brg - half)));
-        ctx.lineTo(X(sh.pe + len * Math.sin(brg + half)), Y(sh.pn + len * Math.cos(brg + half))); ctx.closePath(); ctx.fill();
-        ctx.globalAlpha = 1;
-        ctx.font = font(11); ctx.fillText(`rings cross ±${dft.major.toFixed(0)} m · bearing ${((brg * 180 / Math.PI + 360) % 360).toFixed(0)}° ±${(half * 180 / Math.PI).toFixed(0)}°${clear ? "" : " · mirror?"} · ${dft.used} rings`, fx + 8, fy + 14);
-      }
-    }
+    ctx.font = font(11); ctx.fillText(`rings cross ±${dft.major.toFixed(0)} m · ${dft.used} rings${clear ? "" : " · mirror?"}`, fx + 8, fy + 14);
   }
   // candidate dongle positions (bearing not resolved yet)
   if (dlSt === 2) for (const [cn, ce, wp] of NAVM.dlc) {
@@ -346,6 +345,27 @@ function drawNavMap(cv, compact) {
     if (src !== 1) ctx.setLineDash([6, 5]);
     ctx.beginPath(); ctx.arc(dx, dy, l.range * sc, 0, 7); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
     if (!compact) { ctx.fillStyle = col; ctx.font = font(11); ctx.fillText(`${src === 3 ? "≥ " : ""}${l.range.toFixed(0)} m ${RANGE_SRC[src]}`, dx + l.range * sc * 0.7 + 4, dy - l.range * sc * 0.7 - 4); }
+  }
+  // Bearing to the dongle: a line from the plane with its likely error as a
+  // wedge, the whole flight. Dashed while the dongle is still being found.
+  if (!compact && S.settings.map_bearing !== false) {
+    const sh = n && n.mode ? navShown(n) : null, b = navBearing(n, l, dft, sh);
+    if (b && b.state !== "searching") {
+      const col = b.state === "located" ? COLORS.d : COLORS.c, x0 = X(sh.pe), y0 = Y(sh.pn), x1 = X(b.e), y1 = Y(b.n);
+      const half = Math.min(b.half, 89) * Math.PI / 180, br = b.brg * Math.PI / 180, len = b.dist / Math.cos(Math.min(half, 1.2));
+      ctx.fillStyle = ctx.strokeStyle = col;
+      ctx.globalAlpha = 0.12; ctx.beginPath(); ctx.moveTo(x0, y0);
+      for (const a of [br - half, br + half]) ctx.lineTo(X(sh.pe + len * Math.sin(a)), Y(sh.pn + len * Math.cos(a)));
+      ctx.closePath(); ctx.fill();
+      ctx.globalAlpha = 1; ctx.lineWidth = 2; if (b.state !== "located") ctx.setLineDash([7, 5]);
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); ctx.setLineDash([]);
+    }
+    if (b) {   // the numbers, always in the same corner
+      ctx.font = `600 13px ${cssVar("--mono")}`; ctx.fillStyle = b.state === "located" ? COLORS.d : b.state === "finding" ? COLORS.c : cssVar("--muted");
+      const text = `to dongle: ${bearingText(b)}`, col = ctx.fillStyle;
+      ctx.fillStyle = cssVar("--panel"); ctx.globalAlpha = 0.85; ctx.fillRect(2, 18, ctx.measureText(text).width + 8, 20);
+      ctx.globalAlpha = 1; ctx.fillStyle = col; ctx.fillText(text, 6, 32);
+    }
   }
   // truth (simulator only)
   if (tr && tr.track.length) {
@@ -391,7 +411,7 @@ function drawNavMap(cv, compact) {
     // legend
     const items = [[COLORS.a, "estimate (±uncertainty)", false], [COLORS.c, "FTM range (round the dongle; thin: round the plane)", false],
       [COLORS.b, "signal-strength range (band: round the plane; dashed: at least this far)", true],
-      [COLORS.d, "dongle: estimate · candidates · ground ring", false]];
+      [COLORS.d, "dongle: estimate · candidates · ground ring · bearing (dashed while finding)", false]];
     if (tr) items.push([cssVar("--muted"), "true track · true dongle ▵ (simulator)", true]);
     ctx.font = font(11); let y = h - 8 - 15 * (items.length - 1);
     for (const [col, label, dash] of items) {

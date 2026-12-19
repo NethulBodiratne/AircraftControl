@@ -87,7 +87,9 @@ units and 30 s live charts:
   estimate's track, its uncertainty circle, the ground ring, the candidate
   dongle positions (dots sized by weight) until it is located, then the
   dongle with its uncertainty and the latest radio range as a ring round it,
-  the home radius and the wind; a timeline shows the last 60 s of FTM sessions
+  the home radius and the wind. A line runs from the plane to the dongle the
+  whole flight with its bearing, distance and likely error (wedge), dashed
+  while the dongle is still being found; a timeline shows the last 60 s of FTM sessions
   (running, used, failed; purple = 40 MHz, white = acquiring) above the link
   tier (long-range mode and 40 MHz marked); charts show the position and
   dongle uncertainty, the distance to the dongle (estimate against the radio
@@ -292,10 +294,8 @@ When the XFLR5 data replaces the estimated aerodynamics in
 `sim/jsbsim/aircraft/v1plane`, re-run `python3 sim/wasm/export_aircraft.py`
 and both simulators fly it.
 
-**Developer → IMU dead reckoning** (simulator only) integrates the simulated
-IMU into speed and position the way an inertial navigator would, and compares
-the result with the simulator's true position. It shows how fast the error
-grows.
+**Developer → Dead reckoning** (simulator only) compares the plane's own
+navigation with simpler methods: see "Dead reckoning (no GPS)" below.
 
 ## Wi-Fi instead of a radio
 
@@ -496,18 +496,30 @@ camera only estimates distance from the object's size.
 
 ## Dead reckoning (no GPS)
 
-This older experiment predates the flight software's own navigation filter;
-**Developer → Navigation & radio** shows the real one.
-**Developer → Dead reckoning** runs four position estimators on the simulated
-sensors and compares them with the true position (typical errors in a 4 m/s
-wind, orbiting for 5 minutes):
+**Developer → Dead reckoning** (simulator only) compares position estimates
+with the true position. The solid lines are the plane's real navigation:
+three copies of the flight core's `NavFilter`, fed the plane's own
+measurements (`fc_shadow_*` in `sim/wasm/wasm_api.cpp`), so they cannot drift
+from the flight code. The dashed lines are simpler methods
+(`ground/web/static/sim/deadreckon.js`). Error at landing over 40 simulated
+flights (wind 0–4 m/s, compass calibrated, started 15 s after lift-off):
 
-| Method | 60 s | 300 s |
+| Method | median | 90 % |
 |---|---|---|
-| IMU only (6-DOF) | 0.6–2 km | 30–150 km |
-| IMU + magnetometer (9-DOF filter) | 0.6–0.9 km | 5–7 km |
-| Airspeed + magnetometer heading | ~250 m | ~1.2 km |
-| + Wi-Fi signal strength (particle filter) | ~150–200 m | ~150–250 m |
+| **Current system (no pitot)** | 2 m | 5 m |
+| **Current system + pitot** | 3 m | 6 m |
+| **Current system, camera navigation lost at the start** | 11 m | 28 m |
+| Airspeed + heading + dongle signal strength | 57 m | 169 m |
+| Airspeed + magnetometer heading | 163 m | 272 m |
+| IMU + magnetometer (9-DOF filter) | 1.2 km | 1.8 km |
+| IMU only (6-DOF) | 1.9 km | 2.9 km |
+
+(These flights had a pitot on board; the copies started from the same state.)
+The current system uses the main IMU, boom compass, camera navigation (VIO),
+FTM, the dongle's signal strength, the barometer, and the throttle with the
+thrust–drag model (estimated until the XFLR5 data is in; drag is learned in
+steady level flight). The backup IMU and compass take over on a failure. A
+pitot corrects the airspeed model; it does not replace it.
 
 The magnetometer keeps the *attitude* right (no gravity leaking into the
 horizontal acceleration), which helps a lot, but accelerometer bias still
@@ -516,9 +528,8 @@ airspeed sensor plus a magnetometer heading gives velocity directly, and
 its error is mostly the unknown wind. Wi-Fi signal strength (RSSI) is a poor
 ruler — about ±5 dB, i.e. ±40 % in distance — but it does not drift, so it
 stops the error from growing and lets the filter estimate the wind. The
-ground station's own link RSSI comes with every packet; nearby networks need
-known positions and scans, and each scan takes the ESP32's radio off the
-link for ~100 ms per channel, so scan rarely. The magnetometer needs a
+ground station's own link RSSI comes with every packet. Nearby networks are
+not used (radio-link.md, "Other Wi-Fi networks"). The magnetometer needs a
 hard-iron calibration in the plane and is disturbed by motor current (both
 are simulated). GPS remains the right answer for real navigation.
 

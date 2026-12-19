@@ -1,4 +1,4 @@
-/* Position without GPS: four estimators run side by side on the simulated
+/* Position without GPS: estimators run side by side on the simulated
  * sensors and are compared with the simulator's true position.
  *
  *  imu       strapdown inertial: integrate gyro -> attitude, rotate the
@@ -10,26 +10,27 @@
  *  air_mag   air-data dead reckoning: pitot airspeed along the magnetometer
  *            heading (how aircraft navigated before GPS). Error grows with
  *            the unknown wind, linearly instead of quadratically.
- *  air_wifi  air_mag + Wi-Fi signal strength (RSSI) to the ground station
- *            (every telemetry packet) and to nearby networks (a scan every
- *            few seconds), fused in a particle filter that also estimates the
- *            wind. Signal strength is a poor ruler (±5 dB ~ ±40 % distance),
- *            but it stops the drift.
+ *  air_wifi  air_mag + the signal strength (RSSI) of the ground station's
+ *            dongle, fused in a particle filter that also estimates the wind
+ *            and where the dongle is (only its distance from the take-off
+ *            point is guessed beforehand). No other Wi-Fi networks: learning
+ *            theirs from signal strength was tested and did not help the
+ *            plane's navigation, and listening for them interrupts the
+ *            dongle's link and FTM (docs/radio-link.md).
+ *
+ * Beside them the plane's real navigation: copies of the flight core's own
+ * NavFilter (fc_shadow_* in sim/wasm/wasm_api.cpp), fed what the plane's is:
+ *  now        no pitot (the plane as it is)
+ *  now_pitot  the same with a pitot
+ *  now_novio  no pitot, camera navigation lost when the comparison starts
  */
 "use strict";
 (function () {
   const G = 9.80665, D2R = Math.PI / 180;
   const B_EARTH = [0.20, 0.0, 0.45];                 // gauss, NED (inclination ~66 deg)
   const HARD_IRON = [0.012, -0.008, 0.006];          // left after calibration
-  // Wi-Fi access points: the ground station's laptop/phone at the take-off
-  // point, and home/farm networks around the field. True and *assumed*
-  // (surveyed, with error) positions and propagation.
-  const APS = [
-    { name: "ground station", n: 0, e: -5, p0: -38, nexp: 2.0, every: 1.0, assumed: { n: 0, e: -5, p0: -38, nexp: 2.1 } },
-    { name: "house A", n: -180, e: -260, p0: -32, nexp: 2.6, every: 5, assumed: { n: -170, e: -250, p0: -34, nexp: 2.5 } },
-    { name: "house B", n: 320, e: -150, p0: -32, nexp: 2.7, every: 5, assumed: { n: 335, e: -140, p0: -34, nexp: 2.5 } },
-    { name: "farm", n: 60, e: 380, p0: -30, nexp: 2.5, every: 5, assumed: { n: 50, e: 370, p0: -32, nexp: 2.5 } },
-  ];
+  const DONGLE_SPREAD = 30;                          // m, where the dongle may be round the take-off point
+  const NEXP = 2.2;                                  // path-loss exponent (the simulator's link model)
   const SENS = -92;                                  // receiver sensitivity, dBm
   const gauss = () => FDM.gauss();
   const qmul = (a, b) => [a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3], a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
@@ -42,21 +43,26 @@
   }
 
   class DeadReckoning {
-    constructor(ac, perfect) {
-      this.perfect = perfect;
+    // env: {origin: [n, e] take-off point, dongle: [n, e] (the truth, only to
+    // make the signal), p0: dBm at 1 m, shadow(k): [n, e, sd] of filter copy k
+    // in the simulator's frame or null}
+    constructor(ac, perfect, env) {
+      this.perfect = perfect; this.env = env;
       this.t = 0;
       const p = ac.pos.slice(), v = ac.vel.slice(), q = ac.q.slice();
       this.imu = { q: q.slice(), v: v.slice(), p: p.slice() };
       this.ahrs = { q: q.slice(), v: v.slice(), p: p.slice(), bias: [0, 0, 0] };
       this.air = { p: p.slice() };
-      // particle filter: north, east, wind north, wind east
-      this.N = 400;
-      this.parts = Array.from({ length: this.N }, () => ({ n: p[0] + gauss() * 2, e: p[1] + gauss() * 2, wn: gauss() * 3, we: gauss() * 3, w: 1 / 400 }));
-      this.pf = { n: p[0], e: p[1], wn: 0, we: 0 };
-      this.shadow = APS.map(() => 0);                // slowly varying shadowing per AP (dB)
-      this.lastScan = APS.map(() => -99);
+      // particle filter: north, east, wind north, wind east, dongle north, east
+      this.N = 500;
+      const o = env.origin;
+      this.parts = Array.from({ length: this.N }, () => ({ n: p[0] + gauss() * 2, e: p[1] + gauss() * 2, wn: gauss() * 3, we: gauss() * 3,
+        dn: o[0] + gauss() * DONGLE_SPREAD, de: o[1] + gauss() * DONGLE_SPREAD, w: 1 / 500 }));
+      this.pf = { n: p[0], e: p[1], wn: 0, we: 0, dn: o[0], de: o[1] };
+      this.shadow = 0;                               // slowly varying shadowing (dB)
+      this.lastScan = -99;
       this.hist = [];
-      this.rssi = APS.map(() => null);
+      this.rssi = null;
     }
 
     // one control step: sensors as the flight controller sees them
@@ -111,34 +117,34 @@
         p.n += (airspeed * Math.cos(yaw) + p.wn + gauss() * sig) * dt;
         p.e += (airspeed * Math.sin(yaw) + p.we + gauss() * sig) * dt;
       }
-      APS.forEach((ap, k) => {
-        this.shadow[k] += (-this.shadow[k] / 3) * dt + 4 * Math.sqrt(2 * dt / 3) * gauss();   // shadowing, ~4 dB
-        if (this.t - this.lastScan[k] < ap.every) return;
-        this.lastScan[k] = this.t;
-        const d = Math.max(1, Math.hypot(ac.pos[0] - ap.n, ac.pos[1] - ap.e, ac.pos[2] + 1.5));
-        const rssi = ap.p0 - 10 * ap.nexp * Math.log10(d) + (P ? 0 : this.shadow[k] + gauss() * 2);
-        this.rssi[k] = rssi >= SENS ? rssi : null;
-        if (rssi < SENS) return;
-        const A = ap.assumed;
-        let wsum = 0;
-        for (const p of this.parts) {
-          const dp = Math.max(1, Math.hypot(p.n - A.n, p.e - A.e, ac.pos[2] + 1.5));
-          const pred = A.p0 - 10 * A.nexp * Math.log10(dp), z = (rssi - pred) / 6.5;
-          p.w *= Math.exp(-0.5 * z * z) + 1e-12;
-          wsum += p.w;
+      this.shadow += (-this.shadow / 3) * dt + 4 * Math.sqrt(2 * dt / 3) * gauss();   // shadowing, ~4 dB
+      if (this.t - this.lastScan >= 1) {
+        this.lastScan = this.t;
+        const g = this.env.dongle, h2 = (ac.pos[2] + 1) ** 2;
+        const rssi = this.env.p0 - 5 * NEXP * Math.log10(Math.max(1, (ac.pos[0] - g[0]) ** 2 + (ac.pos[1] - g[1]) ** 2 + h2)) + (P ? 0 : this.shadow + gauss() * 2);
+        this.rssi = rssi >= SENS ? rssi : null;
+        if (this.rssi !== null) {
+          let wsum = 0;
+          for (const p of this.parts) {
+            const pred = this.env.p0 - 5 * NEXP * Math.log10(Math.max(1, (p.n - p.dn) ** 2 + (p.e - p.de) ** 2 + h2)), z = (rssi - pred) / 6.5;
+            p.w *= Math.exp(-0.5 * z * z) + 1e-12;
+            wsum += p.w;
+          }
+          for (const p of this.parts) p.w /= wsum;
+          const ess = 1 / this.parts.reduce((s, p) => s + p.w * p.w, 0);
+          if (ess < this.N / 2) this.resample();
         }
-        for (const p of this.parts) p.w /= wsum;
-        const ess = 1 / this.parts.reduce((s, p) => s + p.w * p.w, 0);
-        if (ess < this.N / 2) this.resample();
-      });
-      let n = 0, e = 0, wn = 0, we = 0, ws = 0;
-      for (const p of this.parts) { n += p.n * p.w; e += p.e * p.w; wn += p.wn * p.w; we += p.we * p.w; ws += p.w; }
-      this.pf = { n: n / ws, e: e / ws, wn: wn / ws, we: we / ws };
+      }
+      let n = 0, e = 0, wn = 0, we = 0, dn = 0, de = 0, ws = 0;
+      for (const p of this.parts) { n += p.n * p.w; e += p.e * p.w; wn += p.wn * p.w; we += p.we * p.w; dn += p.dn * p.w; de += p.de * p.w; ws += p.w; }
+      this.pf = { n: n / ws, e: e / ws, wn: wn / ws, we: we / ws, dn: dn / ws, de: de / ws };
 
       // ---- history for the screen ----
       if (Math.round(this.t * 200) % 20 === 0) {
         const tp = ac.pos, err = (q) => Math.hypot(q[0] - tp[0], q[1] - tp[1]);
+        const copy = (k) => { const q = this.env.shadow(k); return q ? { p: [q[0], q[1]], sd: q[2], err: err(q) } : null; };
         this.hist.push({ t: this.t, truth: [tp[0], tp[1]],
+          now: copy(0), now_pitot: copy(1), now_novio: copy(2),
           imu: { p: [a.p[0], a.p[1]], err: err(a.p) }, imu_mag: { p: [h.p[0], h.p[1]], err: err(h.p) },
           air_mag: { p: [this.air.p[0], this.air.p[1]], err: err(this.air.p) },
           air_wifi: { p: [this.pf.n, this.pf.e], err: err([this.pf.n, this.pf.e]) },
@@ -153,12 +159,11 @@
       for (let m = 0; m < N; m++) {
         while (u > c && i < N - 1) { i++; c += this.parts[i].w; }
         const p = this.parts[i];
-        out.push({ n: p.n + gauss() * 1.5, e: p.e + gauss() * 1.5, wn: p.wn + gauss() * 0.15, we: p.we + gauss() * 0.15, w: 1 / N });
+        out.push({ n: p.n + gauss() * 1.5, e: p.e + gauss() * 1.5, wn: p.wn + gauss() * 0.15, we: p.we + gauss() * 0.15, dn: p.dn + gauss() * 0.5, de: p.de + gauss() * 0.5, w: 1 / N });
         u += step;
       }
       this.parts = out;
     }
   }
   window.DeadReckoning = DeadReckoning;
-  window.DR_APS = APS;
 })();

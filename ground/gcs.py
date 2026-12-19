@@ -81,6 +81,8 @@ DEFAULT_SETTINGS = {
     # whether to show the ranges the navigation did not use.
     "map_rings": 10,
     "map_rings_rejected": False,
+    "map_ring_fit": True,
+    "map_bearing": True,
 }
 
 UDP_LISTEN_PORT = 14560    # ground station listens here

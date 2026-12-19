@@ -291,7 +291,7 @@
     </div>
 
     <div class="panel grid2" data-tab="nav">
-      <div class="card intro span-all"><h3>Navigation &amp; radio <span class="tag" id="nav-tag">—</span></h3><p class="note">Where the plane thinks it is without GPS, and how sure it is: camera navigation (VIO on the Pi), dead reckoning on heading, airspeed and wind when VIO is missing, and ranges to the ground dongle (FTM, or signal strength beyond FTM's reach) that hold the distance from home. One antenna gives a distance, not a direction. The plane chooses the FTM frame count and burst period before every session. In the simulator the dashed grey track is the truth. Details: docs/radio-link.md, docs/vio.md.</p>
+      <div class="card intro span-all"><h3>Navigation &amp; radio <span class="tag" id="nav-tag">—</span></h3><p class="note">Where the plane thinks it is without GPS, and how sure it is: camera navigation (VIO on the Pi), dead reckoning on heading, airspeed and wind when VIO is missing, and ranges to the ground dongle (FTM, or signal strength beyond FTM's reach) that hold the distance from home. One antenna gives a distance, not a direction: the bearing to the dongle comes from where the distance circles cross as the plane moves, and once the dongle is located from the two positions. The plane chooses the FTM frame count and burst period before every session. In the simulator the dashed grey track is the truth. Details: docs/radio-link.md, docs/vio.md.</p>
         <div class="navtiles" id="nav-tiles"></div></div>
       <div class="card"><h3>Map</h3><div style="position:relative;height:420px"><canvas class="fill" id="nav-map"></canvas></div></div>
       <div class="card"><h3>Navigation values</h3><div class="kv" id="nav-kv"></div>

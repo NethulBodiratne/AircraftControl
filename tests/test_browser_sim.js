@@ -208,8 +208,39 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
     run(4); sim.rx(Protocol.command("mission 4")); run(0.5); sim.rx(Protocol.command("arm yes")); run(14);
     sim.startDeadReckoning(false); run(60);
     const l = sim.dr.hist[sim.dr.hist.length - 1];
+    // (the copies go quiet once the plane has landed and disarmed)
+    const m = sim.dr.hist.filter((x) => x.now && x.now_pitot && x.now_novio).pop();
+    check(m && m.now.err < 60 && m.now.err < m.imu.err && m.now_pitot.err < m.imu.err,
+      "the plane's own navigation: " + (m ? `${m.now.err.toFixed(0)} m, + pitot ${m.now_pitot.err.toFixed(0)} m, camera lost ${m.now_novio.err.toFixed(0)} m, imu ${m.imu.err.toFixed(0)} m` : "none"));
     check(l.air_mag.err < l.imu.err && l.air_wifi.err < 600 && l.headingErr < 20,
       `dead reckoning after 60 s: imu ${l.imu.err.toFixed(0)} m, air+mag ${l.air_mag.err.toFixed(0)} m, +wifi ${l.air_wifi.err.toFixed(0)} m, heading err ${l.headingErr.toFixed(1)} deg`);
+  }
+  {
+    // Dead reckoning page: with the plane's own sensors (no pitot) the filter
+    // copy is the plane's filter. Parked in wind the plane stands still, so
+    // its heading holds in the air; and the bearing to the dongle is there
+    // the whole flight.
+    const st = {}; let sim = null;
+    sim = await BrowserSim.create((l) => { const [t, d] = Protocol.parseLine(l); st[t] = d; st["@" + t] = sim ? sim.t : 0; }, () => {});
+    sim.setOptions({ fitAirspeed: false, obstacles: "none", wind: 2, windDir: 37, dongleN: -20, dongleE: 25 });
+    let hb = 0, apart = 0, worstHdg = 0, shown = 0, air = 0;
+    const step = (s, f) => { for (let i = 0; i < s * 20; i++) { sim.advance(0.05); if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++)); if (f) f(); } };
+    step(25); check(Math.abs(sim.ac.euler()[2]) < 0.01, "wind does not turn the parked plane: " + (sim.ac.euler()[2] * 57.3).toFixed(1) + " deg");
+    sim.rx(Protocol.command("mission 4")); step(1); sim.rx(Protocol.command("arm yes")); step(14); sim.startDeadReckoning(false);
+    step(25, () => {
+      const tr = sim.navTruth(), q = sim.dr.env.shadow(0), og = sim.origin;
+      if (q) apart = Math.max(apart, Math.hypot(q[0] - og[0] - tr.est[0], q[1] - og[1] - tr.est[1]));
+      worstHdg = Math.max(worstHdg, Math.abs(((st.ATT.yaw - sim.ac.euler()[2] * 57.2958) % 360 + 540) % 360 - 180));
+      if (st.SYS.airborne) { air++; const b = NavProject.bearing({ pn: st.NAV.pn, pe: st.NAV.pe }, st.NAV, st.LNK, st.DFT && sim.t - st["@DFT"] < 5 ? st.DFT : null); if (b && b.state !== "searching") shown++; }
+    });
+    check(apart < 0.01, `filter copy = the plane's filter (${apart.toFixed(3)} m apart)`);
+    check(worstHdg < 15, `heading holds after parking in wind: worst ${worstHdg.toFixed(1)} deg`);
+    check(air > 100 && shown > 0.9 * air, `bearing to the dongle shown ${shown}/${air}`);
+    const at = { pn: 0, pe: 0 }, nav = { mode: 1, pos_sd: 3 };
+    const loc = NavProject.bearing(at, nav, { dl_st: 3, dl_n: 0, dl_e: -100, dl_sd: 4 }, null);
+    check(Math.abs(loc.brg - 270) < 1e-6 && loc.state === "located" && Math.abs(loc.half - 2.86) < 0.02 && loc.dist === 100, "bearing, located: " + JSON.stringify(loc));
+    check(NavProject.bearing(at, nav, { dl_st: 2, dl_lead: 10, range: 80 }, null).state === "searching" && NavProject.bearing(at, nav, { dl_st: 1 }, null) === null &&
+      NavProject.bearing(at, nav, { dl_st: 2 }, { ok: 1, n: 50, e: 50, major: 5, mirror: 3 }).mirror === true, "bearing while finding");
   }
   {
     // command ids: a re-sent command (lost ACK) is acknowledged again but not executed twice

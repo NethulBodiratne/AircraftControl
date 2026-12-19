@@ -146,7 +146,22 @@ class FlightController {
   void navSetDongleForTest(float n, float e, float sd) { nav_.setDongleForTest(n, e, sd); }
   // A radio range to the ground dongle (FTM session, or an RSSI median),
   // applied in the next navigation step.
-  void pushRange(const RangeMeas& m) { nav_.addRange(m); }
+  void pushRange(const RangeMeas& m) {
+    nav_.addRange(m);
+#ifdef FC_WASM
+    if (navTap.range) navTap.range(m);
+#endif
+  }
+#ifdef FC_WASM
+  // Browser simulator only: everything the navigation filter is fed, so
+  // copies of it can run beside it with other sensors (dead reckoning page).
+  struct NavTap {
+    void (*vio)(const pilink::Vio&);
+    void (*range)(const RangeMeas&);
+    void (*step)(const NavInputs&);
+  };
+  NavTap navTap = {nullptr, nullptr, nullptr};
+#endif
   // Every finished FTM session, good or not (ftm_reach.h): ok with its slant
   // range, or a failure; countable = the link itself was fine (dongle heard
   // in the last 0.5 s, not long-range mode, no width change).

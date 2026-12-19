@@ -84,8 +84,9 @@ to be found.
   hand-off orbit's homing now ends for good once home, then it circles.)
 * **The browser simulator's tests** now fly fixed noise (Dec 19; `SEED=n`
   for another set), so CI no longer fails at random. The rare failures are
-  still there on other seeds, 6 of seeds 1-24: gliding down into a tree (2, 4,
-  6, 17), the gear jam landing (7), a spinner strike on landing (24).
+  still there on other seeds, 9 of seeds 1-24: gliding down into a tree (3, 4,
+  7, 8, 14, 17), the avoidance circuit not landed in time (11), the simple
+  magnetometer filter's heading just over its 20° limit (16, 24).
 * **Out of FTM reach in the search's first seconds** (partly fixed): when
   the climb heads away from a far dongle (ring 120–150 m with a 150 m reach)
   the climb now hands over to the search from 5 m up once past 80 % of reach.

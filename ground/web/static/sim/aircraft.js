@@ -35,7 +35,7 @@ window.AIRCRAFT = {
    "k": 1640.0,
    "c": 10.0,
    "mu": 0.6,
-   "roll": 0.05,
+   "roll": 0.1,
    "steer": -0.0
   },
   {
@@ -50,7 +50,7 @@ window.AIRCRAFT = {
    "k": 1640.0,
    "c": 10.0,
    "mu": 0.6,
-   "roll": 0.05,
+   "roll": 0.1,
    "steer": -0.0
   },
   {
@@ -64,8 +64,8 @@ window.AIRCRAFT = {
    ],
    "k": 700.0,
    "c": 6.0,
-   "mu": 0.6,
-   "roll": 0.06,
+   "mu": 1.2,
+   "roll": 0.1,
    "steer": -25.0
   },
   {

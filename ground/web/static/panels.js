@@ -327,33 +327,51 @@ function drawSpeedSweep(spd) {
 }
 
 // =============================================================================
-// Dead reckoning experiment (simulator only): four estimators side by side
+// Dead reckoning (simulator only): the plane's own navigation, with and
+// without a pitot or camera navigation, beside four simpler methods
 // =============================================================================
-const DR_EST = [
+const DR_EST = [   // key, name, colour, the plane's own navigation?
+  ["now", "Current system (no pitot)", "#2fa866", true],
+  ["now_pitot", "Current system + pitot", "#1fa9c9", true],
+  ["now_novio", "Current system, camera navigation lost", "#e5484d", true],
   ["imu", "IMU only (6-DOF)", "#e8833a"],
   ["imu_mag", "IMU + magnetometer (9-DOF AHRS)", "#c45ab3"],
   ["air_mag", "Airspeed + magnetometer heading", "#3a8fe8"],
-  ["air_wifi", "Airspeed + heading + Wi-Fi signal strength", "#e8c43a"],
+  ["air_wifi", "Airspeed + heading + dongle signal strength", "#c9a227"],
+];
+const DR_INPUTS = [
+  ["Main IMU (gyro, accelerometer)", "attitude and heading"],
+  ["Boom compass", "stops the heading drifting (once calibrated)"],
+  ["Backup IMU and compass", "take over if the main IMU or boom compass fails"],
+  ["Camera navigation (VIO on the Pi)", "ground speed and direction; from them airspeed and wind"],
+  ["FTM ranging to the dongle", "distance: finds the dongle, then stops the position drifting"],
+  ["Dongle signal strength", "rough distance, when there is no recent FTM range"],
+  ["Barometer", "height and climb rate; corrects the camera's scale"],
+  ["Throttle + thrust–drag model", "airspeed without a pitot; drag is learned in steady level flight. Thrust and drag start from estimates until the XFLR5 data is in"],
+  ["Pitot (only in the + pitot line)", "measured airspeed; corrects the model, does not replace it"],
 ];
 function buildDeadReckoning() {
   const el = $("#dr-body"); if (!el) return;
   el.innerHTML = `
-  <div class="card span-all"><h3>Position without GPS — four ways compared</h3>
-  <p class="note">Each method runs on the simulated sensors (same noise and bias the flight controller sees) and is compared with the simulator's true position.
-  <b>IMU only</b>: integrate the gyro for attitude, rotate the accelerometer into north-east-down, add gravity, integrate twice — errors grow with time².
-  <b>+ magnetometer</b>: a 9-DOF filter corrects tilt with gravity and heading with the magnetometer, so the attitude stays right, but accelerometer bias still integrates twice.
-  <b>Airspeed + heading</b>: the pitot gives speed through the air, the magnetometer gives the direction — errors grow only linearly, mostly from the wind, which it cannot see.
-  <b>+ Wi-Fi</b>: the signal strength of the ground station's link and of known nearby networks (yellow squares) is turned into rough distances; a particle filter combines them with the air data and also estimates the wind.</p>
+  <div class="card span-all"><h3>Position without GPS</h3>
+  <p class="note"><b>Solid lines: the plane's real navigation.</b> Three copies of the flight software's own filter get the same simulated measurements as the plane: as it is now, with a pitot added, and with the camera navigation lost from the moment you press Start.
+  <b>Dashed lines: simpler methods, for comparison.</b>
+  <b>IMU only</b> integrates acceleration twice, so errors grow with time².
+  <b>+ magnetometer</b> keeps the attitude right, but accelerometer bias still integrates twice.
+  <b>Airspeed + heading</b> needs a pitot; its error grows with the wind, which it cannot see.
+  <b>+ dongle signal strength</b> also estimates the wind and where the dongle is.</p>
   <div class="row"><button class="primary" id="dr-real">Start with realistic sensors</button><button id="dr-perfect">Start with perfect sensors</button><button id="dr-stop">Stop</button>
-  <span class="muted">Start it while the plane is flying. Try Wind in the simulator panel: that is where the methods differ.</span></div></div>
+  <span class="muted">Start it while the plane is flying. Try Wind in the simulator panel: that is where the methods differ. Perfect sensors apply to the dashed lines only.</span></div></div>
   <div class="card"><h3>Horizontal position error (log scale)</h3><div class="chart tall" id="dr-chart" style="position:relative"><canvas class="fill"></canvas></div><div class="legend" id="dr-legend"></div></div>
-  <div class="card"><h3>Tracks (true track white)</h3><div class="chart tall" id="dr-map" style="position:relative"><canvas class="fill"></canvas></div></div>
+  <div class="card"><h3>Tracks (true track: the thick plain line)</h3><div class="chart tall" id="dr-map" style="position:relative"><canvas class="fill"></canvas></div></div>
   <div class="card span-all"><table class="t" id="dr-table"></table>
-  <p class="note">Wi-Fi signal strength is a poor ruler: walls, trees, the plane's own attitude and antenna pattern move it by ±5 dB or more, which is ±40 % in distance. It cannot give a precise position, but it stops the drift. On the real plane, scanning for other networks takes the ESP32's radio off the ground-station channel for ~100 ms per channel, so scans must be rare (every few seconds, one channel at a time), and the positions of those networks must be surveyed beforehand. The ground-station link's own signal strength comes free with every packet.</p></div>`;
-  $("#dr-legend").innerHTML = DR_EST.map(([, n, c]) => `<span><i style="background:${c}"></i>${n}</span>`).join("");
+  <p class="note">A copy shows "—" until the plane's navigation is running (it starts at arming). "Camera navigation lost" starts from a good position, so watch how it grows.</p></div>
+  <div class="card span-all"><h3>What the current system uses</h3><table class="t">${DR_INPUTS.map(([a, b]) => `<tr><td>${a}</td><td class="muted">${b}</td></tr>`).join("")}</table>
+  <p class="note">Wi-Fi signal strength is a poor ruler: walls, trees, the plane's own attitude and antenna pattern move it by ±5 dB or more, which is ±40 % in distance. It cannot give a precise position, but it stops the drift. The ground-station link's own signal strength comes free with every packet. Other Wi-Fi networks are not used: with their positions learned in flight they did not improve the plane's navigation in simulation, and listening on their channels cost FTM ranges and link time.</p></div>`;
+  $("#dr-legend").innerHTML = DR_EST.map(([, n, c, cur]) => `<span><i style="background:${c}"></i>${cur ? `<b>${n}</b>` : n}</span>`).join("");
   $("#dr-real").onclick = () => sim && sim.startDeadReckoning(false);
   $("#dr-perfect").onclick = () => sim && sim.startDeadReckoning(true);
-  $("#dr-stop").onclick = () => { if (sim) sim.dr = null; };
+  $("#dr-stop").onclick = () => { if (sim) sim.stopDeadReckoning(); };
 }
 function renderDeadReckoning() {
   const tb = $("#dr-table"); if (!tb) return;
@@ -364,14 +382,18 @@ function renderDeadReckoning() {
   if (c1) {
     const { ctx, w, h: hh } = c1; ctx.clearRect(0, 0, w, hh);
     const tmax = Math.max(10, h.length ? h[h.length - 1].t : 10);
-    const emax = Math.max(10, ...h.flatMap((x) => DR_EST.map(([k]) => x[k].err)));
+    const emax = Math.max(10, ...h.flatMap((x) => DR_EST.map(([k]) => (x[k] ? x[k].err : 0))));
     const lmin = 0, lmax = Math.ceil(Math.log10(emax));
     const L = 50, B = 20, X = (t) => L + t / tmax * (w - L - 10), Y = (e) => hh - B - (Math.log10(Math.max(1, e)) - lmin) / (lmax - lmin) * (hh - B - 18);
     ctx.strokeStyle = cssVar("--line"); ctx.fillStyle = cssVar("--muted"); ctx.font = "11px " + cssVar("--mono");
     ctx.textAlign = "left"; ctx.fillText("m", 4, 11);
     for (let l = lmin; l <= lmax; l++) { const e = 10 ** l; ctx.beginPath(); ctx.moveTo(L, Y(e)); ctx.lineTo(w - 10, Y(e)); ctx.stroke(); ctx.textAlign = "right"; ctx.fillText(fmt(e), L - 4, Y(e) + 4); }
     for (let i = 0; i <= 4; i++) { ctx.textAlign = i === 4 ? "right" : "center"; ctx.fillText((tmax * i / 4).toFixed(0) + " s", X(tmax * i / 4), hh - 4); }
-    for (const [k, , col] of DR_EST) { ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath(); h.forEach((x, i) => (i ? ctx.lineTo(X(x.t), Y(x[k].err)) : ctx.moveTo(X(x.t), Y(x[k].err)))); ctx.stroke(); }
+    for (const [k, , col, cur] of DR_EST.slice().reverse()) {
+      ctx.strokeStyle = col; ctx.lineWidth = cur ? 2.5 : 1.5; ctx.setLineDash(cur ? [] : [5, 4]); ctx.beginPath();
+      let pen = false; h.forEach((x) => { if (!x[k]) { pen = false; return; } pen ? ctx.lineTo(X(x.t), Y(x[k].err)) : ctx.moveTo(X(x.t), Y(x[k].err)); pen = true; });
+      ctx.stroke(); ctx.setLineDash([]);
+    }
     if (!h.length) { ctx.fillStyle = cssVar("--muted"); ctx.fillText("not running", w / 2, hh / 2); }
   }
   const c2 = setupCanvas($("#dr-map canvas"));
@@ -379,22 +401,26 @@ function renderDeadReckoning() {
     const { ctx, w, h: hh } = c2; ctx.clearRect(0, 0, w, hh);
     if (h.length) {
       // frame the true track and the better estimators (the IMU-only one flies off to kilometres)
-      const pts = h.flatMap((x) => [x.truth, x.air_mag.p, x.air_wifi.p]);
+      const pts = h.flatMap((x) => [x.truth, x.air_mag.p, x.air_wifi.p, ...[x.now, x.now_pitot, x.now_novio].filter(Boolean).map((q) => q.p)]);
       const cn = pts.reduce((s, p) => s + p[0], 0) / pts.length, ce = pts.reduce((s, p) => s + p[1], 0) / pts.length;
       let r = 60; pts.forEach((p) => { r = Math.max(r, Math.abs(p[0] - cn) * 1.1, Math.abs(p[1] - ce) * 1.1); });
       const sc = Math.min(w, hh) / 2 / r, X = (e) => w / 2 + (e - ce) * sc, Y = (n) => hh / 2 - (n - cn) * sc;
       ctx.save(); ctx.beginPath(); ctx.rect(0, 0, w, hh); ctx.clip();
-      for (const ap of window.DR_APS || []) { ctx.fillStyle = "#e8c43a"; ctx.fillRect(X(ap.e) - 4, Y(ap.n) - 4, 8, 8); ctx.fillStyle = cssVar("--muted"); ctx.font = "10px " + cssVar("--mono"); ctx.fillText(ap.name, X(ap.e) + 6, Y(ap.n) + 3); }
-      const line = (get, col, wd) => { ctx.strokeStyle = col; ctx.lineWidth = wd; ctx.beginPath(); h.forEach((x, i) => { const p = get(x); i ? ctx.lineTo(X(p[1]), Y(p[0])) : ctx.moveTo(X(p[1]), Y(p[0])); }); ctx.stroke(); };
-      for (const [k, , col] of DR_EST) line((x) => x[k].p, col, 1.5);
-      line((x) => x.truth, cssVar("--fg"), 2.5);
+      if (sim && sim.opts.fitDongle) { const [gn, ge] = d.env.dongle; ctx.fillStyle = "#c9a227"; ctx.fillRect(X(ge) - 4, Y(gn) - 4, 8, 8); ctx.fillStyle = cssVar("--muted"); ctx.font = "10px " + cssVar("--mono"); ctx.fillText("dongle", X(ge) + 6, Y(gn) + 3); }
+      const line = (get, col, wd, dash) => {
+        ctx.strokeStyle = col; ctx.lineWidth = wd; ctx.setLineDash(dash ? [5, 4] : []); ctx.beginPath();
+        let pen = false; h.forEach((x) => { const p = get(x); if (!p) { pen = false; return; } pen ? ctx.lineTo(X(p[1]), Y(p[0])) : ctx.moveTo(X(p[1]), Y(p[0])); pen = true; });
+        ctx.stroke(); ctx.setLineDash([]);
+      };
+      for (const [k, , col, cur] of DR_EST.slice().reverse()) line((x) => x[k] && x[k].p, col, cur ? 2 : 1.2, !cur);
+      line((x) => x.truth, cssVar("--text"), 2.5);
       ctx.restore();
       ctx.fillStyle = cssVar("--muted"); ctx.font = "11px " + cssVar("--mono"); ctx.textAlign = "left"; ctx.fillText(`view ±${r.toFixed(0)} m, north up`, 8, 14);
     }
   }
-  const at = (k, s) => { const x = h.find((y) => y.t >= s); return x ? fmt(x[k].err) + " m" : "—"; };
+  const at = (k, s) => { const x = h.find((y) => y.t >= s); return x && x[k] ? fmt(x[k].err) + " m" : "—"; };
   const last = h[h.length - 1];
   tb.innerHTML = `<tr><th>Method</th><th class="num">10 s</th><th class="num">30 s</th><th class="num">60 s</th><th class="num">120 s</th><th class="num">300 s</th><th class="num">now</th></tr>` +
-    DR_EST.map(([k, n, c]) => `<tr><td><i class="swatch" style="background:${c}"></i>${n}</td>${[10, 30, 60, 120, 300].map((s) => `<td class="num">${at(k, s)}</td>`).join("")}<td class="num">${last ? fmt(last[k].err) + " m" : "—"}</td></tr>`).join("") +
-    `<tr><td class="muted" colspan="7">${d ? (d.perfect ? "Perfect sensors. " : "Realistic sensors. ") : ""}${last ? `Heading error (magnetometer filter) ${last.headingErr.toFixed(1)}°, wind estimated by the Wi-Fi filter ${last.windEst.toFixed(1)} m/s.` : ""}</td></tr>`;
+    DR_EST.map(([k, n, c, cur]) => `<tr><td><i class="swatch" style="background:${c}"></i>${cur ? `<b>${n}</b>` : n}</td>${[10, 30, 60, 120, 300].map((s) => `<td class="num">${at(k, s)}</td>`).join("")}<td class="num">${last && last[k] ? fmt(last[k].err) + " m" : "—"}</td></tr>`).join("") +
+    `<tr><td class="muted" colspan="7">${d ? (d.perfect ? "Perfect sensors. " : "Realistic sensors. ") : ""}${last ? `Heading error (magnetometer filter) ${last.headingErr.toFixed(1)}°, wind estimated by the signal-strength filter ${last.windEst.toFixed(1)} m/s.` : ""}</td></tr>`;
 }

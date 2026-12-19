@@ -264,7 +264,7 @@ class BrowserSim {
       this.baro2Offset = 35 + gs() * 10;   // the two barometers never read the same this.crashSent = false;
       this.last = { baro: -1, range: -1, aspd: -1, batt: -1, gps: -1, esc: -1, obs: -1, imu2: -1, mag: -1, baro2: -1 };
       this.sens = { gyro: [0, 0, 0], accel: [0, 0, -G] };
-      this.track = []; this.dr = null;
+      this.track = []; this.park = null; this.stopDeadReckoning();
       this.pi = new SimPi();
       this.heard = true; this.lr = false; this.ftmLog = []; this.wasSess = false; this.sessSeen = 0; this.okSeen = 0;
       this.navTrack = [];
@@ -331,10 +331,22 @@ class BrowserSim {
       const steps = Math.round(simDt * FDM_HZ);
       for (let i = 0; i < steps; i++) this._tick(1 / FDM_HZ);
     }
+    // Disarmed on its wheels, the plane stands still. The tyre model alone
+    // lets wind turn it slowly on the spot; the flight controller would take
+    // that for gyro bias and lose its heading in the air.
+    _holdParked() {
+      const ac = this.ac;
+      if (!ac.parked || !ac.onGround || Math.hypot(ac.vel[0], ac.vel[1]) > 0.3 || ac.crashed) { this.park = null; return; }
+      const [roll, pitch, yaw] = ac.euler();
+      this.park = this.park || { n: ac.pos[0], e: ac.pos[1], yaw };
+      ac.pos[0] = this.park.n; ac.pos[1] = this.park.e; ac.vel[0] = ac.vel[1] = 0; ac.w[2] = 0;
+      ac.q = FDM.qFromEuler(roll, pitch, this.park.yaw);
+    }
     _tick(dt) {
       const held = this.t < (this.holdUntil || 0) && this.ac.parked;
       const keep = held ? { pos: this.ac.pos.slice(), q: this.ac.q.slice() } : null;
       this.ac.step(dt);
+      this._holdParked();
       if (!this.ac.onGround && -this.ac.pos[2] > 1) this.wasFlying = true;
       if (this.wasFlying && (this.ac.onGround || this.ac.bellyContact) && (this.gearPos ?? 1) < 0.99 && !this.ac.crashed)
         this.ac.crashed = "belly landing: the gear was not down";
@@ -595,8 +607,25 @@ class BrowserSim {
     }
 
     // ---- dead reckoning experiment (deadreckon.js) ----------------------------
-    startDeadReckoning(perfect) { this.dr = new DeadReckoning(this.ac, perfect); }
-    _deadReckoning(dt) { if (this.dr) this.dr.step(this.ac, this.sens, dt); }
+    // Beside its own estimators run three copies of the plane's navigation
+    // filter (always on the plane's realistic sensors).
+    startDeadReckoning(perfect) {
+      const X = this.fc.X, sim = this;
+      X.fc_shadow_start(1);
+      this.dr = new DeadReckoning(this.ac, perfect, {
+        get origin() { return sim.origin || [0, 0]; },
+        get dongle() { return [sim.opts.dongleN, sim.opts.dongleE]; },
+        get p0() { return sim.opts.rssiP0; },
+        shadow(k) { const og = sim.origin || [0, 0]; return X.fc_shadow_at(k, 0) >= 1 ? [og[0] + X.fc_shadow_at(k, 1), og[1] + X.fc_shadow_at(k, 2), X.fc_shadow_at(k, 3)] : null; },
+      });
+    }
+    stopDeadReckoning() { this.dr = null; this.fc.X.fc_shadow_start(0); }
+    _deadReckoning(dt) {
+      if (!this.dr) return;
+      const a = this.ac.aero, dp = Math.max(0, a.qbar + FDM.gauss());   // the copy's own pitot, ~1 Pa noise
+      this.fc.X.fc_shadow_pitot(Math.sqrt(2 * dp / (a.rho || 1.225)));
+      this.dr.step(this.ac, this.sens, dt);
+    }
 
     truth() {
       const ac = this.ac, [roll, pitch, yaw] = ac.euler();
