@@ -67,10 +67,19 @@ compass on its own bus). `-DDEVKITC1_V1=0` builds a bare bench board (USB
 telemetry, RC PPM on GPIO39, every sensor on one bus). The same compile-time
 pin check as on the Nano applies (`src/pin_check.h`).
 
-**Power: 5 V on the 5V pin from a 5 V BEC** (or buck converter) off the
-pack. The DevKitC-1 has its own 3.3 V regulator but, unlike the Nano, cannot
+**Power: 5 V on the 5V pin from its own MP1584 buck ("buck C", set to
+5.1 V)** off the avionics branch, separate from the servo buck (A) and the
+switched Pi buck (B). The DevKitC-1 has its own 3.3 V regulator but, unlike the Nano, cannot
 take the 3S pack directly. The USB console is the port marked **UART**
-(GPIO43/44, through the board's USB-to-UART bridge).
+(GPIO43/44, through the board's USB-to-UART bridge). Espressif lists USB and the 5V pin as mutually
+exclusive supplies: pull the avionics fuse before plugging USB in on the bench.
+
+**Mounting for radio range.** Lengthwise on top of the flight-controller
+shelf (280–350 mm from the nose), components up, USB ports forward and the
+module's PCB antenna end aft, overhanging the back of the Pi by about 10 mm,
+so nothing conductive lies under the antenna and it sits as far as the pod
+allows from the motor, the ESC, the battery leads and the wing spar. Keep
+wires, the camera ribbon and any carbon at least 15 mm from the antenna end.
 
 | GPIO | Connects to | Notes |
 |---|---|---|
