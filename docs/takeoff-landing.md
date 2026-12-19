@@ -181,7 +181,7 @@ steer by them: that is the next step (phase 6 of the VIO plan).
   wherever the ground really is. Treat these landings as rough.
 * **Rangefinder**: VL53L1X (0.04-1.3 m in sunlight) or TF-Luna (0.2-8 m); the
   flare starts near 0.9 m, inside either's range. 40 readings a second
-  below 15 m, 5 above 15 m in the climb, cruise or orbit. It is ignored
+  and stops above 6 m in the climb, cruise, search or orbit. It is ignored
   while it disagrees with the barometer by more than 3 m (until they agree
   within 2 m for 1 s; events "rangefinder disagrees with the barometer" /
   "agrees again") and when the sensor stops delivering new readings.
@@ -302,8 +302,8 @@ mission is chosen, on `prepare`, or as soon as
 idle ends; it needs about 40 s to boot and start streaming.
 
 In flight the rangefinder ranges at 40 Hz near the ground; a VL53L1X is **stopped**
-above 10 m while climbing, cruising or circling (it reads nothing that high
-and draws 15-20 mA while ranging). It starts again below 8 m or as soon as
+above 6 m while climbing, cruising, searching or circling (it reads nothing that high
+and draws 15-20 mA while ranging). It starts again below 5 m or as soon as
 the approach begins, well before the flare; if it then delivers nothing
 within a second, the usual rangefinder fault is raised and the flare uses
 the barometer. At the default cruise height (`target_alt_m` 8 m) it stays on all flight. See [performance.md](performance.md).

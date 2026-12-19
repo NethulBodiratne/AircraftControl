@@ -13,7 +13,9 @@
 #include "core/flight_controller.h"
 #include "core/mixer.h"
 #include "core/nav_filter.h"
+#include "core/cpu_governor.h"
 #include "core/pi_power.h"
+#include "core/range_power.h"
 #include "core/pilink.h"
 #include "core/range_geom.h"
 #include "core/ring_fit.h"
@@ -493,6 +495,44 @@ static void testPiPower() {
   CHECK(!p.powered());
   run(0.1f, true, false, never, false);
   CHECK(p.powered());
+}
+
+static void testRangePower() {
+  printf("Rangefinder power: off above 6 m in climb, cruise, search, orbit\n");
+  for (int ph = 0; ph < FC_PHASE_COUNT; ++ph) {
+    const bool high = ph == FC_PHASE_CLIMB || ph == FC_PHASE_CRUISE || ph == FC_PHASE_ORBIT || ph == FC_PHASE_TUNE ||
+                      ph == FC_PHASE_LINK_RECOVER || ph == FC_PHASE_SEARCH;
+    CHECK(rangePauseWanted(false, true, ph, 8.0f) == high);
+    CHECK(rangePauseWanted(true, true, ph, 8.0f) == high);  // the approach wakes it at any height
+    CHECK(!rangePauseWanted(false, false, ph, 8.0f));
+  }
+  CHECK(!rangePauseWanted(false, true, FC_PHASE_CRUISE, 5.5f) && rangePauseWanted(true, true, FC_PHASE_CRUISE, 5.5f));
+  CHECK(!rangePauseWanted(true, true, FC_PHASE_CRUISE, 4.9f));
+}
+
+static void testCpuGovernor() {
+  printf("CPU clock: 240 MHz only for real load, and back\n");
+  CpuGovernor g;
+  uint32_t t = 0;
+  int changes = 0;
+  auto run = [&](float s, uint32_t busy) { for (int i = 0; i < static_cast<int>(s * 200); ++i) { t += 5; changes += g.update(t, busy, 5000); } };
+  run(5.0f, 600);
+  run(0.005f, 9000);  // one or two late cycles: nothing
+  run(0.005f, 9000);
+  run(5.0f, 600);
+  CHECK(!g.boost() && changes == 0);
+  for (int i = 0; i < 5; ++i) { run(0.005f, 9000); run(1.2f, 600); }  // rare ones: nothing
+  CHECK(!g.boost());
+  for (int i = 0; i < 3; ++i) run(0.005f, 9000);  // three within a second: up
+  CHECK(g.boost() && changes == 1);
+  run(9.0f, 400);
+  CHECK(g.boost());
+  run(3.0f, 400);
+  CHECK(!g.boost() && changes == 2);  // down once calm for 10 s
+  run(6.0f, 3500);  // 70 % load: up, and it stays up (47 % at 240 is 70 % at 160)
+  CHECK(g.boost());
+  run(60.0f, 2333);
+  CHECK(g.boost() && changes == 3);
 }
 
 static void testBenchStateMachine() {
@@ -2360,6 +2400,8 @@ int main() {
   testBenchStateMachine();
   testReadiness();
   testPiPower();
+  testRangePower();
+  testCpuGovernor();
   testSafetyReview();
   testEventText();
   testInflightCal();

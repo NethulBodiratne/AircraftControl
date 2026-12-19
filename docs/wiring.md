@@ -135,7 +135,7 @@ Wi-Fi). GPIO3 is usable with care if a pin is ever needed.
   covered (console `aszero`); it is also re-zeroed during each arming warning
   if the readings are steady.
 * **Rangefinder**: **VL53L1X** (0x29, 3.3 V), short mode: about 4 cm to 1.3 m
-  in sunlight, 4 m in the dark, 40 readings a second below 15 m and 5 above.
+  in sunlight, 4 m in the dark, 40 readings a second, stopped above 6 m in cruise.
   Peel off the protective film; aim it straight down through an 8.7 mm hole
   in the floor, no window. A TF-Luna (0x10, 0.2–8 m) is also found if fitted:
   tie its pin 5 to GND for I2C mode; it needs 5 V, its I/O is 3.3 V.

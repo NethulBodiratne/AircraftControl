@@ -11,6 +11,7 @@
 #include "core/fc_types.h"
 #include "core/flight_controller.h"
 #include "core/params.h"
+#include "core/range_power.h"
 #include "link/radio_link.h"
 #include "link/telemetry.h"
 #include "../common/radio_sim.h"
@@ -191,6 +192,11 @@ FC_EXPORT void fc_set_ready_inputs(void* h, int pi, int range, int link, int log
   const fc::ReadyInputs in = {static_cast<uint8_t>(pi), static_cast<uint8_t>(range), static_cast<uint8_t>(link),
                               static_cast<uint8_t>(log)};
   static_cast<Sim*>(h)->fc.setReadyInputs(in);
+}
+// Whether the firmware has the VL53L1X stopped now (core/range_power.h).
+FC_EXPORT int fc_range_paused(void* h, int paused) {
+  const FcStatus& st = static_cast<Sim*>(h)->fc.status();
+  return fc::rangePauseWanted(paused != 0, st.airborne != 0, st.phase, st.altitude_m) ? 1 : 0;
 }
 FC_EXPORT int fc_arm_override(void* h) { return static_cast<Sim*>(h)->fc.requestArmOverride() ? 1 : 0; }
 

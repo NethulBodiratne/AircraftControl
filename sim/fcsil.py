@@ -146,6 +146,7 @@ class FlightCore:
         lib.fc_request_disarm.argtypes = [ctypes.c_void_p, ctypes.c_int]
         lib.fc_request_avoid.argtypes = [ctypes.c_void_p, ctypes.c_int]
         lib.fc_set_ready_inputs.argtypes = [ctypes.c_void_p] + [ctypes.c_int] * 4
+        lib.fc_range_paused.argtypes = [ctypes.c_void_p, ctypes.c_int]
         lib.fc_arm_override.argtypes = [ctypes.c_void_p]
         lib.fc_request_glide.argtypes = [ctypes.c_void_p]
         lib.fc_tlm_frame.argtypes = [ctypes.c_void_p, ctypes.c_int,
@@ -245,6 +246,9 @@ class FlightCore:
     def set_ready_inputs(self, pi=0, range_=0, link=0, log=0):
         """What the take-off waits for (core/readiness.h); 0 = not fitted."""
         self._lib.fc_set_ready_inputs(self._h, int(pi), int(range_), int(link), int(log))
+
+    def range_paused(self, paused):
+        return bool(self._lib.fc_range_paused(self._h, 1 if paused else 0))
 
     def arm_override(self):
         return bool(self._lib.fc_arm_override(self._h))

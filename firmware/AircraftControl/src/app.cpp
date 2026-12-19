@@ -9,12 +9,14 @@
 
 #include "board_config.h"
 #include "pin_check.h"
+#include "core/cpu_governor.h"
 #include "core/events.h"
 #include "core/fc_math.h"
 #include "core/flight_controller.h"
 #include "core/mixer.h"
 #include "core/pi_power.h"
 #include "core/pilink.h"
+#include "core/range_power.h"
 #include "hal/airspeed_ms4525.h"
 #include "hal/bus.h"
 #include "hal/baro_bmp280.h"
@@ -147,6 +149,8 @@ uint32_t gServoTestStartMs = 0;
 uint32_t gCycle = 0;
 uint32_t gNextCycleUs = 0;
 uint32_t gMaxLoopUs = 0;
+uint32_t gBusWaitUs = 0;      // of this cycle: waiting for the I2C sensors
+uint32_t gConsoleDropped = 0; // event lines not printed: console buffer full
 float gCpuPct = 0.0f;       // share of the control period spent working (filtered)
 #if defined(ARDUINO_ARCH_ESP32)
 // The loop sleeps between cycles: a hardware timer wakes the loop task once
@@ -164,13 +168,12 @@ void startCycleTimer(uint32_t periodUs) {
   esp_timer_start_periodic(gCycleTimer, periodUs);
   gTimerPeriodUs = periodUs;
 }
-// CPU clock in flight: 160 MHz, raised to 240 MHz for the rest of the
-// flight if the loop uses more than half of its period at 160.
-bool gCpuBoost = false;
+// CPU clock in flight: 160 MHz, 240 MHz only while the load needs it.
+fc::CpuGovernor gCpuGov;
 uint32_t cpuMhzWanted(bool idle, bool save) {
   if (idle) return 80;
   if (save) return 160;
-  return gCpuBoost ? 240 : 160;
+  return gCpuGov.boost() ? 240 : 160;
 }
 #endif
 bool gWasArmed = false;
@@ -281,15 +284,22 @@ void wifiStatus() {
 // --------------------------------------------------------------------------
 // Event output: console + flight log
 // --------------------------------------------------------------------------
-void printTime(Print& out, uint32_t ms) {
-  char buf[16];
-  snprintf(buf, sizeof(buf), "[%5lu.%03lu] ", static_cast<unsigned long>(ms / 1000),
-           static_cast<unsigned long>(ms % 1000));
-  out.print(buf);
-}
-
 bool telemetryActive();
 void sendTelemetryFrame(const char* buf, size_t len, bool important);
+
+// Console output from the control loop. The serial port (115200 baud: 87 us a
+// byte) must never hold up a cycle, so a line that does not fit the transmit
+// buffer is dropped and counted. Only for events and notes: they are also in
+// the flight log and the telemetry. Replies to typed commands always print.
+void consoleLine(const char* line) {
+#if defined(ARDUINO_ARCH_ESP32) && !(defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT)
+  if (static_cast<size_t>(Serial.availableForWrite()) < strlen(line) + 2) {
+    ++gConsoleDropped;
+    return;
+  }
+#endif
+  Serial.println(line);
+}
 
 void onEvent(void*, uint32_t timeMs, fc::EventId id, float value) {
 #if HAS_PARAM_STORAGE
@@ -313,15 +323,23 @@ void onEvent(void*, uint32_t timeMs, fc::EventId id, float value) {
     const size_t n = tlm::encodeEvt(frame, sizeof(frame), timeMs, fc::eventLevel(id), full);
     sendTelemetryFrame(frame, n, true);
   }
-  printTime(Serial, timeMs);
-  const uint8_t lvl = fc::eventLevel(id);
-  Serial.print(lvl == 2 ? F("ERROR ") : (lvl == 1 ? F("WARN  ") : F("")));
-  Serial.print(text);
-  Serial.print(' ');
-  if (id == fc::EV_PHASE) {
-    Serial.println(fc::phaseName(static_cast<uint8_t>(value)));
-  } else {
-    Serial.println(value, 3);
+  {
+    const uint8_t lvl = fc::eventLevel(id);
+    char val[16];
+    if (id == fc::EV_PHASE) {
+      strncpy(val, fc::phaseName(static_cast<uint8_t>(value)), sizeof(val) - 1);
+      val[sizeof(val) - 1] = '\0';
+    } else {
+      // (by hand: no %f on AVR; larger values than this are not sent)
+      const float v = value > 2.0e6f ? 2.0e6f : value < -2.0e6f ? -2.0e6f : value;
+      const long milli = static_cast<long>(v * 1000.0f + (v < 0 ? -0.5f : 0.5f));
+      const long a = milli < 0 ? -milli : milli;
+      snprintf(val, sizeof(val), "%s%ld.%03ld", milli < 0 ? "-" : "", a / 1000, a % 1000);
+    }
+    char line[112];
+    snprintf(line, sizeof(line), "[%5lu.%03lu] %s%s %s", static_cast<unsigned long>(timeMs / 1000),
+             static_cast<unsigned long>(timeMs % 1000), lvl == 2 ? "ERROR " : (lvl == 1 ? "WARN  " : ""), text, val);
+    consoleLine(line);
   }
 #if HAS_FLASH_LOG
   if (gLog.active()) {
@@ -374,20 +392,16 @@ void updatePowerSwitches(bool idle) {
     setPiPower(gPiPower.powered());
   }
   if (gRangePresent) {
-    // Fast only where height above ground matters: on the ground rolling,
-    // low, landing, or flying by hand. Climbing, cruising or circling above
-    // 10 m it is stopped altogether (it reads nothing past about 4 m, and
-    // ranging draws 15-20 mA); it starts again below 8 m, or as soon as the
-    // approach begins, well before the flare.
+    // Fast where height above ground matters: rolling, low, landing, flying
+    // by hand. High in climb, cruise, search or orbit it is stopped
+    // altogether (core/range_power.h) and starts again on the way down, or as
+    // soon as the approach begins, well before the flare.
     const FcStatus& st = gFc.status();
-    const uint8_t ph = st.phase;
-    const bool upAndAway = st.airborne && (ph == FC_PHASE_CLIMB || ph == FC_PHASE_CRUISE ||
-                                           ph == FC_PHASE_ORBIT || ph == FC_PHASE_TUNE ||
-                                           ph == FC_PHASE_LINK_RECOVER);
-    if (!gRange.paused() && upAndAway && st.altitude_m > 10.0f) {
-      if (gRange.pause()) Serial.println(F("rangefinder paused (high)"));
-    } else if (gRange.paused() && (!upAndAway || st.altitude_m < 8.0f)) {
-      if (gRange.resume()) Serial.println(F("rangefinder ranging again"));
+    const bool pause = fc::rangePauseWanted(gRange.paused(), st.airborne != 0, st.phase, st.altitude_m);
+    if (pause && !gRange.paused()) {
+      if (gRange.pause()) consoleLine("rangefinder paused (high)");
+    } else if (!pause && gRange.paused()) {
+      if (gRange.resume()) consoleLine("rangefinder ranging again");
     }
     if (!gRange.paused()) {
       const uint16_t hz = idle ? 5 : 40;  // 40 Hz = the VL53L1X's 20 ms budget
@@ -474,7 +488,9 @@ void readSensors() {
   gFrame.imu_new = gImu.read(gFrame.gyro, gFrame.accel) ? 1 : 0;
   gFrame.imu_ok = gImu.ok() ? 1 : 0;
 
-  // Slower I2C sensors are staggered so no cycle reads them all.
+  // Slower I2C sensors are staggered so no cycle reads them all. The CPU
+  // sleeps in these transfers: their time is waiting, not work.
+  const uint32_t busStartUs = micros();
   const SensorRates& r = gIdle ? kRatesIdle : (gPowerSave ? kRatesSave : kRatesNormal);
   const uint32_t div50 = gLoopHz / r.baro;        // barometer
   const uint32_t divMag = gLoopHz / r.mag ? gLoopHz / r.mag : 1;  // compasses
@@ -594,6 +610,7 @@ void readSensors() {
     }
   }
   gFrame.battery_ok = gFrame.battery_v > 2.0f ? 1 : 0;
+  gBusWaitUs = micros() - busStartUs;
 
   gFrame.rc_ok = gRc.read(gFrame.rc_us, FC_RC_CHANNELS) ? 1 : 0;
 
@@ -930,7 +947,12 @@ void printStatus() {
   Serial.print(F("  pitot baro ")); Serial.println(gBaro2Present && gBaro2.ok());
 #endif
   Serial.print(F("loop max ")); Serial.print(gMaxLoopUs);
-  Serial.print(F(" us of ")); Serial.println(kPeriodUs);
+  Serial.print(F(" us of ")); Serial.print(kPeriodUs);
+#if defined(ARDUINO_ARCH_ESP32)
+  Serial.print(F("  cpu busy ")); Serial.print(gCpuGov.busyPct(), 1);
+  Serial.print(F(" % at ")); Serial.print(getCpuFrequencyMhz()); Serial.print(F(" MHz"));
+#endif
+  Serial.print(F("  console lines dropped ")); Serial.println(gConsoleDropped);
 }
 
 void printSensors() {
@@ -1168,8 +1190,11 @@ void handleCommand(char* line) {
     gConsoleArm = false;
     gFc.requestDisarm(false);
 #if FC_PARAM_TABLE
+  } else if (!strcmp(cmd, "params") && (armed || gFc.ready().stage != fc::READY_IDLE)) {
+    Serial.println(F("refused while armed (the list takes over a second and stops the loop)"));
   } else if (!strcmp(cmd, "params")) {
     for (int i = 0; i < fc::paramCount(); ++i) {
+      feedWatchdog();  // 14 KB at 115200 baud is longer than the watchdog
       float v = 0;
       fc::paramGet(gFc.params(), fc::paramName(i), &v);
       Serial.print(fc::paramName(i)); Serial.print(F(" = ")); Serial.print(v, 4);
@@ -1300,6 +1325,11 @@ void setup() {
   // The loop now sleeps between cycles (25 Hz on the ground): room for a
   // pasted console line between two reads.
   Serial.setRxBufferSize(1024);
+#if !(defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT)
+  // Without it print() waits for the port once the 128-byte FIFO is full:
+  // two event lines in one cycle would already overrun it.
+  Serial.setTxBufferSize(2048);
+#endif
 #endif
   Serial.begin(115200);
 #if TELEM_UART == 1
@@ -1577,10 +1607,10 @@ void loop() {
   {
     const uint32_t ms = millis();
     if (hal::i2cService(Wire, PIN_I2C_SDA, PIN_I2C_SCL, I2C_CLOCK_HZ, ms))
-      Serial.println(F("I2C bus recovered"));
+      consoleLine("I2C bus recovered");
 #if defined(ARDUINO_ARCH_ESP32)
     if (PIN_I2C2_SDA >= 0 && hal::i2cService(Wire1, PIN_I2C2_SDA, PIN_I2C2_SCL, I2C_CLOCK_HZ, ms))
-      Serial.println(F("compass I2C bus recovered"));
+      consoleLine("compass I2C bus recovered");
 #endif
     // On the ground, disarmed: restart sensors that stopped answering (a
     // brown-out can leave them in their power-up state). Not in flight:
@@ -1635,7 +1665,7 @@ void loop() {
     gCycle = 0;
     gTlmSched.setProfile(idle || gPowerSave ? tlm::PROFILE_SAVE : gBaseProfile);
 #if defined(ARDUINO_ARCH_ESP32)
-    if (idle) gCpuBoost = false;  // each flight starts at 160 MHz
+    if (idle) gCpuGov.reset();  // each flight starts at 160 MHz
     gCpuPct = 0.0f;
     setCpuFrequencyMhz(cpuMhzWanted(idle, gPowerSave));
     startCycleTimer(gPeriodUs);
@@ -1680,7 +1710,7 @@ void loop() {
 #else
     char line[200];
     telemetryLine(line, sizeof(line));
-    Serial.println(line);
+    consoleLine(line);
 #endif
   }
   (void)div25;
@@ -1712,11 +1742,9 @@ void loop() {
   if (used > gMaxLoopUs) gMaxLoopUs = used;
   gCpuPct += (100.0f * used / gPeriodUs - gCpuPct) * 0.01f;
 #if defined(ARDUINO_ARCH_ESP32)
-  // Too busy at 160 MHz (or one cycle overran the period): go to 240.
-  if (!gCpuBoost && !gIdle && !gPowerSave && (gCpuPct > 50.0f || used > gPeriodUs)) {
-    gCpuBoost = true;
-    setCpuFrequencyMhz(240);
-    Serial.println(F("CPU 240 MHz (loop load high at 160)"));
+  if (!gIdle && !gPowerSave && gCpuGov.update(millis(), used > gBusWaitUs ? used - gBusWaitUs : 0, gPeriodUs)) {
+    setCpuFrequencyMhz(cpuMhzWanted(false, false));
+    consoleLine(gCpuGov.boost() ? "CPU 240 MHz (loop load high)" : "CPU 160 MHz (loop load low again)");
   }
 #endif
 }

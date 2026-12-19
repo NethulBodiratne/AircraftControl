@@ -476,6 +476,7 @@ def run(args):
     dt_fdm = 1.0 / args.fdm_rate
     t = 0.0
     wind_on = False
+    range_paused, range_resume_t, range_on_s = False, -1.0, 0.0
     shifted = False
     k = 0
     log_every = max(1, int(round(args.rate / args.log_rate)))
@@ -530,6 +531,18 @@ def run(args):
                 core.set_ready_inputs(pi=0 if args.no_ready_flag else 1, range_=0 if args.no_rangefinder else 1)
                 if args.override_at is not None and t >= args.override_at and PHASES[st.phase] == "WAITRDY":
                     core.arm_override()
+            # The VL53L1X is stopped high up, as app.cpp does; it needs a
+            # sample period (25 ms) to deliver again.
+            if args.rangefinder == "vl53l1x" and not args.no_rangefinder:
+                was = range_paused
+                range_paused = core.range_paused(range_paused)
+                if was and not range_paused:
+                    range_resume_t = t
+                frame.range_paused = 1 if range_paused else 0
+                if range_paused or t < range_resume_t + 0.025:
+                    frame.range_new = 0
+                if not range_paused:
+                    range_on_s += 1.0 / args.rate if st.phase not in (1, 2, 20) else 0.0
             was_armed = bool(out.armed)
             out, st = core.step(frame, int(t * 1e6) + 1000)
             if args.radio:
@@ -770,6 +783,7 @@ def run(args):
         "max_alt_est_err_m": worst("alt_true", "alt_est"),
         "faults_at_end": rows[-1]["faults"] if rows else "",
     }
+    result["range_on_s"] = round(range_on_s, 1)
     result["phases_seen"] = sorted({r["phase"] for r in rows})
     if args.radio:
         ri = core_radio_info
