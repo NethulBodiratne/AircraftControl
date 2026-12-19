@@ -499,7 +499,8 @@ camera only estimates distance from the object's size.
 **Developer → Dead reckoning** (simulator only) compares position estimates
 with the true position. The solid lines are the plane's real navigation:
 three copies of the flight core's `NavFilter`, fed the plane's own
-measurements (`fc_shadow_*` in `sim/wasm/wasm_api.cpp`), so they cannot drift
+measurements (they run only in flight, so Start pressed on the ground waits
+for lift-off; `fc_shadow_*` in `sim/wasm/wasm_api.cpp`), so they cannot drift
 from the flight code. The dashed lines are simpler methods
 (`ground/web/static/sim/deadreckon.js`). Error at landing over 40 simulated
 flights (wind 0–4 m/s, compass calibrated, started 15 s after lift-off):

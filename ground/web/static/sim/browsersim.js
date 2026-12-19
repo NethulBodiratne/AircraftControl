@@ -264,7 +264,8 @@ class BrowserSim {
       this.baro2Offset = 35 + gs() * 10;   // the two barometers never read the same this.crashSent = false;
       this.last = { baro: -1, range: -1, aspd: -1, batt: -1, gps: -1, esc: -1, obs: -1, imu2: -1, mag: -1, baro2: -1 };
       this.sens = { gyro: [0, 0, 0], accel: [0, 0, -G] };
-      this.track = []; this.park = null; this.stopDeadReckoning();
+      this.track = []; this.park = null;
+      const wait = this.drWait; this.stopDeadReckoning(); this.drWait = wait;   // a reset plane compares again on its next flight
       this.pi = new SimPi();
       this.heard = true; this.lr = false; this.ftmLog = []; this.wasSess = false; this.sessSeen = 0; this.okSeen = 0;
       this.navTrack = [];
@@ -609,8 +610,20 @@ class BrowserSim {
     // ---- dead reckoning experiment (deadreckon.js) ----------------------------
     // Beside its own estimators run three copies of the plane's navigation
     // filter (always on the plane's realistic sensors).
+    // The plane's navigation runs only in flight (armed), so pressed on the
+    // ground this waits for lift-off: every line then starts together. After
+    // the landing the lines stay as they were.
     startDeadReckoning(perfect) {
-      const X = this.fc.X, sim = this;
+      this.stopDeadReckoning();
+      this.drWait = { perfect };
+      if (this._drAirborne()) this._drBegin();
+    }
+    _drAirborne() { return !this.ac.parked && !this.ac.onGround && !this.ac.crashed && -this.ac.pos[2] > 1; }
+    // "off", "waiting" (for take-off), "running" or "ended" (landed)
+    drState() { return this.dr ? (this.drEnded ? "ended" : "running") : this.drWait ? "waiting" : "off"; }
+    _drBegin() {
+      const X = this.fc.X, sim = this, perfect = this.drWait.perfect;
+      this.drEnded = false;
       X.fc_shadow_start(1);
       this.dr = new DeadReckoning(this.ac, perfect, {
         get origin() { return sim.origin || [0, 0]; },
@@ -619,9 +632,11 @@ class BrowserSim {
         shadow(k) { const og = sim.origin || [0, 0]; return X.fc_shadow_at(k, 0) >= 1 ? [og[0] + X.fc_shadow_at(k, 1), og[1] + X.fc_shadow_at(k, 2), X.fc_shadow_at(k, 3)] : null; },
       });
     }
-    stopDeadReckoning() { this.dr = null; this.fc.X.fc_shadow_start(0); }
+    stopDeadReckoning() { this.dr = null; this.drWait = null; this.drEnded = false; this.fc.X.fc_shadow_start(0); }
     _deadReckoning(dt) {
-      if (!this.dr) return;
+      if (!this.dr) { if (this.drWait && this._drAirborne()) this._drBegin(); return; }
+      if (this.drEnded) return;
+      if (this.ac.parked || this.ac.crashed) { this.drEnded = true; this.fc.X.fc_shadow_start(0); return; }
       const a = this.ac.aero, dp = Math.max(0, a.qbar + FDM.gauss());   // the copy's own pitot, ~1 Pa noise
       this.fc.X.fc_shadow_pitot(Math.sqrt(2 * dp / (a.rho || 1.225)));
       this.dr.step(this.ac, this.sens, dt);

@@ -354,18 +354,18 @@ function buildDeadReckoning() {
   const el = $("#dr-body"); if (!el) return;
   el.innerHTML = `
   <div class="card span-all"><h3>Position without GPS</h3>
-  <p class="note"><b>Solid lines: the plane's real navigation.</b> Three copies of the flight software's own filter get the same simulated measurements as the plane: as it is now, with a pitot added, and with the camera navigation lost from the moment you press Start.
+  <p class="note"><b>Solid lines: the plane's real navigation.</b> Three copies of the flight software's own filter get the same simulated measurements as the plane: as it is now, with a pitot added, and with the camera navigation lost from the moment the comparison starts.
   <b>Dashed lines: simpler methods, for comparison.</b>
   <b>IMU only</b> integrates acceleration twice, so errors grow with time².
   <b>+ magnetometer</b> keeps the attitude right, but accelerometer bias still integrates twice.
   <b>Airspeed + heading</b> needs a pitot; its error grows with the wind, which it cannot see.
   <b>+ dongle signal strength</b> also estimates the wind and where the dongle is.</p>
   <div class="row"><button class="primary" id="dr-real">Start with realistic sensors</button><button id="dr-perfect">Start with perfect sensors</button><button id="dr-stop">Stop</button>
-  <span class="muted">Start it while the plane is flying. Try Wind in the simulator panel: that is where the methods differ. Perfect sensors apply to the dashed lines only.</span></div></div>
+  <span class="muted">Pressed on the ground, it waits for take-off. Try Wind in the simulator panel: that is where the methods differ. Perfect sensors apply to the dashed lines only.</span></div><p id="dr-status" style="margin:8px 0 0"></p></div>
   <div class="card"><h3>Horizontal position error (log scale)</h3><div class="chart tall" id="dr-chart" style="position:relative"><canvas class="fill"></canvas></div><div class="legend" id="dr-legend"></div></div>
   <div class="card"><h3>Tracks (true track: the thick plain line)</h3><div class="chart tall" id="dr-map" style="position:relative"><canvas class="fill"></canvas></div></div>
   <div class="card span-all"><table class="t" id="dr-table"></table>
-  <p class="note">A copy shows "—" until the plane's navigation is running (it starts at arming). "Camera navigation lost" starts from a good position, so watch how it grows.</p></div>
+  <p class="note">"Camera navigation lost" starts from a good position, so watch how it grows.</p></div>
   <div class="card span-all"><h3>What the current system uses</h3><table class="t">${DR_INPUTS.map(([a, b]) => `<tr><td>${a}</td><td class="muted">${b}</td></tr>`).join("")}</table>
   <p class="note">Wi-Fi signal strength is a poor ruler: walls, trees, the plane's own attitude and antenna pattern move it by ±5 dB or more, which is ±40 % in distance. It cannot give a precise position, but it stops the drift. The ground-station link's own signal strength comes free with every packet. Other Wi-Fi networks are not used: with their positions learned in flight they did not improve the plane's navigation in simulation, and listening on their channels cost FTM ranges and link time.</p></div>`;
   $("#dr-legend").innerHTML = DR_EST.map(([, n, c, cur]) => `<span><i style="background:${c}"></i>${cur ? `<b>${n}</b>` : n}</span>`).join("");
@@ -376,7 +376,11 @@ function buildDeadReckoning() {
 function renderDeadReckoning() {
   const tb = $("#dr-table"); if (!tb) return;
   if (!S.demo || !sim) { tb.innerHTML = `<tr><td class="muted">The experiment needs the simulator (it compares against the true position, which the real plane cannot know). Open Connection… → Simulator.</td></tr>`; return; }
-  const d = sim.dr, h = d ? d.hist : [];
+  const d = sim.dr, h = d ? d.hist : [], state = sim.drState();
+  const noNav = d ? h.length > 5 && !h.some((x) => x.now) : state === "waiting" && !sim.opts.fitPi;
+  setText("dr-status", { off: "", waiting: "<b>Waiting for take-off.</b> Choose a mission and arm: all lines start together at lift-off.",
+    running: "Running.", ended: "Landed: the lines show the finished flight. Press Start again for the next one." }[state] +
+    (noNav ? ` <b>The solid lines are missing because the plane's navigation is off${sim.opts.fitPi ? " (parameter vio_enable is 0)" : ": the Pi is switched off in the Simulator panel"}.</b>` : ""));
   const fmt = (e) => (e < 10 ? e.toFixed(1) : e < 10000 ? e.toFixed(0) : (e / 1000).toFixed(0) + "k");
   const c1 = setupCanvas($("#dr-chart canvas"));
   if (c1) {
@@ -394,7 +398,7 @@ function renderDeadReckoning() {
       let pen = false; h.forEach((x) => { if (!x[k]) { pen = false; return; } pen ? ctx.lineTo(X(x.t), Y(x[k].err)) : ctx.moveTo(X(x.t), Y(x[k].err)); pen = true; });
       ctx.stroke(); ctx.setLineDash([]);
     }
-    if (!h.length) { ctx.fillStyle = cssVar("--muted"); ctx.fillText("not running", w / 2, hh / 2); }
+    if (!h.length) { ctx.fillStyle = cssVar("--muted"); ctx.fillText(state === "waiting" ? "waiting for take-off" : "not running", w / 2, hh / 2); }
   }
   const c2 = setupCanvas($("#dr-map canvas"));
   if (c2) {

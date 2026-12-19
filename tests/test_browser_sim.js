@@ -629,6 +629,23 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
     }
     check(crashes === 0 && bank < 42, `no pitot: ${crashes} crashes in 6 flights, steepest bank ${bank.toFixed(0)} deg`);
   }
+  {
+    // Dead reckoning started on the parked plane, then reset: it waits for
+    // lift-off, every line starts together, and they stay after landing.
+    let sys = null;
+    const sim = await BrowserSim.create((l) => { const [t, d] = Protocol.parseLine(l); if (t === "SYS") sys = d; }, () => {});
+    sim.setOptions({ obstacles: "none" });
+    let hb = 0; const run = (s) => { for (let i = 0; i < s * 20; i++) { sim.advance(0.05); if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++)); } };
+    run(3); sim.startDeadReckoning(false); run(3);
+    check(sim.drState() === "waiting" && !sim.dr, "dead reckoning waits on the ground: " + sim.drState());
+    sim.resetAircraft(); run(2);
+    check(sim.drState() === "waiting", "still waiting after a reset");
+    sim.rx(Protocol.command("mission 4")); run(0.5); sim.rx(Protocol.command("arm yes")); run(25);
+    const h = sim.dr ? sim.dr.hist : [];
+    check(h.length > 50 && h.every((x) => x.now && x.now_pitot && x.now_novio && x.imu), `every line from lift-off on: ${h.filter((x) => x.now).length}/${h.length}`);
+    run(200);
+    check(sim.drState() === "ended" && sim.dr.hist.every((x) => x.now), "lines kept after landing: " + sim.drState() + " " + (sys && sys.phase));
+  }
   console.log("browser simulator:", fails ? `${fails} failures` : "OK");
   process.exit(fails ? 1 : 0);
 })();
