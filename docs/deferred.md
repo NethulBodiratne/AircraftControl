@@ -82,10 +82,10 @@ to be found.
   differences in the compiled simulator. Relying on the 5-flight median.
 * (Fixed since: fence_radio_range looping out of the fence and back - the
   hand-off orbit's homing now ends for good once home, then it circles.)
-* **The browser simulator's tests are random** (no fixed seed): the old code
-  also fails one test in about two runs of five (cruise-speed sweep spinner
-  strike, range rings); the new code about one in three (those, plus once
-  dead reckoning and once the gear cycle's spinner strike). Seed them.
+* **The browser simulator's tests** now fly fixed noise (Dec 19; `SEED=n`
+  for another set), so CI no longer fails at random. The rare failures are
+  still there on other seeds, 6 of seeds 1-24: gliding down into a tree (2, 4,
+  6, 17), the gear jam landing (7), a spinner strike on landing (24).
 * **Out of FTM reach in the search's first seconds** (partly fixed): when
   the climb heads away from a far dongle (ring 120–150 m with a 150 m reach)
   the climb now hands over to the search from 5 m up once past 80 % of reach.

@@ -14,9 +14,26 @@ globalThis.S = { settings: {} };   // the planner reads ground-station settings
 vm.runInThisContext(fs.readFileSync(path.join(ROOT, "ground/web/static/navproject.js"), "utf8"), { filename: "navproject.js" });
 vm.runInThisContext(fs.readFileSync(path.join(ROOT, "ground/web/static/planner.js"), "utf8"), { filename: "planner.js" });
 
+// Repeatable noise: every simulator starts its own sequence, numbered in the
+// order they are created, so one check cannot change the next one's numbers.
+// SEED=n flies another set (before trusting a change, try a few).
+const SEED = +(process.env.SEED || 1);
+// A check that sets its own Math.random (to fly the same noise twice) keeps it.
+let simCount = 0, ours = Math.random;
+function seedRandom(n) {  // mulberry32
+  let a = (SEED * 1000003 + n * 7919) >>> 0;
+  ours = Math.random = () => {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 // The scenarios below were timed with the 1.5 s arming warning: they keep it.
 // The plane's own 5 s countdown has a check of its own (readyCountdown).
-const createSim = BrowserSim.create;
+const createRaw = BrowserSim.create;
+const createSim = (...a) => { ++simCount; if (Math.random === ours) seedRandom(simCount); return createRaw(...a); };
 BrowserSim.create = async (...a) => { const sim = await createSim(...a); sim.rx("set arm_countdown_s 1.5\n"); return sim; };
 async function readyCountdown() {
   let sys = null, rdy = null, out = null;
