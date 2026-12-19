@@ -398,6 +398,7 @@ class FlightController {
   void sideCentre(float n, float e, float R, float* cN, float* cE) const;
   // The dongle search (SEARCH phase)
   bool wantSearch() const;
+  static const float kEarlySearchAltM;
   int8_t searchMode_ = -1;      // -1 not started, 0 range band, 1 circle
   uint8_t searchBand_ = 0;      // band: 0 circling, 1 closing in, 2 opening out
   float searchHold_ = 0.0f;     // heading held while opening out

@@ -86,11 +86,13 @@ to be found.
   also fails one test in about two runs of five (cruise-speed sweep spinner
   strike, range rings); the new code about one in three (those, plus once
   dead reckoning and once the gear cycle's spinner strike). Seed them.
-* **Out of FTM reach in the search's first seconds**: when the climb heads
-  away from a far dongle (ring 120–150 m with a 150 m reach) the search starts
-  beyond reach and needs 10–20 s to get back (you chose to keep the climb
-  straight). It is most of the 8 % mean out-of-reach time; 30–55 % of such a
-  search.
+* **Out of FTM reach in the search's first seconds** (partly fixed): when
+  the climb heads away from a far dongle (ring 120–150 m with a 150 m reach)
+  the climb now hands over to the search from 5 m up once past 80 % of reach.
+  Flights with the dongle 120 m+ out spend 17 % of the search/orbit beyond
+  reach instead of 26 % (median 23 → 16 %). The ground roll and the climb
+  below 5 m still carry the plane out; a pre-flight warning when the ground
+  ring is near the reach was considered and not added.
 * **No-VIO cold starts lock later** with the search (median 34 → 42 s on
   flights both versions locate), although more of them lock.
 * **No-VIO recovery from far out** is weak (flyaway test: 118–399 m over six

@@ -915,6 +915,21 @@ void NavFilter::ringFitFinish(const NavInputs& in) {
   fit_.reset();
 }
 
+// Without VIO a lock can take the mirror image of the dongle across the
+// path: the candidates carry their own wind, and a wrong wind with the
+// mirrored dongle fits the same ranges. The ring fit (on the dead-reckoned
+// path, no wind) is a second opinion: when it is clear (error <= 10 m) and
+// puts the dongle on the other side, more than its 3 sigma + 30 m from the
+// leading cluster (both relative to the plane, the cluster's after its wind
+// correction), the lock waits.
+bool NavFilter::fitVetoes(const float m[4], float tau, float pN, float pE, bool vioNow) const {
+  if (vioNow || !out_.fitOk || out_.fitSd > 10.0f) return false;
+  tau = maxf(tau, 0.0f);
+  const float lN = m[0] - (pN + m[2] * tau), lE = m[1] - (pE + m[3] * tau);
+  const float fN = out_.fitN - pN, fE = out_.fitE - pE;
+  return sqrtf(sqf(lN - fN) + sqf(lE - fE)) > 3.0f * out_.fitSd + 30.0f;
+}
+
 // Candidate dongle positions (before the lock): FTM ranges update and
 // weigh them; weak-signal bounds and RSSI only nudge the weights, at most
 // every 2 s and by a capped amount.
@@ -958,7 +973,7 @@ void NavFilter::bankRange(const RangeMeas& r, const NavInputs& in, float pN, flo
       if (rechecks_ < 255) ++rechecks_;
     }
     float m[4], C[4][4];
-    if (loc_.lockable(horiz, m, C)) {
+    if (loc_.lockable(horiz, m, C) && !fitVetoes(m, in.nowUs * 1e-6f - loc_.seedT(), pN, pE, vioNow)) {
       lockDongle(m, C, in.nowUs * 1e-6f - loc_.seedT());
       fit_.reset();
       return;

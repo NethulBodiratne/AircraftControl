@@ -692,6 +692,31 @@ Results (thresholds chosen on cold-start seeds 1–10, judged on 11–20;
 
 Stricter limits (4 m, 3 m, Δχ² 50) were no more accurate and slower.
 
+## Starting the search early when the climb leaves FTM's reach
+
+The climb to `target_alt_m` flies straight. With the dongle already 120–150 m
+from the take-off point (150 m reach) that carried the plane well past reach
+before the search began. Now, from 5 m up, a climb that is past 80 % of reach
+(the same test as the turn-back) hands over to the search at once: the search
+keeps climbing to its height and its turn-back flies back into reach. Below
+5 m the climb stays straight. Only when a search is wanted (orbit mission,
+dongle not located). Over 140 cold starts, flights with the dongle 120 m+ out
+spent 17 % of the search/orbit beyond reach instead of 26 % (median 23 →
+16 %); located, lock time and dongle error unchanged (5 m and 6 m measured
+the same; 5 m chosen).
+
+## A mirrored lock without VIO: the ring fit as a second opinion
+
+Without VIO the candidates carry their own wind, and a wrong wind with the
+dongle mirrored across the path fits the same ranges: one cold start locked
+137 m off with a 4 m error estimate and flew 1 km away. The ring fit (on the
+dead-reckoned path, no wind) had the dongle on the right side. So a no-VIO
+lock now waits while the fit is clear (error ≤ 10 m) and puts the dongle more
+than its 3 σ + 30 m from the leading cluster, both relative to the plane (the
+cluster's after its wind correction). No-VIO over 20 cold starts: farthest
+from home 1046 → 228 m, worst position-to-dongle error 436 → 48 m, 20/20
+located, median lock 40 → 45 s. VIO flights are unchanged.
+
 ## A fly-away without VIO, found and fixed
 
 With no VIO and the link nearly gone, the only radio information was a fixed

@@ -272,6 +272,7 @@ class NavFilter {
   void seedFromRing(float anchorUp);
   void ringFitStep(const NavInputs& in, float tS, float pN, float pE, float dz, float range, float sd, float horiz);
   void ringFitFinish(const NavInputs& in);
+  bool fitVetoes(const float m[4], float tau, float pN, float pE, bool vioNow) const;
   void bankRange(const RangeMeas& r, const NavInputs& in, float pN, float pE, float h);
   void lockDongle(const float m[4], const float C[4][4], float tau);
   void reopenDongle(float pN, float pE, float horiz, uint32_t nowMs);

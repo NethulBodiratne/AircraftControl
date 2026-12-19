@@ -1265,6 +1265,10 @@ void FlightController::enterMission() {
 // Only before the orbit: the circuit and the tuning racetrack start from the
 // climb-out on the runway line, and after a search they would not (an
 // approach not lined up with the runway, a racetrack among the trees).
+// Lowest height at which the climb hands over to the search early (beyond
+// 80 % of FTM's reach): the 2 m wing dips ~0.5 m at 30 deg of bank.
+const float FlightController::kEarlySearchAltM = 5.0f;
+
 bool FlightController::wantSearch() const {
   const bool flightMission = mission_ == FC_MISSION_ORBIT;
   return flightMission && p_.ftm_acquire_s > 0.0f && ftmReach_.any && nav_.out().dlState != DL_LOCKED;
@@ -2147,6 +2151,19 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       altSp_ = p_.target_alt_m;
       pitchMinLim_ = 0.0f;  // never point the nose down in the climb-out
       thrTarget_ = p_.thr_climb;
+#if FC_NAV
+      // Past 80 % of FTM's reach already (a dongle far from the take-off
+      // point, the climb carrying the plane away from it): from 5 m up the
+      // search takes over early. It keeps climbing to its height and its
+      // turn-back flies back into reach. Below 5 m the climb stays straight.
+      if (alt >= kEarlySearchAltM && alt < p_.target_alt_m - 0.5f && reachBack_ && wantSearch()) {
+        emit(EV_REACH_BACK, reachRange_ > 0.0f ? reachRange_ : ftmReach_.reach);
+        searchMode_ = -1;
+        searchBand_ = 0;
+        setPhase(FC_PHASE_SEARCH);
+        break;
+      }
+#endif
       if (alt >= p_.target_alt_m - 0.5f) {
 #if FC_NAV
         // The ground dongle not located yet: search for it first.
