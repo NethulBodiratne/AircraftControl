@@ -152,6 +152,21 @@ SCENARIOS = [
      {"need_complete": False, "refused": True}),
 ]
 
+# Flown last, after the random ones: a scenario's seed is its place in the list,
+# and these must not shift the others'.
+READY_SCENARIOS = [
+    # The Pi has no power until the arm request (core/readiness.h): the
+    # take-off waits for it, then flies with VIO from the roll on.
+    ("ready_pi_boots_20s", "--mission circuit --vio --pi-boot 20 --duration 190",
+     {"nav_max": 40.0, "event": "TAKE-OFF COUNTDOWN"}),
+    # It never comes up: given up after ready_wait_s, motor never on.
+    ("ready_pi_never", "--mission circuit --vio --pi-boot 999 --duration 80",
+     {"need_complete": False, "grounded": True, "event": "not ready in time"}),
+    # ... unless the pilot overrides the wait.
+    ("ready_override", "--mission circuit --vio --pi-boot 999 --override-at 12",
+     {"event": "OVERRIDE"}),
+]
+
 
 def _run_one(job):
     name, argline, crit, seed = job
@@ -192,6 +207,8 @@ def _run_one(job):
     if crit.get("refused"):
         if result["max_alt_m"] > 1.0 or not any("arming refused" in ev[2] for ev in events):
             problems.append("expected arming to be refused")
+    if crit.get("grounded") and result["max_alt_m"] > 1.0:
+        problems.append("left the ground")
     if "radial" in crit:
         e = result.get("nav_radial_excess_m")
         if e is None or e > crit["radial"]:
@@ -250,6 +267,7 @@ def main():
     scen = list(SCENARIOS)
     if not a.quick:
         scen += random_scenarios(a.monte_carlo, a.seed)
+    scen += READY_SCENARIOS
     jobs = []
     for i, (n, s, c) in enumerate(scen):
         if a.only not in n:

@@ -13,6 +13,7 @@
 #include "core/flight_controller.h"
 #include "core/mixer.h"
 #include "core/nav_filter.h"
+#include "core/pi_power.h"
 #include "core/pilink.h"
 #include "core/range_geom.h"
 #include "core/ring_fit.h"
@@ -193,6 +194,7 @@ struct Bench {
     memset(events, 0, sizeof(events));
     fc.setEventSink(sink, this);
     fc.begin();
+    fc.params().arm_countdown_s = 1.5f;  // just the ARMING warning; the wait has its own test
     staticAccel(0, 0, s.accel);
     s.imu_ok = s.imu_new = 1;
     s.baro_ok = s.baro_new = 1;
@@ -291,6 +293,206 @@ static void testSafetyReview() {
     d.run(0.4f);
     CHECK(d.events[EV_RANGE_DISAGREE] == 1);
   }
+}
+
+// Waiting until everything is ready, the countdown, and what calls it off.
+static void testReadiness() {
+  printf("Readiness: wait for the Pi, rangefinder, link; countdown; cancel; override\n");
+  pilink::Health piOk;
+  memset(&piOk, 0, sizeof(piOk));
+  piOk.mode = pilink::HEALTH_MODE_READY;
+  const ReadyInputs all = {1, 1, 3, 2};
+  auto start = [](Bench& b, const ReadyInputs& in) {
+    b.fc.params().arm_countdown_s = 5.0f;
+    b.fc.params().vio_enable = 1.0f;
+    b.s.mission_select = FC_MISSION_CIRCUIT;
+    b.s.range_ok = b.s.range_new = b.s.range_in_limits = 1;
+    b.s.range_m = b.fc.params().range_mount_m;
+    b.fc.setReadyInputs(in);
+    b.run(3.0f);
+    b.s.arm_request = 1;
+    b.run(1.2f);
+  };
+  auto runPi = [&](Bench& b, float sec) {  // HEALTH at 5 Hz
+    for (float t = 0; t < sec; t += 0.2f) { b.fc.pushPiHealth(piOk); b.run(0.2f); }
+  };
+  {  // the Pi boots late: waits with the motor off, camera asked for, then 5 s
+    Bench b;
+    start(b, all);
+    CHECK(b.fc.status().phase == FC_PHASE_WAIT_READY && b.out.armed == 0);
+    CHECK(b.fc.ready().stage == READY_WAITING && b.fc.ready().unmet == READY_PI);
+    pilink::State st;
+    b.fc.piState(&st);
+    CHECK(st.vio_req == pilink::VIO_RUN && st.armed == 0);
+    b.run(20.0f);
+    CHECK(b.fc.status().phase == FC_PHASE_WAIT_READY && b.out.servo_us[SERVO_ESC] == 1000);
+    runPi(b, 3.0f);
+    CHECK(b.fc.ready().stage == READY_COUNTDOWN && b.out.armed == 0);
+    CHECK_NEAR(b.fc.ready().left_s, 2.0f, 0.25f);
+    runPi(b, 1.0f);
+    CHECK(b.fc.status().phase == FC_PHASE_ARMING && b.out.throttle == 0.0f);
+    runPi(b, 1.4f);
+    CHECK(b.fc.status().phase == FC_PHASE_TAKEOFF_ROLL);
+    CHECK(b.events[EV_READY_COUNTDOWN] == 1);
+  }
+  {  // the Pi stops being ready in the countdown: back to waiting, full countdown again
+    Bench b;
+    start(b, all);
+    runPi(b, 2.0f);
+    piOk.mode = pilink::HEALTH_MODE_FAULT;
+    runPi(b, 1.0f);
+    CHECK(b.fc.ready().stage == READY_WAITING && b.out.armed == 0);
+    piOk.mode = pilink::HEALTH_MODE_READY;
+    runPi(b, 1.0f);
+    CHECK(b.fc.ready().stage == READY_COUNTDOWN && b.fc.ready().left_s > 3.5f);
+  }
+  {  // never ready: gives up after ready_wait_s, names it, and a new request starts over
+    Bench b;
+    start(b, all);
+    b.run(60.0f);
+    CHECK(b.fc.status().phase == FC_PHASE_DISARMED && b.events[EV_READY_TIMEOUT] == 1);
+    CHECK(b.events[EV_NR_PI] == 1 && b.events[EV_NR_RANGE] == 0 && b.events[EV_NR_LINK] == 0);
+    CHECK(b.fc.armRequestSpent() && b.out.armed == 0);
+    b.run(5.0f);
+    CHECK(b.fc.status().phase == FC_PHASE_DISARMED);
+    b.s.arm_request = 0; b.run(0.1f);
+    b.s.arm_request = 1; b.run(1.2f);
+    CHECK(b.fc.status().phase == FC_PHASE_WAIT_READY);
+  }
+  {  // each other item blocks; the flight log only warns
+    Bench r;
+    start(r, all);
+    r.s.range_ok = 0;
+    runPi(r, 3.0f);
+    CHECK(r.fc.ready().unmet == READY_RANGE && r.fc.ready().stage == READY_WAITING);
+    Bench l;
+    start(l, ReadyInputs{1, 1, 2, 2});
+    runPi(l, 3.0f);
+    CHECK(l.fc.ready().unmet == READY_LINK && l.out.armed == 0);
+    Bench g;
+    g.fc.params().gear_type = 2.0f;
+    start(g, all);
+    runPi(g, 0.4f);
+    CHECK(g.fc.ready().unmet == 0);  // down and locked (timed)
+    Bench w;
+    start(w, ReadyInputs{1, 1, 3, 1});
+    runPi(w, 1.0f);
+    CHECK(w.fc.ready().stage == READY_COUNTDOWN && w.events[EV_LOG_WARN] == 1);
+  }
+  {  // called off: released, link lost, plane moved - waiting, counting down and arming
+    for (int stage = 0; stage < 3; ++stage)
+      for (int why = 1; why <= 3; ++why) {
+        Bench b;
+        start(b, all);
+        if (stage) runPi(b, stage == 1 ? 1.0f : 4.0f);
+        CHECK(b.fc.status().phase == (stage == 2 ? FC_PHASE_ARMING : FC_PHASE_WAIT_READY));
+        if (why == 1) b.s.arm_request = 0;
+        if (why == 2) b.fc.setReadyInputs(ReadyInputs{1, 1, 1, 2});
+        if (why == 3) b.s.gyro[0] = 0.6f;
+        runPi(b, 0.4f);
+        CHECK(b.fc.status().phase == FC_PHASE_DISARMED && b.out.armed == 0);
+        CHECK(b.out.servo_us[SERVO_ESC] == 1000);
+        b.s.gyro[0] = 0.0f;
+        b.fc.setReadyInputs(all);
+        runPi(b, 10.0f);  // and it does not start by itself afterwards
+        CHECK(b.fc.status().phase == FC_PHASE_DISARMED);
+      }
+  }
+  {  // override: skips the added items, still counts down, never the old checks
+    Bench b;
+    CHECK(!b.fc.requestArmOverride());  // only while waiting
+    start(b, all);
+    CHECK(b.fc.requestArmOverride());
+    b.run(1.0f);
+    CHECK(b.fc.ready().stage == READY_COUNTDOWN && b.out.armed == 0);
+    b.run(4.2f);
+    CHECK(b.fc.status().phase == FC_PHASE_TAKEOFF_ROLL);
+    Bench v;  // battery goes flat while overridden: refused
+    start(v, all);
+    v.fc.requestArmOverride();
+    v.s.battery_ok = 0;
+    v.run(6.0f);
+    CHECK(v.out.armed == 0 && v.events[EV_ARM_REFUSED] == 1);
+    Bench q;  // vio_enable 2 is the owner's own rule: not skipped either
+    q.fc.params().vio_enable = 2.0f;
+    start(q, all);
+    q.fc.params().vio_enable = 2.0f;
+    q.fc.requestArmOverride();
+    q.run(6.0f);
+    CHECK(q.out.armed == 0 && q.events[EV_VIO_NOT_READY] == 1);
+    Bench n;  // a link already lost when overriding does not cancel it
+    start(n, ReadyInputs{1, 1, 1, 2});
+    n.fc.requestArmOverride();
+    n.run(5.2f);
+    CHECK(n.fc.status().phase == FC_PHASE_TAKEOFF_ROLL);
+  }
+  {  // a failed baseline check refuses at once, no waiting
+    Bench b;
+    b.s.battery_v = 9.0f;
+    start(b, all);
+    CHECK(b.events[EV_ARM_REFUSED] == 1 && b.fc.status().phase == FC_PHASE_DISARMED);
+  }
+}
+
+// When the Pi has power (pi_power.h).
+static void testPiPower() {
+  printf("Pi power: idle off with a clean shutdown, wake hold, restart\n");
+  const uint32_t never = 0xFFFFFFFFu;
+  PiPower p;
+  uint32_t t = 1000;
+  p.begin(t);
+  auto run = [&](float s, bool active, bool armed, uint32_t age, bool ack) {
+    for (int i = 0; i < static_cast<int>(s * 25.0f); ++i) { t += 40; p.update(t, active, armed, 120.0f, age, ack); }
+  };
+  run(119.0f, false, false, 500, false);
+  CHECK(p.state() == PiPower::ON);
+  run(3.0f, false, false, 500, false);
+  CHECK(p.state() == PiPower::STOPPING && p.powered());  // asked first, still powered
+  run(0.5f, false, false, 100, true);   // answers
+  run(5.0f, false, false, 5000, true);  // silent, but not long enough to have halted
+  CHECK(p.powered());
+  run(0.1f, false, false, 8000, true);
+  CHECK(p.state() == PiPower::OFF);
+  run(300.0f, false, false, never, true);
+  CHECK(p.state() == PiPower::OFF);
+  // A mission is chosen: on at once, and held well past the 120 s.
+  p.wake(t, 600.0f);
+  run(0.1f, false, false, never, false);
+  CHECK(p.state() == PiPower::ON);
+  run(590.0f, false, false, 500, false);
+  CHECK(p.state() == PiPower::ON && p.holdLeftS(t) < 12);
+  run(12.0f, false, false, 500, false);
+  CHECK(p.state() == PiPower::STOPPING);
+  // Woken again during the shutdown: finishes it, then powers up.
+  p.wake(t, 600.0f);
+  run(7.0f, false, false, 500, false);
+  CHECK(p.state() == PiPower::STOPPING);
+  run(1.2f, false, false, 500, false);  // never answered: cut after 10 s
+  CHECK(p.state() == PiPower::OFF);
+  run(1.2f, false, false, never, false);
+  CHECK(p.state() == PiPower::ON);
+  // A flight ends the hold; the 120 s count from its end.
+  run(200.0f, true, true, 500, false);
+  CHECK(p.state() == PiPower::ON && p.holdLeftS(t) == 0);
+  run(119.0f, false, false, 500, false);
+  CHECK(p.state() == PiPower::ON);
+  // "pi off": at once, but never while something runs.
+  p.requestOff();
+  run(0.1f, true, false, 500, false);
+  CHECK(p.state() == PiPower::ON);
+  p.requestOff();
+  run(0.1f, false, false, 500, false);
+  CHECK(p.state() == PiPower::STOPPING);
+  // Answers but never stops talking: cut after 30 s at the latest.
+  run(29.0f, false, false, 100, true);
+  CHECK(p.powered());
+  run(1.2f, false, false, 100, true);
+  CHECK(!p.powered());
+  // Arming with the Pi off powers it.
+  run(2.0f, false, false, never, false);
+  CHECK(!p.powered());
+  run(0.1f, true, false, never, false);
+  CHECK(p.powered());
 }
 
 static void testBenchStateMachine() {
@@ -2156,6 +2358,8 @@ int main() {
   testAltitudeEstimator();
   testParams();
   testBenchStateMachine();
+  testReadiness();
+  testPiPower();
   testSafetyReview();
   testEventText();
   testInflightCal();

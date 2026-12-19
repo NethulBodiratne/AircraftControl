@@ -413,6 +413,11 @@ def run(args):
         if args.gear_type >= 2:  # bench-calibrated feedback (gear cal)
             core.set_param("gear_fb_up", 900)
             core.set_param("gear_fb_down", 3100)
+    # Scenario times (--manual, --fail, ...) count from --arm-at with the 1.5 s
+    # warning they were written for; a run with the ground station, or with
+    # --pi-boot, has the plane's real 5 s countdown.
+    if not args.gcs and args.pi_boot is None:
+        core.set_param("arm_countdown_s", 1.5)
     for item in args.set or []:
         k, _, v = item.partition("=")
         core.set_param(k.strip(), float(v))
@@ -521,6 +526,10 @@ def run(args):
                     frame.rc_us[ch] = 1500
                 if manual and pilot:
                     pilot.fill(t, frame, st)
+            if args.pi_boot is not None:
+                core.set_ready_inputs(pi=0 if args.no_ready_flag else 1, range_=0 if args.no_rangefinder else 1)
+                if args.override_at is not None and t >= args.override_at and PHASES[st.phase] == "WAITRDY":
+                    core.arm_override()
             was_armed = bool(out.armed)
             out, st = core.step(frame, int(t * 1e6) + 1000)
             if args.radio:
@@ -943,6 +952,12 @@ def build_parser():
     ap.add_argument("--vio-scale-err", type=float, default=0.03, help="1-sigma VIO scale error")
     ap.add_argument("--vio-yaw-drift", type=float, default=1.0, help="1-sigma VIO heading drift, deg/min")
     ap.add_argument("--vio-features", type=int, default=80, help="features tracked by the simulated VIO")
+    ap.add_argument("--pi-boot", type=float, default=None, metavar="S",
+                    help="with --vio: the Pi has no power until the arm request and needs S seconds to boot; "
+                         "the take-off waits for it (core/readiness.h)")
+    ap.add_argument("--no-ready-flag", action="store_true",
+                    help="with --pi-boot: take off without waiting, as before the wait existed (comparison)")
+    ap.add_argument("--override-at", type=float, default=None, metavar="T", help="'arm override' at T while waiting")
     ap.add_argument("--duration", type=float, default=150.0)
     ap.add_argument("--arm-at", type=float, default=4.0,
                     help="time the arm switch is turned on (s)")

@@ -17,7 +17,7 @@ from fcsil import MISSIONS, PHASES, TelemetryCodec
 
 # Same intervals as the firmware's USB profile (link/telemetry.cpp), seconds.
 INTERVALS = {"SYS": 0.25, "ATT": 0.04, "ALT": 0.1, "OUT": 0.1, "IMU": 0.04,
-             "RC": 0.2, "SEN": 0.5, "CAL": 0.5, "NAV": 0.2, "LNK": 0.5}
+             "RC": 0.2, "SEN": 0.5, "CAL": 0.5, "NAV": 0.2, "LNK": 0.5, "RDY": 0.25}
 LINK_TIMEOUT_S = 1.0     # matches kGcsLinkTimeoutMs
 MAN_TIMEOUT_S = 0.5      # matches kGcsManTimeoutMs
 
@@ -32,6 +32,7 @@ class GcsBridge:
         self.sock.setblocking(False)
         self.next_send = {k: 0.0 for k in INTERVALS}
         self.arm_request = False
+        self.waiting = False
         self.mission = MISSIONS["none"]
         self.last_rx = None
         self.last_man = None
@@ -106,7 +107,10 @@ class GcsBridge:
         if cmd == "arm":
             if args[:1] == ["yes"]:
                 self.arm_request = True
-                self.console("arm requested - PROPELLER WILL SPIN after the warning")
+                self.console("arm requested - PROPELLER WILL SPIN after the countdown")
+            elif args[:1] == ["override"]:
+                self.console("arm override: countdown starts" if core.arm_override()
+                             else "arm override refused: not waiting")
             else:
                 self.console("type 'arm yes' to confirm")
         elif cmd == "disarm":
@@ -152,6 +156,8 @@ class GcsBridge:
         elif cmd == "avoid" and args:
             k = {"climb": 1, "left": 2, "right": 3}.get(args[0], 0)
             self.console("avoid ok" if core.request_avoid(k) else "avoid refused")
+        elif cmd in ("prepare", "pi"):
+            self.console("ok, the simulated Pi is always on")
         elif cmd == "aszero":
             self.console("airspeed zeroed")
         elif cmd in ("tlm", "help", "?", "save", "sensors", "servotest", "wifi"):
@@ -186,6 +192,11 @@ class GcsBridge:
         # The console arm request is cleared once a flight ends (as in app.cpp).
         if was_armed and not out.armed:
             self.arm_request = False
+        # Nor does a refused or cancelled attempt stay pending.
+        phase = PHASES[self.core.status.phase]
+        if self.waiting and phase == "DISARM" and not out.armed:
+            self.arm_request = False
+        self.waiting = phase == "WAITRDY"
         for name, interval in INTERVALS.items():
             if t >= self.next_send[name]:
                 self.next_send[name] = t + interval

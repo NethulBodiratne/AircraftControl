@@ -18,6 +18,7 @@
 #include "mixer.h"
 #include "nav_filter.h"
 #include "pilink.h"
+#include "readiness.h"
 #include "params.h"
 #include "pid.h"
 #include "sensor_manager.h"
@@ -53,6 +54,16 @@ class FlightController {
 
   const FcStatus& status() const { return st_; }
   const CalStatus& calStatus() const { return cal_.status(); }
+
+  // ---- waiting for a take-off (core/readiness.h) ----
+  void setReadyInputs(const ReadyInputs& r) { readyIn_ = r; }
+  const ReadyStatus& ready() const { return ready_; }
+  // "arm override": stop waiting for the READY_* items and count down.
+  // Only during the wait; tryArm's own checks still apply.
+  bool requestArmOverride();
+  // The current arm request is used up (refused, cancelled, flown): the app
+  // clears a latched console request, so the next "arm yes" is a new one.
+  bool armRequestSpent() const { return needArmRelease_ && !armed_ && phase_ != FC_PHASE_WAIT_READY; }
 
   // Ask for a new sensor calibration (only honoured while disarmed).
   void requestCalibration();
@@ -173,6 +184,16 @@ class FlightController {
   void runSafetyChecks(const FcSensorFrame& s);
   void handleDisarmed(const FcSensorFrame& s, float dt);
   bool tryArm(const FcSensorFrame& s);
+  uint32_t armProblems(const FcSensorFrame& s, bool deferPi, bool report);
+  uint8_t readyUnmet(const FcSensorFrame& s) const;
+  void runWaitReady(const FcSensorFrame& s);
+  uint8_t waitCancelled();  // ReadyCancel, 0 = carry on
+  void endWait();
+  ReadyInputs readyIn_ = {0, 0, 0, 0};
+  ReadyStatus ready_ = {0, 0, 0, 0.0f};
+  uint32_t readyStartMs_ = 0, readyCountMs_ = 0, readyMoveMs_ = 0, readyBadMs_ = 0;
+  float readyRoll_ = 0.0f, readyPitch_ = 0.0f;
+  bool readyLinkSeen_ = false;
   void disarm();
   void chooseLandingHeading();
   void startLandingCircuit();

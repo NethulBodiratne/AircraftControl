@@ -14,6 +14,29 @@ globalThis.S = { settings: {} };   // the planner reads ground-station settings
 vm.runInThisContext(fs.readFileSync(path.join(ROOT, "ground/web/static/navproject.js"), "utf8"), { filename: "navproject.js" });
 vm.runInThisContext(fs.readFileSync(path.join(ROOT, "ground/web/static/planner.js"), "utf8"), { filename: "planner.js" });
 
+// The scenarios below were timed with the 1.5 s arming warning: they keep it.
+// The plane's own 5 s countdown has a check of its own (readyCountdown).
+const createSim = BrowserSim.create;
+BrowserSim.create = async (...a) => { const sim = await createSim(...a); sim.rx("set arm_countdown_s 1.5\n"); return sim; };
+async function readyCountdown() {
+  let sys = null, rdy = null, out = null;
+  const seen = [];
+  const sim = await createSim((l) => {
+    const [t, d] = Protocol.parseLine(l);
+    if (t === "SYS") { sys = d; if (seen[seen.length - 1] !== d.phase) seen.push(d.phase); }
+    if (t === "RDY") rdy = d; if (t === "OUT") out = d;
+  }, () => {});
+  let hb = 0;
+  const run = (s) => { for (let i = 0; i < s * 20; i++) { sim.advance(0.05); if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++)); } };
+  run(4); sim.rx(Protocol.command("mission 3")); run(0.5); sim.rx(Protocol.command("arm yes")); run(3);
+  check(sys.phase === "WAITRDY" && sys.armed === 0 && rdy.stage === 2 && rdy.left_s > 2.5 && rdy.left_s < 3.5 && out.us_esc === 1000,
+    `5 s countdown, motor off: ${sys.phase} ${JSON.stringify(rdy)}`);
+  sim.rx(Protocol.command("disarm")); run(8);
+  check(sys.phase === "DISARM" && rdy.stage === 0, "disarm stops the countdown for good");
+  sim.rx(Protocol.command("arm yes")); run(7);
+  check(seen.includes("ARMING") && seen.includes("TOROLL"), "a new request flies: " + seen.join(" "));
+}
+
 // Circuit with a tree on the climb-out: crashes without avoidance, and the
 // planner + flight-controller "avoid" command must get it round safely.
 async function treeOnClimbOut(auto) {
@@ -537,6 +560,7 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
     // baro-only is the degraded case: its noise occasionally costs a firmer (still gentle) touchdown
     check(res.every((v, i) => v !== null && v < (i < 2 ? 0.4 : 0.6)), `touchdown sink rate: ${res.map((v) => v && v.toFixed(2)).join(" / ")} m/s (TF-Luna / VL53L1X / no rangefinder)`);
   }
+  await readyCountdown();
   const noAvoid = await treeOnClimbOut(false);
   check(noAvoid.crash && /tree/.test(noAvoid.crash), "tree on the climb-out is hit without avoidance: " + noAvoid.crash);
   const avoid = await treeOnClimbOut(true);

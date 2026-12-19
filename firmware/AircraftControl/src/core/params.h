@@ -146,6 +146,9 @@
   X(gear_up_agl_m, 6.0f, 2.0f, 50.0f, "retract above this height after take-off") \
   X(ina_shunt_mohm, 2.0f, 0.1f, 100.0f, "INA226 current sensor shunt, milliohm (R002 = 2)") \
   X(pi_off_s, 120.0f, 0.0f, 3600.0f, "switch the Pi off after this long in ground idle (0 = never)") \
+  X(pi_hold_s, 600.0f, 30.0f, 3600.0f, "choosing a mission or 'prepare' keeps the Pi on this long without a flight") \
+  X(ready_wait_s, 60.0f, 5.0f, 300.0f, "arming waits at most this long for the Pi, rangefinder, gear and link") \
+  X(arm_countdown_s, 5.0f, 1.5f, 30.0f, "countdown between everything ready and the motor starting") \
   X(gear_fb_up, 0.0f, 0.0f, 4095.0f, "retractable gear: servo feedback reading with the gear up (0 = not calibrated)") \
   X(gear_fb_down, 0.0f, 0.0f, 4095.0f, "retractable gear: servo feedback reading with the gear down") \
   /* ---- Braking on the ground: reverse thrust and spoilers ---- */ \

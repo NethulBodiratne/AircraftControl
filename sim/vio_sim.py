@@ -50,6 +50,9 @@ class SimPi:
         self.last_fix = -1e9
         self.frames = 0
         self.runway_psi = 0.0
+        self.boot = args.pi_boot   # s from the arm request to the program running (None = already up)
+        self.on_at = None
+        self.ready = False
 
     def _truth(self, fdm, true_ne, ac):
         n, e = true_ne
@@ -66,12 +69,21 @@ class SimPi:
             self.queue = []
             return
         req, quality, _ = core.pi_state()
-        # Health once a second (the Pi is always on in the simulator).
-        if t >= self.next_health:
+        if self.boot is not None:
+            if self.on_at is None and req == VIO_RUN:
+                self.on_at = t
+            if self.on_at is None or t < self.on_at + self.boot:
+                return
+        # Ready (HEALTH_MODE_READY) 1.5 s after VIO_RUN: camera started,
+        # clocks synchronised, exposure settled. Told at once.
+        ready = req == VIO_RUN and self.run_since is not None and t - self.run_since >= 1.5
+        # Health once a second.
+        if t >= self.next_health or ready != self.ready:
+            self.ready = ready
             self.next_health = t + 1.0
             busy = req == VIO_RUN
             core.push_pi_health(cpu=(45 if quality else 30) if busy else 3, temp=58 if busy else 45,
-                                freq=700 if busy else 600, lag=55 if busy else 0, mode=quality)
+                                freq=700 if busy else 600, lag=55 if busy else 0, mode=quality | (0x20 if ready else 0))
         n, e, h, vn, ve, vd, psi = self._truth(fdm, true_ne, ac)
         if req != VIO_RUN:
             self.status = ST_OFF

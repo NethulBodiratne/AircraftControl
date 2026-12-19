@@ -262,6 +262,9 @@ static void testLink() {
   cfg.uart = slave;
   cfg.record = false;
   cfg.video = false;
+  const std::string haltMark = "/tmp/test_pi_halt";
+  unlink(haltMark.c_str());
+  cfg.poweroffCmd = "touch " + haltMark;
   App app(cfg);
   std::string err;
   CHECK(app.open(&err));
@@ -339,6 +342,47 @@ static void testLink() {
   for (int k = 0; k < 50 && (app.running() || vioOff == 0); ++k) pump(100);
   CHECK(!app.running());
   CHECK(vioOff >= 1);
+
+  // Readiness: without frames it is a fault, not "ready"; with frames fed
+  // and the clock synchronised it turns ready (not armed: the wait).
+  st.vio_req = pilink::VIO_RUN;
+  auto imuFor = [&](int n) {
+    for (int i = 0; i < n; ++i) {
+      const uint32_t nanoUs = nanoStart + static_cast<uint32_t>((monotonicNs() - t0) / 1000);
+      if (i % 40 == 0) {
+        st.t_us = nanoUs;
+        if (write(master, frame, pilink::encodeState(st, frame, sizeof(frame))) < 0) {}
+      }
+      pilink::ImuSample im;
+      std::memset(&im, 0, sizeof(im));
+      im.t_us = nanoUs;
+      if (write(master, frame, pilink::encodeImu(im, frame, sizeof(frame))) < 0) {}
+      pump(5);
+    }
+  };
+  imuFor(300);
+  CHECK(app.running());
+  CHECK(!(lastMode & pilink::HEALTH_MODE_READY));
+  CHECK(lastMode & pilink::HEALTH_MODE_FAULT);
+  app.testFrames(100);
+  imuFor(160);
+  CHECK(lastMode & pilink::HEALTH_MODE_READY);
+  CHECK(!(lastMode & pilink::HEALTH_MODE_FAULT));
+  // Shutdown: ignored while armed, done when asked twice on the ground.
+  st.vio_req = pilink::VIO_SHUTDOWN;
+  st.armed = 1;
+  for (int i = 0; i < 3; ++i) { if (write(master, frame, pilink::encodeState(st, frame, sizeof(frame))) < 0) {} pump(50); }
+  CHECK(!app.powerOffSent());
+  st.armed = 0;
+  if (write(master, frame, pilink::encodeState(st, frame, sizeof(frame))) < 0) {}
+  pump(100);
+  CHECK(!app.powerOffSent());
+  if (write(master, frame, pilink::encodeState(st, frame, sizeof(frame))) < 0) {}
+  pump(500);
+  CHECK(app.powerOffSent());
+  CHECK(lastMode & pilink::HEALTH_MODE_POWEROFF);
+  CHECK(!app.running());
+  CHECK(access(haltMark.c_str(), F_OK) == 0);  // the command ran
   app.stop();
   th.join();
   close(master);

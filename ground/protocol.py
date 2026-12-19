@@ -43,6 +43,7 @@ AIRCRAFT_MESSAGES = {
             "scatter", "range", "range_src", "range_age_ms", "bw", "bw_reason", "bw_sw", "dl_st", "dl_n", "dl_e",
             "dl_sd", "dl_r0", "dl_cands", "dl_clusters", "dl_lead", "dl_rechecks", "reach", "reach_range", "reach_st"],
     "DFT": ["t_ms", "ok", "n", "e", "major", "minor", "ang", "mirror", "bias", "used", "locked", "check"],
+    "RDY": ["t_ms", "stage", "unmet", "skipped", "left_s", "pi_pwr", "pi_hold_s"],
     "EVT": ["t_ms", "level", "text"],
     "ACK": ["cmd", "ok", "text"],
     # DLC (candidate dongle positions: t_ms, n, then n x north, east, weight
@@ -78,8 +79,12 @@ PHASES = {
     "LANDED": "Landed",
     "TUNE": "Calibrating in flight (racetrack)",
     "LNKWAIT": "LINK LOST while hand-flown: climbing, heading home, waiting",
+    "WAITRDY": "Waiting until everything is ready, then the take-off countdown (motor off)",
     "SEARCH": "Searching for the ground station (FTM ranging), then the mission",
 }
+
+# RDY message: what the take-off still waits for (core/readiness.h).
+READY_BITS = ["Pi (camera navigation)", "rangefinder", "landing gear down", "ground link", "flight log (warning only)"]
 
 # LNK message: link tier, FTM reason and range source names (docs/radio-link.md).
 LINK_TIERS = ["good", "weak", "slim", "lost"]

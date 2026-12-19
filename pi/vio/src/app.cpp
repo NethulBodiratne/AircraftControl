@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <poll.h>
 #include <unistd.h>
@@ -89,6 +90,19 @@ void App::loop() {
         (jencIdx >= 0 && (fds[jencIdx].revents & POLLIN)))
       serviceEncoder();
     if (running_) pollVio(now);
+    if (testFeed_ > 0 && running_) {
+      --testFeed_;
+      testFrames_ = true;
+      const std::vector<uint8_t> grey(static_cast<size_t>(cfg_.width) * cfg_.height, 105);
+      CameraFrame f;
+      std::memset(&f, 0, sizeof(f));
+      f.tNs = now;
+      f.grey = grey.data();
+      f.width = f.stride = cfg_.width;
+      f.height = cfg_.height;
+      f.videoFd = -1;
+      onFrame(f);
+    }
 
     // Link watchdog: if the flight computer goes quiet, stop the heavy work.
     if (haveState_ && now - stateNs_ > kStateTimeoutNs) {
@@ -98,7 +112,8 @@ void App::loop() {
         stopRun();
       }
     }
-    if (now - healthNs_ >= kSec) sendHealth(now);
+    // Readiness is what the take-off waits for: tell it at once.
+    if (now - healthNs_ >= kSec || (ready() != readySent_ && now - healthNs_ >= kSec / 10)) sendHealth(now);
   }
   stopRun();
 }
@@ -135,6 +150,13 @@ void App::onState(const pilink::State& s) {
   haveState_ = true;
   const pilink::State prev = state_;
   state_ = s;
+  // Never while armed or flying, and only when asked twice in a row.
+  if (s.vio_req == pilink::VIO_SHUTDOWN && !s.armed && !s.airborne) {
+    if (++shutdownAsked_ >= 2) powerOff();
+    if (running_) stopRun();
+    return;
+  }
+  shutdownAsked_ = 0;
   if (s.vio_req == pilink::VIO_RUN && !running_) {
     fcResetSeq_ = s.reset_seq;
     quality_ = s.quality;
@@ -144,6 +166,11 @@ void App::onState(const pilink::State& s) {
   if (s.vio_req != pilink::VIO_RUN && running_) {
     stopRun();
     return;
+  }
+  // The recording starts with the flight, not with the wait before it.
+  if (running_ && s.armed && !prev.armed) {
+    startRecording();
+    pathM_ = 0;  // the drift model counts distance flown, not jitter while waiting
   }
   if (running_ && !first) {
     if (s.reset_seq != fcResetSeq_) {
@@ -176,7 +203,12 @@ void App::onImu(const pilink::ImuSample& s, int64_t arrivalNs, size_t frameBytes
 bool App::onFrame(const CameraFrame& f) {
   ++framesSec_;
   // Exposure from the camera image (before masking), applied to later frames.
-  if (ae_.update(f.grey, f.width, f.height, f.stride)) camera_.setExposure(ae_.exposureUs(), ae_.gain());
+  if (ae_.update(f.grey, f.width, f.height, f.stride)) {
+    camera_.setExposure(ae_.exposureUs(), ae_.gain());
+    aeSteady_ = 0;
+  } else {
+    ++aeSteady_;
+  }
   if (rec_.active()) rec_.frame(f.tNs, f.grey, f.width, f.height, f.stride);
   bool held = false;
   // H.264 for the recording and, if chosen, the live video (one encoder,
@@ -235,6 +267,8 @@ bool App::onFrame(const CameraFrame& f) {
   bladeMax_ = std::max(bladeMax_, masked);
   backend_->frame(f.tNs, work_.data(), f.width, f.height, f.width);
   lastFrameFedNs_ = monotonicNs();
+  ++framesFed_;
+  if (aeSteady_ >= 5 || framesFed_ > 3 * cfg_.fps) aeSettled_ = true;  // once per run: later changes are normal flying
   return held;
 }
 
@@ -330,13 +364,46 @@ void App::sendHealth(int64_t now) {
   // Heat: step down before the Pi's firmware throttles at 80 C.
   if (!hot_ && h.temp_c >= cfg_.thermalStepC) setHot(true, h.temp_c);
   else if (hot_ && h.temp_c < cfg_.thermalResumeC) setHot(false, h.temp_c);
-  h.mode = static_cast<uint8_t>(effectiveQuality() | (hot_ ? pilink::HEALTH_MODE_HOT : 0));
+  h.mode = static_cast<uint8_t>(effectiveQuality() | (hot_ ? pilink::HEALTH_MODE_HOT : 0) |
+                                (ready() ? pilink::HEALTH_MODE_READY : 0) | (fault() ? pilink::HEALTH_MODE_FAULT : 0) |
+                                (powerOff_ ? pilink::HEALTH_MODE_POWEROFF : 0));
+  readySent_ = ready();
   uint8_t buf[pilink::kMaxFrame];
   send(buf, pilink::encodeHealth(h, buf, sizeof(buf)));
   lagMaxMs_ = 0;
   dropped_ = 0;
   bladeMax_ = 0;
   framesSec_ = 0;
+}
+
+// Half a second of frames fed to a started VIO (which has its calibration),
+// on a synchronised clock, with the exposure steady - or, in changing light,
+// after 3 s of adjusting.
+bool App::ready() const {
+  const int fps = std::max(1, hot_ ? cfg_.thermalFps : cfg_.fps);
+  if (!running_ || powerOff_ || !(cameraOk_ || testFrames_) || !clock_.valid() || !backend_->running()) return false;
+  if (framesFed_ < fps / 2 || monotonicNs() - lastFrameFedNs_ > kSec) return false;
+  return aeSettled_;
+}
+
+bool App::fault() const { return running_ && (!(cameraOk_ || testFrames_) || !backend_->running()); }
+
+void App::powerOff() {
+  if (powerOff_) return;
+  powerOff_ = true;
+  log("flight computer is about to cut the power: shutting down");
+  if (running_) stopRun();
+  sync();
+  sendHealth(monotonicNs());  // the answer, before anything stops
+  if (!cfg_.poweroffCmd.empty() && std::system(cfg_.poweroffCmd.c_str()) != 0) log("poweroff command failed");
+}
+
+void App::startRecording() {
+  if (!cfg_.record || recTried_) return;
+  recTried_ = true;
+  std::string err;
+  if (!rec_.start(cfg_.recordDir, cfg_.recordFrames, &err)) log("recorder: %s", err.c_str());
+  else log("recording to %s", rec_.dir().c_str());
 }
 
 void App::setHot(bool hot, int tempC) {
@@ -360,10 +427,10 @@ void App::startRun() {
     cameraOk_ = camera_.open(cfg_, &err);
     if (!cameraOk_) log("camera: %s", err.c_str());
   }
-  if (cfg_.record) {
-    if (!rec_.start(cfg_.recordDir, cfg_.recordFrames, &err)) log("recorder: %s", err.c_str());
-    else log("recording to %s", rec_.dir().c_str());
-  }
+  recTried_ = false;
+  framesFed_ = aeSteady_ = 0;
+  aeSettled_ = false;
+  if (state_.armed) startRecording();  // otherwise when it arms (onState)
   if (cameraOk_) {
     ae_ = ExposureControl();
     ae_.configure(cfg_.exposure);

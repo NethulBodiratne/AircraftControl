@@ -69,7 +69,7 @@ foam tape, axes parallel, so their readings can be compared directly.
   with temperature (the datasheet's offset coefficient is about ±1.5 Pa/K),
   and at the stall the dynamic pressure is only about 25–35 Pa, so treat
   airspeed below about 8 m/s as approximate. The zero is taken at
-  calibration and again during the 1.5 s arming warning, if the readings
+  calibration and again during the last 1.5 s of the countdown, if the readings
   are steady and within 15 Pa of the last zero (a gust on the pitot is not
   taken as zero).
 * **Rangefinder (VL53L1X)**: only used near the ground (lift-off detection,

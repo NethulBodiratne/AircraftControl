@@ -1,5 +1,38 @@
 # Take-off, landing, landing gear and manual flying
 
+## Waiting until everything is ready
+
+After the arm request (hold to ARM, or the switch) the normal arming checks
+run first: IMUs, calibration, battery, barometers, runway, mission, plane
+still. If one fails, arming is refused at once, as before. Then the plane
+sits in **WAITRDY**, disarmed with the motor off, until these are ready:
+
+| Item | Ready when | Skipped for |
+|---|---|---|
+| Pi | it reports "ready" ([vio.md](vio.md)); asked for with `vio_enable` 1 and 2 | taxi, `vio_enable 0` (no Pi fitted) |
+| Rangefinder | it reads the ground within 0.3 m with the plane on its wheels | taxi |
+| Gear | `gear_type 2`: confirmed down | fixed gear |
+| Ground link | heard, and not slim or in long-range mode | USB-only boards |
+| Flight log | a warning only, never waited for | |
+
+When all are ready it counts down 5 s (`arm_countdown_s`), with a beep a
+second on the ground station. The last 1.5 s of it are the ARMING phase. An
+item that fails again during the countdown puts it back to waiting; in the
+last 1.5 s it cancels. Until the roll starts these cancel it: DISARM or the
+switch released, the link lost, the plane moved or tilted by 10°. A normal
+check that fails refuses the arming.
+
+After `ready_wait_s` (60 s) it gives up and names each missing item. "Hold to
+take off anyway" (`arm override`) skips the waiting for the items in the table,
+still counts down, and never skips the normal checks; `vio_enable 2` still
+needs a Pi that answers. The code is `core/readiness.h` and
+`FlightController::runWaitReady`.
+
+Why: a Pi switched off on the ground used to come up after the take-off.
+In 40 simulated cold starts with a 20 s boot, waiting brings the median time to
+locate the dongle from 37 to 16 s and the mean flight from 154 to 114 s, the
+same as with a Pi that was never off.
+
 ## Take-off speeds (V1, VR, V2)
 
 `core/takeoff_perf.{h,cpp}` computes, from the parameters and the air density
@@ -263,7 +296,9 @@ modem sleep in station mode. The arm request ends it immediately. `SYS.psave`
 reads 2.
 
 With a Pi power switch (`PIN_PI_POWER`, see [wiring.md](wiring.md)) the Pi Zero
-is also switched off after `pi_off_s` (120 s) of idle and back on as soon as
+is also shut down and switched off after `pi_off_s` (120 s) of idle
+(10 minutes, `pi_hold_s`, after a mission is chosen), and back on when a
+mission is chosen, on `prepare`, or as soon as
 idle ends; it needs about 40 s to boot and start streaming.
 
 In flight the rangefinder ranges at 40 Hz near the ground; a VL53L1X is **stopped**

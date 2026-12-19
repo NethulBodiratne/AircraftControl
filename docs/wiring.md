@@ -185,8 +185,10 @@ Wi-Fi). GPIO3 is usable with care if a pin is ever needed.
   propeller off.
 * **Pi Zero power switch**: a high-side switch in the Pi's 5 V feed (AO3401
   P-MOSFET with a 2N7002 driving its gate, or a TPS22918 load-switch board)
-  on **D2**. The flight computer turns the Pi off after `pi_off_s` (120 s)
-  of ground idle and back on when anything starts; console `pi on|off`.
+  on **D2** (Nano) or **GPIO42** (DevKitC-1). The flight computer shuts the
+  Pi down after `pi_off_s` (120 s) of ground idle, cuts its power once it has
+  halted, and switches it back on when a mission is chosen, on `prepare`, or
+  when anything starts ([vio.md](vio.md)); console `pi on|off`.
 * **Pi VIO link**: Pi GPIO14 (TX, header pin 8) to Nano D0, Pi GPIO15 (RX,
   pin 10) to Nano A0, and a ground wire beside them. Both are 3.3 V logic: no
   level shifter. Keep the pair twisted and away from the ESC wires. The link
@@ -225,7 +227,8 @@ The mission is picked with the console (`mission 3`) and saved in flash.
 |---|---|
 | fast flicker | calibrating – keep the aircraft still and level |
 | short blip each second | disarmed, ready |
-| fast blink (4 Hz) | **armed – the motor will start in 1.5 s** |
+| fast blink (4 Hz) | **take-off countdown – the motor is about to start** |
+| two blips a second | arm request accepted, waiting until everything is ready (motor off) |
 | solid | armed / flying |
 | Error LED solid | fault (see console `status`) |
 | Error LED blinking | battery low |

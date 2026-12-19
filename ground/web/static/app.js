@@ -23,10 +23,14 @@ const PHASES = {
   MANUAL: ["Manual control", "A pilot is flying"], LANDED: ["Landed", ""],
   TUNE: ["Calibrating in flight", "Racetrack while learning trims and gains"],
   LNKWAIT: ["LINK LOST - WAITING", "Climbing and flying home; take control again, or it circles and lands"],
+  WAITRDY: ["Getting ready", "Motor off: waiting until everything is ready, then a countdown"],
   SEARCH: ["Searching", "Circling where FTM ranging can locate the ground station; the mission follows"],
 };
 const FLYING = new Set(["TOROLL", "CLIMB", "CRUISE", "ORBIT", "TUNE", "APPRCH", "FLARE", "RECOVER", "EMLAND", "GLIDEFS", "MANUAL", "LNKWAIT", "SEARCH"]);
 const MISSIONS = ["None (bench)", "Calibrate", "Taxi", "Circuit", "Orbit", "Calibrate in flight"];
+// RDY.unmet bits (firmware core/readiness.h)
+const READY_ITEMS = ["Pi: camera navigation not ready", "Rangefinder not reading the ground", "Landing gear not confirmed down",
+  "Ground link lost or too weak", "Flight log not working (does not block)"];
 const FAULTS = [
   ["IMU", "IMU failed or not responding", "crit"],
   ["BARO", "Barometer failed", "warn"],
@@ -859,8 +863,9 @@ function renderTop() {
   const ph = sys ? sys.phase : null;
   $("#phase-short").textContent = ph ? (PHASES[ph] ? PHASES[ph][0] : ph) : "—";
   $("#phase-pill").className = "pill " + (ph === "EMLAND" || ph === "GLIDEFS" || ph === "RECOVER" || ph === "LNKWAIT" ? "crit" : ph === "MANUAL" ? "warn" : "");
-  const ap = $("#armed-pill");
-  ap.textContent = sys && sys.armed ? "ARMED" : "DISARMED"; ap.className = "pill " + (sys && sys.armed ? "armed" : "");
+  const ap = $("#armed-pill"), waiting = ph === "WAITRDY";
+  ap.textContent = sys && sys.armed ? "ARMED" : waiting ? "STARTING" : "DISARMED"; ap.className = "pill " + (sys && sys.armed ? "armed" : waiting ? "warn" : "");
+  renderReady(ph);
   // landing gear: always visible when it retracts
   const tkg = msg("TKO"), gp = $("#gear-pill");
   if (tkg && tkg.gear >= 1) {
@@ -885,6 +890,29 @@ function renderTop() {
   const ft = S.flightTime || 0;
   $("#flight-time").textContent = `⏱ ${String(Math.floor(ft / 60)).padStart(2, "0")}:${String(Math.floor(ft % 60)).padStart(2, "0")}`;
   $("#btn-manual").className = "small" + (manual.engaged ? " warnbtn" : "");
+}
+
+// What the take-off waits for, the countdown, and the Pi's power.
+const READY = { lastBeep: null };
+function renderReady(ph) {
+  const r = fresh("RDY", 5) ? msg("RDY") : null, pi = fresh("PI", 5) ? msg("PI") : null;
+  const pw = r ? r.pi_pwr : 3, box = $("#ready-panel");
+  const mode = pi && pi.alive ? pi.mode || 0 : 0;
+  setText("pi-power", pw === 0 ? "Pi off" : pw === 2 ? "Pi shutting down" : pw === 1 ? (pi && pi.alive ? "Pi on" : "Pi booting or not answering") : "");
+  $("#btn-prepare").disabled = pw === 3 && !S.demo;
+  const on = !!r && r.stage > 0 && (ph === "WAITRDY" || ph === "ARMING");
+  box.classList.toggle("hidden", !on);
+  if (!on) { READY.lastBeep = null; return; }
+  const left = Math.max(0, r.left_s), items = READY_ITEMS.filter((_, i) => r.unmet & (1 << i));
+  if ((r.unmet & 1) && (mode & 0x80)) items[0] = "Pi: camera or its calibration missing";
+  setText("ready-title", r.stage === 2 ? `TAKE-OFF in ${Math.ceil(left)} s: keep clear of the propeller` : "Waiting, motor off");
+  setText("ready-sub", r.stage === 2 ? (r.skipped ? "Override: not waiting for the items listed. " : "") + "DISARM stops it." : `Gives up in ${Math.ceil(left)} s. DISARM stops it.`);
+  setText("ready-list", items.map((t) => `<li class="warn">${esc(t)}</li>`).join("") || `<li class="ok">Everything ready</li>`);
+  $("#btn-override").classList.toggle("hidden", r.stage !== 1);
+  if (r.stage === 2) {  // one beep a second, higher for the last two
+    const n = Math.ceil(left);
+    if (n !== READY.lastBeep) { READY.lastBeep = n; beep(n <= 2 ? 1320 : 880, 0.15, 1); }
+  } else READY.lastBeep = null;
 }
 
 function renderSimple() {
@@ -1855,18 +1883,23 @@ function setupUI() {
   $("#btn-aszero").onclick = () => sendCmd("aszero");
   $("#btn-nav-more").onclick = () => { setMode("dev"); showTab("nav"); };
   $("#btn-psave").onclick = () => { const on = !(msg("SYS") && msg("SYS").psave); sendCmd("powersave " + (on ? "on" : "off")); };
-  // Hold-to-arm
-  const arm = $("#btn-arm"), prog = arm.querySelector(".prog");
-  let holdT = null, holdRaf = null;
-  const cancel = () => { holdT = null; prog.style.width = "0"; cancelAnimationFrame(holdRaf); };
-  const tick = () => {
-    if (holdT == null) return;
-    const f = (performance.now() - holdT) / 1500; prog.style.width = clamp(f, 0, 1) * 100 + "%";
-    if (f >= 1) { cancel(); sendCmd("arm yes"); beep(520, 0.25, 2); return; }
-    holdRaf = requestAnimationFrame(tick);
+  $("#btn-prepare").onclick = () => sendCmd("prepare");
+  // Hold-to-arm, and hold to take off without waiting
+  const holdButton = (btn, done) => {
+    const prog = btn.querySelector(".prog");
+    let holdT = null, holdRaf = null;
+    const cancel = () => { holdT = null; prog.style.width = "0"; cancelAnimationFrame(holdRaf); };
+    const tick = () => {
+      if (holdT == null) return;
+      const f = (performance.now() - holdT) / 1500; prog.style.width = clamp(f, 0, 1) * 100 + "%";
+      if (f >= 1) { cancel(); done(); return; }
+      holdRaf = requestAnimationFrame(tick);
+    };
+    btn.addEventListener("pointerdown", () => { holdT = performance.now(); tick(); });
+    ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => btn.addEventListener(ev, cancel));
   };
-  arm.addEventListener("pointerdown", () => { holdT = performance.now(); tick(); });
-  ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => arm.addEventListener(ev, cancel));
+  holdButton($("#btn-arm"), () => { sendCmd("arm yes"); beep(520, 0.25, 2); });
+  holdButton($("#btn-override"), () => sendCmd("arm override"));
   // camera
   $("#btn-photo").onclick = $("#btn-photo2").onclick = () => cameraAction("photo");
   $("#btn-rec").onclick = $("#btn-rec2").onclick = () => cameraAction(S.camera && S.camera.recording ? "rec_stop" : "rec_start");

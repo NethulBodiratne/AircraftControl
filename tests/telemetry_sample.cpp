@@ -99,6 +99,8 @@ int main() {
   df.ok = 1; df.n = -33.4f; df.e = 28.1f; df.major = 6.2f; df.minor = 2.1f; df.angDeg = 35.0f; df.mirror = 42.0f;
   df.bias = 0.4f; df.used = 12; df.check = 2;
   tlm::encodeDft(buf, sizeof(buf), st, df); fputs(buf, stdout);
+  const tlm::RdyInfo rd = {1, 9, 0, 41.5f, 1, 540};
+  tlm::encodeRdy(buf, sizeof(buf), st, rd); fputs(buf, stdout);
   tlm::RngInfo rg;
   memset(&rg, 0, sizeof(rg));
   rg.n = 2; rg.seq[0] = 65535; rg.code[0] = 10; rg.cN[0] = -120.4f; rg.cE[0] = 230.6f; rg.r[0] = 148.25f; rg.lo[0] = 146.6f; rg.hi[0] = 149.9f;

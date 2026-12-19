@@ -119,7 +119,20 @@
   X(EV_SEARCH_DONE, 0, "search over, mission next: 1 = ground station located, 0 = time up") \
   X(EV_REACH_BACK, 1, "near the edge of FTM ranging: turning back, m") \
   X(EV_REACH_SHORT, 1, "FTM ranging reaches less far than set: reach now, m") \
-  X(EV_DONGLE_FIT_DOUBT, 1, "FTM rings cross away from the located dongle for 10 s: finding it again, m apart")
+  X(EV_DONGLE_FIT_DOUBT, 1, "FTM rings cross away from the located dongle for 10 s: finding it again, m apart") \
+  X(EV_READY_WAIT, 0, "waiting until everything is ready, motor off - missing bits") \
+  X(EV_READY_COUNTDOWN, 1, "TAKE-OFF COUNTDOWN - keep clear of the propeller, s") \
+  X(EV_CANCEL_RELEASED, 1, "take-off cancelled: disarmed") \
+  X(EV_CANCEL_LINK, 1, "take-off cancelled: ground link lost") \
+  X(EV_CANCEL_MOVED, 1, "take-off cancelled: the plane was moved") \
+  X(EV_CANCEL_NOT_READY, 1, "take-off cancelled: no longer ready, missing bits") \
+  X(EV_READY_TIMEOUT, 1, "arming gave up: not ready in time, missing bits") \
+  X(EV_READY_OVERRIDE, 1, "OVERRIDE: going without waiting, missing bits") \
+  X(EV_NR_PI, 1, "not ready: Pi (camera navigation), its mode bits") \
+  X(EV_NR_RANGE, 1, "not ready: rangefinder not reading the ground") \
+  X(EV_NR_GEAR, 1, "not ready: landing gear not confirmed down") \
+  X(EV_NR_LINK, 1, "not ready: ground link, 1 lost 2 poor") \
+  X(EV_LOG_WARN, 1, "flight log not working - flying without it")
 
 namespace fc {
 

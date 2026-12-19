@@ -45,7 +45,8 @@ inline void fillFtmContext(FtmContext& c, fc::FlightController& fc, uint32_t now
   c.connected = connected;
   c.cmdPending = cmdPending;
   c.powerSave = powerSave;
-  c.armed = st.phase >= FC_PHASE_ARMING && st.phase != FC_PHASE_LANDED;
+  c.armed = st.phase >= FC_PHASE_ARMING && st.phase != FC_PHASE_LANDED &&
+            st.phase != FC_PHASE_WAIT_READY;
   c.vioOk = n.mode == fc::NAV_VIO;
   c.posSd = n.posSd;
   c.horiz = n.dlHoriz;  // -1 while unknown

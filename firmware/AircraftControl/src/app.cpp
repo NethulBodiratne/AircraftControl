@@ -13,6 +13,7 @@
 #include "core/fc_math.h"
 #include "core/flight_controller.h"
 #include "core/mixer.h"
+#include "core/pi_power.h"
 #include "core/pilink.h"
 #include "hal/airspeed_ms4525.h"
 #include "hal/bus.h"
@@ -51,7 +52,9 @@ hal::ImuIcm42688 gImu;
 hal::BaroStatic gBaro;       // BMP581, or a BMP280 at 0x77
 hal::PowerIna226 gIna;        // optional I2C current / voltage monitor
 bool gInaPresent = false;
-bool gPiOn = true;            // Pi Zero 5 V switch (PIN_PI_POWER)
+fc::PiPower gPiPower;         // Pi Zero 5 V switch (PIN_PI_POWER) and its shutdown
+bool gPiOn = true;            // what the switch is set to
+bool gLogOk = false;          // flight log started
 // Pi link (visual-inertial navigation, pi/vio): UART to the Pi's GPIO14/15.
 #if PI_LINK && defined(ARDUINO_ARCH_ESP32)
 #define HAS_PI_LINK 1
@@ -59,11 +62,29 @@ HardwareSerial gPiSerial(TELEM_UART == 1 ? 2 : 1);
 pilink::Parser gPiParser;
 uint32_t gPiStateMs = 0;
 uint32_t gPiImuDrops = 0;     // IMU frames not sent: UART buffer full
+uint32_t gPiHealthMs = 0;     // last HEALTH from the Pi (0 = none yet)
+bool gPiUartOn = false;
+// The UART runs only while the Pi has power. An idle TX line sits at 3.3 V:
+// into an unpowered Pi it would feed the whole board through the input's
+// protection diode. Off, both pins are pulled low.
+void piUart(bool on) {
+  if (on == gPiUartOn) return;
+  gPiUartOn = on;
+  if (on) {
+    // Large enough buffers that a VIO burst or a busy cycle never blocks.
+    gPiSerial.setRxBufferSize(1024);
+    gPiSerial.setTxBufferSize(512);
+    gPiSerial.begin(static_cast<uint32_t>(gFc.params().pi_baud), SERIAL_8N1, PIN_PI_RX, PIN_PI_TX);
+  } else {
+    gPiSerial.end();
+    pinMode(PIN_PI_TX, INPUT_PULLDOWN);
+    pinMode(PIN_PI_RX, INPUT_PULLDOWN);
+  }
+}
 #else
 #define HAS_PI_LINK 0
 #endif
 uint32_t gImuReadUs = 0;      // when the main IMU was read this cycle
-uint32_t gIdleSinceMs = 0;
 uint16_t gRangeHz = 0;
 hal::Rangefinder gRange;
 hal::AirspeedMs4525 gAirspeed;
@@ -313,23 +334,45 @@ void onEvent(void*, uint32_t timeMs, fc::EventId id, float value) {
 
 // --------------------------------------------------------------------------
 // Power by phase: the rangefinder only ranges fast near the ground, and the
-// Pi Zero (the biggest load on the ground) is switched off after pi_off_s of
-// ground idle and back on as soon as anything starts.
+// Pi Zero (the biggest load on the ground) is shut down and switched off after
+// pi_off_s of ground idle, and back on when a mission is chosen, on
+// "prepare", or as soon as anything starts (core/pi_power.h).
 // --------------------------------------------------------------------------
 void setPiPower(bool on) {
   if (PIN_PI_POWER < 0 || on == gPiOn) return;
   gPiOn = on;
+#if HAS_PI_LINK
+  if (!on) piUart(false);  // before the cut: nothing may feed a dead Pi
+#endif
   digitalWrite(PIN_PI_POWER, on ? PI_POWER_ON_LEVEL : !PI_POWER_ON_LEVEL);
-  Serial.println(on ? F("Pi on") : F("Pi off (ground idle)"));
+#if HAS_PI_LINK
+  if (on) {
+    gPiHealthMs = 0;  // a fresh start: nothing heard from it yet
+    piUart(true);
+  }
+#endif
+  Serial.println(on ? F("Pi on") : F("Pi power cut"));
+}
+
+// A mission was chosen, or "prepare": boot the Pi now, so it is ready by the
+// time the plane is armed.
+void wakePi() {
+  if (PIN_PI_POWER >= 0 && gFc.params().vio_enable > 0.5f) gPiPower.wake(millis(), gFc.params().pi_hold_s);
 }
 
 void updatePowerSwitches(bool idle) {
-  const uint32_t ms = millis();
-  if (!idle) gIdleSinceMs = 0;
-  else if (gIdleSinceMs == 0) gIdleSinceMs = ms ? ms : 1;
-  const float offS = gFc.params().pi_off_s;
-  if (!idle) setPiPower(true);
-  else if (offS > 0.5f && ms - gIdleSinceMs > static_cast<uint32_t>(offS * 1000.0f)) setPiPower(false);
+  if (PIN_PI_POWER >= 0) {
+    const uint32_t ms = millis();
+    const bool was = gPiPower.stopping();
+    uint32_t age = 0xFFFFFFFFu;
+#if HAS_PI_LINK
+    if (gPiHealthMs) age = ms - gPiHealthMs;
+#endif
+    gPiPower.update(ms, !idle, gOut.armed != 0, gFc.params().pi_off_s, age,
+                    (gFc.piHealth().mode & pilink::HEALTH_MODE_POWEROFF) != 0);
+    if (gPiPower.stopping() && !was) Serial.println(F("Pi shutting down (ground idle)"));
+    setPiPower(gPiPower.powered());
+  }
   if (gRangePresent) {
     // Fast only where height above ground matters: on the ground rolling,
     // low, landing, or flying by hand. Climbing, cruising or circling above
@@ -351,6 +394,26 @@ void updatePowerSwitches(bool idle) {
       if (hz != gRangeHz && gRange.setFrameRate(hz)) gRangeHz = hz;
     }
   }
+}
+
+// What the take-off waits for (core/readiness.h), as far as only the board
+// knows it.
+void updateReadyInputs() {
+  fc::ReadyInputs in = {0, 0, 0, 0};
+#if HAS_PI_LINK
+  in.pi = 1;  // fitted on this profile; flying without one: vio_enable 0
+#endif
+  in.range = (EXPECT_RANGEFINDER || gRangePresent) ? 1 : 0;
+#if HAS_DONGLE_LINK
+  if (!gWifiSsid[0]) in.link = dongle::linkState();
+  else in.link = gLink.heard(millis(), 1000) ? 3 : 1;
+#elif TELEM_UART == 1 || TELEM_UART == 2
+  in.link = gLink.heard(millis(), 1000) ? 3 : 1;
+#endif
+#if HAS_FLASH_LOG
+  in.log = gLogOk ? 2 : 1;
+#endif
+  gFc.setReadyInputs(in);
 }
 
 // --------------------------------------------------------------------------
@@ -791,6 +854,18 @@ void pollTelemetry() {
       break;
     }
 #endif
+    case tlm::MSG_RDY: {
+      const fc::ReadyStatus& r = gFc.ready();
+      tlm::RdyInfo d;
+      d.stage = r.stage;
+      d.unmet = r.unmet;
+      d.skipped = r.skipped;
+      d.leftS = r.left_s;
+      d.piPower = PIN_PI_POWER < 0 ? 3 : static_cast<uint8_t>(gPiPower.state());
+      d.piHoldS = gPiPower.holdLeftS(ms);
+      n = tlm::encodeRdy(buf, sizeof(buf), s, d);
+      break;
+    }
     default: break;
   }
   sendTelemetryFrame(buf, n, false);
@@ -899,6 +974,8 @@ void printHelp() {
   Serial.println(F("  servotest        move surfaces to check directions"));
   Serial.println(F("  mission N        0 none,1 calib,2 taxi,3 circuit,4 orbit,5 tune"));
   Serial.println(F("  arm yes | disarm bench arming (MOTOR WILL RUN!)"));
+  Serial.println(F("  arm override     stop waiting for the Pi, rangefinder, gear, link"));
+  Serial.println(F("  prepare          boot the Pi now (choosing a mission does too)"));
   Serial.println(F("  tlm on|off|auto | tlm usb|radio   ground-station link"));
   Serial.println(F("  aszero           re-zero the airspeed sensor (no wind on it)"));
   Serial.println(F("  avoid climb|left|right|off   obstacle avoidance (in flight)"));
@@ -960,11 +1037,15 @@ void handleCommand(char* line) {
       hal::saveMission(gStoredMission);
       if (PIN_MISSION_0 >= 0) Serial.println(F("note: DIP switches override this"));
       Serial.print(F("mission ")); Serial.println(m);
+      if (m >= FC_MISSION_TAXI) wakePi();  // also when it is the same one again
     }
   } else if (!strcmp(cmd, "arm")) {
     if (a1 && !strcmp(a1, "yes")) {
       gConsoleArm = true;
-      Serial.println(F("arm requested - PROPELLER WILL SPIN after the warning"));
+      Serial.println(F("arm requested - PROPELLER WILL SPIN after the countdown"));
+    } else if (a1 && !strcmp(a1, "override")) {
+      Serial.println(gFc.requestArmOverride() ? F("arm override: countdown starts")
+                                              : F("arm override refused: not waiting"));
     } else {
       Serial.println(F("type 'arm yes' to confirm"));
     }
@@ -1026,7 +1107,13 @@ void handleCommand(char* line) {
 #endif
   } else if (!strcmp(cmd, "pi") && a1) {
     if (PIN_PI_POWER < 0) Serial.println(F("no Pi power switch (PIN_PI_POWER)"));
-    else setPiPower(!strcmp(a1, "on"));
+    else if (!strcmp(a1, "on")) wakePi();
+    else if (!gIdle) Serial.println(F("refused: something is running"));
+    else gPiPower.requestOff();
+  } else if (!strcmp(cmd, "prepare")) {
+    if (PIN_PI_POWER < 0) Serial.println(F("no Pi power switch (PIN_PI_POWER)"));
+    else if (gFc.params().vio_enable < 0.5f) Serial.println(F("refused: vio_enable is 0 (flying without the Pi)"));
+    else { wakePi(); Serial.println(F("ok, preparing the Pi")); }
   } else if (!strcmp(cmd, "gear") && a1 && !strcmp(a1, "cal")) {
     Serial.println(gFc.requestGearCal()
                        ? F("gear calibration: HOLD THE PLANE OFF THE GROUND - gear goes up, then down")
@@ -1318,6 +1405,7 @@ void setup() {
   if (PIN_PI_POWER >= 0) {
     pinMode(PIN_PI_POWER, OUTPUT);
     digitalWrite(PIN_PI_POWER, PI_POWER_ON_LEVEL);
+    gPiPower.begin(millis());
   }
 
   Serial.print(F("IMU ")); Serial.print(imuOk ? F("ok") : F("NOT FOUND"));
@@ -1333,11 +1421,7 @@ void setup() {
     Serial.println(F("parameters loaded from flash"));
   }
 #if HAS_PI_LINK
-  // Pi link: large enough buffers that a VIO burst or a busy cycle never
-  // blocks the control loop.
-  gPiSerial.setRxBufferSize(1024);
-  gPiSerial.setTxBufferSize(512);
-  gPiSerial.begin(static_cast<uint32_t>(gFc.params().pi_baud), SERIAL_8N1, PIN_PI_RX, PIN_PI_TX);
+  piUart(true);
 #endif
   // Now the ESC knows what "off" is: start its pulses there.
   gServos.attach(fc::SERVO_ESC, PIN_ESC, fc::escPulse(gFc.params(), 0.0f));
@@ -1358,7 +1442,8 @@ void setup() {
 #endif
   gStoredMission = hal::loadMission(FC_MISSION_NONE);
 #if HAS_FLASH_LOG
-  if (gLog.begin()) {
+  gLogOk = gLog.begin();
+  if (gLogOk) {
     Serial.print(F("flight log: "));
     Serial.print(static_cast<unsigned long>(gLog.capacity() / 1024));
     Serial.println(gLog.inPsram() ? F(" KB buffer in PSRAM, written to flash after disarm")
@@ -1404,6 +1489,7 @@ void setup() {
 // --------------------------------------------------------------------------
 void piService() {
 #if HAS_PI_LINK
+  if (!gPiUartOn) return;
   int budget = 512;  // bytes per cycle at most (20 Hz VIO is ~60 bytes a cycle)
   while (budget-- > 0 && gPiSerial.available() > 0) {
     if (!gPiParser.feed(static_cast<uint8_t>(gPiSerial.read()))) continue;
@@ -1422,15 +1508,20 @@ void piService() {
       }
       case pilink::MSG_HEALTH: {
         pilink::Health m;
-        if (pilink::decodeHealth(p, n, &m)) gFc.pushPiHealth(m);
+        if (pilink::decodeHealth(p, n, &m)) {
+          gFc.pushPiHealth(m);
+          gPiHealthMs = millis() ? millis() : 1;
+        }
         break;
       }
       default: break;
     }
   }
-  if (!gPiOn || gFc.params().vio_enable < 0.5f) return;
+  const bool stopping = gPiPower.stopping();
+  if (gFc.params().vio_enable < 0.5f && !stopping) return;
   pilink::State st;
   gFc.piState(&st);
+  if (stopping) st.vio_req = pilink::VIO_SHUTDOWN;
   uint8_t buf[pilink::kMaxFrame];
   const uint32_t ms = millis();
   if (ms - gPiStateMs >= 200) {
@@ -1496,7 +1587,7 @@ void loop() {
     // some take a few hundred milliseconds to start.
     if (!gOut.armed && ms - gReinitMs > 5000) {
       gReinitMs = ms;
-      if (gRangePresent && !gRange.ok() && gRange.begin()) { gRangeHz = 0; Serial.println(F("rangefinder restarted")); }
+      if ((gRangePresent || EXPECT_RANGEFINDER) && !gRange.ok() && gRange.begin()) { gRangePresent = true; gRangeHz = 0; Serial.println(F("rangefinder restarted")); }
       if (gBaroPresent && !gBaro.ok() && gBaro.begin()) Serial.println(F("static barometer restarted"));
       if (gInaPresent && !gIna.ok() && gIna.begin()) Serial.println(F("INA226 restarted"));
 #if FC_REDUNDANCY
@@ -1555,6 +1646,7 @@ void loop() {
   }
   updatePowerSwitches(idle);
   readSensors();
+  updateReadyInputs();
   gFc.update(gFrame, now, gOut);
   piService();
   if (gServoTest && !gOut.armed) runServoTest();
@@ -1562,7 +1654,9 @@ void loop() {
   if (gOut.armed) gServoTest = false;
 
   // Console arm request is cleared once the flight has ended.
-  if (gWasArmed && !gOut.armed) gConsoleArm = false;
+  // Also after a refused or cancelled attempt: the next "arm yes" is then a
+  // new request instead of a switch that is still on.
+  if ((gWasArmed && !gOut.armed) || gFc.armRequestSpent()) gConsoleArm = false;
 
   // Flight log: one file per armed flight, 25 Hz.
   if (gOut.armed && !gWasArmed) {

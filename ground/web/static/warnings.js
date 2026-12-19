@@ -276,6 +276,11 @@ function collectAlerts() {
       { say: gliding ? "Gliding down" : "Emergency landing", every: 15 });
   }
   if (phase === "GLIDEFS") add("glide", "warning", "IMU FAILED — motor off, gliding down", { say: "Gliding", every: 15 });
+  if (phase === "WAITRDY" || phase === "ARMING") {
+    const rd = fresh("RDY", 3) ? msg("RDY") : null;
+    if (rd && rd.stage === 2) add("tocount", "caution", "TAKE-OFF COUNTDOWN — keep clear of the propeller", { say: "Take off countdown. Stand clear.", every: 30 });
+    else if (rd && rd.stage === 1) add("towait", "info", "Waiting until everything is ready (motor off)");
+  }
   if (phase === "LNKWAIT") add("lnkwait", "warning", "LINK LOST while hand-flown — climbing and heading home; take control again, or it circles and lands",
     { say: "Link lost. Heading home.", every: 15 });
   // Radio link tiers (dongle link): weak and slim are cautions while flying.

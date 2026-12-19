@@ -42,9 +42,9 @@ works hard while the plane is armed:
 
 | Flight controller state | Pi | Camera | VIO | Estimated Pi power (5 V side) |
 |---|---|---|---|---|
-| Ground idle longer than `pi_off_s` (120 s) | **off** (D2 power switch) | off | off | 0 |
+| Ground idle longer than `pi_off_s` (120 s), and no mission chosen in the last `pi_hold_s` (10 min) | shut down, then **off** (power switch) | off | off | 0 |
 | On the ground, not armed (`VIO_STANDBY`) | idle, CPU capped at 600 MHz, wakes once a second | off | off | ~0.45–0.6 W (Wi-Fi on), ~0.35–0.45 W (Wi-Fi off) |
-| Arming to disarm (`VIO_RUN`) | 2 Basalt threads, CPU capped at 1000 MHz | 20 fps | light | ~1.5–2.1 W |
+| Arm request to disarm (`VIO_RUN`), including the wait before take-off | 2 Basalt threads, CPU capped at 1000 MHz | 20 fps | light | ~1.5–2.1 W |
 | `vio_enable 0` | idle or off | off | off | as standby; the IMU stream and `$NAV`/`$PI` are not sent |
 
 Everything else that saves power:
@@ -161,6 +161,32 @@ For the Pi: `sh pi/vio/scripts/build-pi.sh` on a PC with Docker, copy the
 reboot. Put the camera-IMU calibration at `/home/pi/aircraft-vio/calib.json`
 (phase 3). Without it the program still records but VIO does not start. Logs:
 `journalctl -u aircraft-vio`.
+
+### Ready before the take-off
+
+The plane does not take off before the Pi is ready
+([takeoff-landing.md](takeoff-landing.md), "Waiting until everything is
+ready"). "Ready" is a bit in `HEALTH.mode` (32): VIO started with its
+calibration, clocks synchronised, half a second of camera frames fed, the
+exposure steady. It does **not** mean tracking, which is expected to need the
+motion of the take-off roll. Bit 128 says why it will never be ready: no
+camera or no calibration. The recording starts when the plane arms, not
+during the wait.
+
+### Power off without hurting the card
+
+The flight computer does not just cut the 5 V. It sends `vio_req 3`
+(`VIO_SHUTDOWN`); the Pi, asked twice and never while armed, stops, syncs,
+answers with bit 64 and runs `poweroff_cmd` (`systemctl poweroff`). The power
+goes 8 s after its last message; after 10 s without any answer, or 30 s in
+all, it goes anyway. While the Pi has no power the flight computer's UART pins
+are pulled low: an idle UART line is at 3.3 V and would feed the dead board.
+On the bench with its own supply, set `poweroff_cmd` empty. The logic is
+`core/pi_power.h`.
+
+Check on the bench (not measured yet): the Pi's 5 V rail falls to about 0 V
+when it is switched off; the time from power-on to ready; that 8 s is enough
+to halt; and that VIO still starts well after standing still for a minute.
 
 ### How the Pi decides what to do
 

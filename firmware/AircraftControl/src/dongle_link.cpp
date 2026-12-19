@@ -247,6 +247,11 @@ tlm::Profile service(uint32_t nowMs, fc::FlightController& fc, tlm::Profile base
   return radio::profileFor(gLq.tier(), base, powerSave);
 }
 
+uint8_t linkState() {
+  if (gLq.tier() == radio::TIER_LOST) return 1;
+  return (gLq.tier() == radio::TIER_SLIM || gLrOn) ? 2 : 3;
+}
+
 bool wantEspNow() { return gNowOk && WiFi.status() != WL_CONNECTED; }
 
 void sendEspNow(const char* buf, size_t len) {

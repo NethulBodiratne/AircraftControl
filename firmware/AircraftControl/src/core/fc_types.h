@@ -159,6 +159,7 @@ enum FcPhase {
   FC_PHASE_TUNE,            // racetrack while learning trims and gains
   FC_PHASE_LINK_RECOVER,    // link lost while hand-flown: climb, head home, wait
   FC_PHASE_SEARCH,          // after the climb: fly where FTM can locate the ground dongle
+  FC_PHASE_WAIT_READY,      // arm request accepted, motor off: waiting for the Pi etc., then the countdown
   FC_PHASE_COUNT
 };
 

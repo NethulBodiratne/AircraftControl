@@ -177,9 +177,22 @@ FC_EXPORT int fc_tlm_frame(void* h, int msg, const FcSensorFrame* f,
       radio::fillDft(d, s->fc);
       return (d.ok || d.locked) ? static_cast<int>(tlm::encodeDft(buf, c, st, d)) : 0;
     }
+    case tlm::MSG_RDY: {
+      const fc::ReadyStatus& r = s->fc.ready();
+      const tlm::RdyInfo d = {r.stage, r.unmet, r.skipped, r.left_s, 3, 0};
+      return static_cast<int>(tlm::encodeRdy(buf, c, st, d));
+    }
     default: return 0;
   }
 }
+
+// What the board tells the flight core to wait for (core/readiness.h).
+FC_EXPORT void fc_set_ready_inputs(void* h, int pi, int range, int link, int log) {
+  const fc::ReadyInputs in = {static_cast<uint8_t>(pi), static_cast<uint8_t>(range), static_cast<uint8_t>(link),
+                              static_cast<uint8_t>(log)};
+  static_cast<Sim*>(h)->fc.setReadyInputs(in);
+}
+FC_EXPORT int fc_arm_override(void* h) { return static_cast<Sim*>(h)->fc.requestArmOverride() ? 1 : 0; }
 
 FC_EXPORT int fc_tlm_event(uint32_t time_ms, int level, const char* text,
                            char* buf, int cap) {

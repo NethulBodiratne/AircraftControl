@@ -46,6 +46,9 @@ struct Config {
   int standbyMaxMhz = 600;           // camera off: lowest clock
   int runMaxMhz = 1000;              // VIO running (lower it if Basalt keeps up)
   bool wifiOffInFlight = false;      // switch the Pi's Wi-Fi off while VIO runs
+  // Run when the flight computer is about to cut the power (ground idle).
+  // Empty = do not halt (bench, Pi on its own supply).
+  std::string poweroffCmd = "systemctl poweroff";
   // Heat: at thermal_step_c VIO drops to light and the camera to
   // thermal_fps, before the Pi's firmware halves the clock at 80 C; back
   // above thermal_resume_c.

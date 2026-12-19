@@ -6,6 +6,7 @@
 // is capped at standby_max_mhz and the loop wakes once a second to send
 // HEALTH. See docs/vio.md for the measured and estimated power.
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -38,6 +39,10 @@ class App {
   bool running() const { return running_; }
   const ClockSync& clock() const { return clock_; }
   uint8_t sessionSeq() const { return seq_; }
+  // What the shutdown command would have run (poweroff_cmd), for the test.
+  bool powerOffSent() const { return powerOff_; }
+  // n even grey camera frames without a camera, fed by the loop (tests).
+  void testFrames(int n) { testFeed_ += n; }
   void testTemperature(int c) { sys_.overrideTemperature(c); }
 
  private:
@@ -50,6 +55,10 @@ class App {
   void startRun();
   void stopRun();
   void restartVio(const char* why);
+  void startRecording();
+  bool ready() const;        // HEALTH_MODE_READY (pilink.h)
+  bool fault() const;        // HEALTH_MODE_FAULT
+  void powerOff();
   void sendVioStatus(int64_t now, uint8_t status);
   void sendHealth(int64_t now);
   void send(const uint8_t* buf, size_t n);
@@ -90,6 +99,19 @@ class App {
   void setHot(bool hot, int tempC);
   uint8_t seq_ = 0;           // our VIO session number (V frame), sent in Vio
   uint8_t status_ = pilink::VIO_ST_OFF;
+
+  // Readiness for the take-off: frames fed to VIO since it started, and how
+  // long the exposure has been steady.
+  int framesFed_ = 0;
+  int aeSteady_ = 0;
+  bool readySent_ = false;
+  bool recTried_ = false;
+  bool aeSettled_ = false;
+  std::atomic<int> testFeed_{0};
+  bool testFrames_ = false;
+  // Shutdown asked by the flight computer (two STATE messages in a row).
+  int shutdownAsked_ = 0;
+  bool powerOff_ = false;
 
   // VIO bookkeeping
   int64_t runStartNs_ = 0;

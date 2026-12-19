@@ -1665,6 +1665,7 @@ void FlightController::disarm() {
   manual_ = false;
   needArmRelease_ = true;
   thrCur_ = thrTarget_ = 0.0f;
+  ready_ = ReadyStatus{0, ready_.unmet, 0, 0.0f};
   resetControllers();
   setPhase(FC_PHASE_DISARMED);
 }
@@ -1747,7 +1748,10 @@ void FlightController::runInflightCal(float dt, Efforts& e) {
   if (!wasDone && cal_.allDone()) emit(EV_CAL_COMPLETE);
 }
 
-bool FlightController::tryArm(const FcSensorFrame& s) {
+// Everything that must be right before any flight. deferPi: the Pi is still
+// being waited for, so what depends on it is left for the final check.
+// report: emit the explaining events.
+uint32_t FlightController::armProblems(const FcSensorFrame& s, bool deferPi, bool report) {
   uint32_t reasons = 0;
   if (!paramsOk_) reasons |= FC_FAULT_CONFIG;
   if (!imuHealthy_) reasons |= FC_FAULT_IMU;
@@ -1763,7 +1767,7 @@ bool FlightController::tryArm(const FcSensorFrame& s) {
     tk_.speeds = computeTakeoffSpeeds(p_, airDensity());
     if (!tk_.speeds.runwayOk) {
       reasons |= FC_FAULT_CONFIG;
-      emit(EV_RUNWAY_SHORT, tk_.speeds.distRequired);
+      if (report) emit(EV_RUNWAY_SHORT, tk_.speeds.distRequired);
     }
   }
   if (!manualStart && !flightMission && s.mission_select != FC_MISSION_TAXI) {
@@ -1774,11 +1778,11 @@ bool FlightController::tryArm(const FcSensorFrame& s) {
   // must be tracking by rotation, checked on the roll).
   const bool vioRequired = p_.vio_enable > 1.5f;
   if (flightMission && !baroHealthy_ && !manualStart &&
-      !(vioRequired && p_.vio_use_alt > 0.5f && piAlive()))
+      !(vioRequired && p_.vio_use_alt > 0.5f && (piAlive() || deferPi)))
     reasons |= FC_FAULT_BARO;
-  if (flightMission && vioRequired && !manualStart && !piAlive()) {
+  if (flightMission && vioRequired && !manualStart && !piAlive() && !deferPi) {
     reasons |= FC_FAULT_CONFIG;
-    emit(EV_VIO_NOT_READY);
+    if (report) emit(EV_VIO_NOT_READY);
   }
   // Being carried / handled? (A parked aircraft rocking in gusty wind is
   // fine, so the threshold is generous.)
@@ -1796,6 +1800,11 @@ bool FlightController::tryArm(const FcSensorFrame& s) {
   }
 #endif
 
+  return reasons;
+}
+
+bool FlightController::tryArm(const FcSensorFrame& s) {
+  const uint32_t reasons = armProblems(s, false, true);
   if (reasons) {
     emit(EV_ARM_REFUSED, static_cast<float>(reasons));
     return false;
@@ -1821,16 +1830,132 @@ bool FlightController::tryArm(const FcSensorFrame& s) {
                                     FC_FAULT_FLIGHT_TIME | FC_FAULT_RC_LOST |
                                     FC_FAULT_BARO | FC_FAULT_RANGE |
                                     FC_FAULT_AIRSPEED | FC_FAULT_MOTOR);
+  if (readyUnmet(s) & READY_RANGE) faults_ |= FC_FAULT_RANGE;  // overridden, still broken
+  readyRoll_ = att_.roll();
+  readyPitch_ = att_.pitch();
+  readyMoveMs_ = 0;
   resetControllers();
   emit(EV_ARMED, static_cast<float>(mission_));
   setPhase(FC_PHASE_ARMING);
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// Waiting until everything is ready (readiness.h). The plane stays disarmed
+// here: the motor cannot run until tryArm() at the end of the countdown.
+// ---------------------------------------------------------------------------
+uint8_t FlightController::readyUnmet(const FcSensorFrame& s) const {
+  uint8_t u = 0;
+  const bool taxi = s.mission_select == FC_MISSION_TAXI && !rcModeSwitchManual(s);
+  if (!taxi) {
+    const bool piReady = piAlive() && (piHealth_.mode & pilink::HEALTH_MODE_READY) &&
+                         !(piHealth_.mode & pilink::HEALTH_MODE_POWEROFF);
+    if (readyIn_.pi && p_.vio_enable > 0.5f && !piReady) u |= READY_PI;
+    // On its wheels the sensor must read the ground, within 0.3 m.
+    if (readyIn_.range && !(rangeHealthy_ && aglFromRange_ && absf(agl_) < 0.3f)) u |= READY_RANGE;
+  }
+  if (p_.gear_type > 1.5f && tk_.gear != 4) u |= READY_GEAR;
+  if (readyIn_.link == 1 || readyIn_.link == 2) u |= READY_LINK;
+  if (readyIn_.log == 1) u |= READY_LOG;
+  return u;
+}
+
+// Reasons to call it off at any moment before the motor starts: the link
+// went away (nobody could stop the plane any more) or the plane is being
+// moved. A link that was already missing when the pilot chose to override
+// does not count.
+uint8_t FlightController::waitCancelled() {
+  if (readyIn_.link >= 2) readyLinkSeen_ = true;
+  if (readyLinkSeen_ && readyIn_.link == 1) return CANCEL_LINK;
+  const float g = sqrtf(sqf(gyro_[0]) + sqf(gyro_[1]) + sqf(gyro_[2]));
+  const float tilt = maxf(absf(att_.roll() - readyRoll_), absf(att_.pitch() - readyPitch_));
+  if (g > 0.35f || tilt > 10.0f * kDegToRad) {
+    if (readyMoveMs_ == 0) readyMoveMs_ = nowMs_ ? nowMs_ : 1;
+    if (nowMs_ - readyMoveMs_ >= 100) return CANCEL_MOVED;
+  } else {
+    readyMoveMs_ = 0;
+  }
+  return 0;
+}
+
+void FlightController::endWait() {
+  ready_.stage = READY_IDLE;
+  ready_.skipped = 0;
+  ready_.left_s = 0.0f;
+  setPhase(FC_PHASE_DISARMED);
+}
+
+bool FlightController::requestArmOverride() {
+  if (phase_ != FC_PHASE_WAIT_READY || ready_.skipped) return false;
+  ready_.skipped = 1;
+  emit(EV_READY_OVERRIDE, static_cast<float>(ready_.unmet));
+  return true;
+}
+
+void FlightController::runWaitReady(const FcSensorFrame& s) {
+  if (!s.arm_request) {
+    emit(EV_CANCEL_RELEASED);
+    needArmRelease_ = false;
+    endWait();
+    return;
+  }
+  if (const uint8_t why = waitCancelled()) {
+    emit(static_cast<EventId>(EV_CANCEL_RELEASED + why - CANCEL_RELEASED));
+    endWait();
+    return;
+  }
+  // The normal arming checks go on all the time (0.2 s: one odd sample is
+  // not a reason to give up).
+  if (armProblems(s, true, false)) {
+    if (readyBadMs_ == 0) readyBadMs_ = nowMs_ ? nowMs_ : 1;
+    if (nowMs_ - readyBadMs_ >= 200) {
+      emit(EV_ARM_REFUSED, static_cast<float>(armProblems(s, true, true)));
+      endWait();
+      return;
+    }
+  } else {
+    readyBadMs_ = 0;
+  }
+  const uint8_t missing = ready_.skipped ? 0 : (ready_.unmet & ~READY_LOG);
+  if (missing) {
+    if (ready_.stage == READY_COUNTDOWN) emit(EV_READY_WAIT, static_cast<float>(missing));
+    ready_.stage = READY_WAITING;
+    const float waited = static_cast<float>(nowMs_ - readyStartMs_) * 0.001f;
+    ready_.left_s = maxf(p_.ready_wait_s - waited, 0.0f);
+    if (waited >= p_.ready_wait_s) {
+      if (missing & READY_PI) emit(EV_NR_PI, static_cast<float>(piAlive() ? piHealth_.mode : 0));
+      if (missing & READY_RANGE) emit(EV_NR_RANGE);
+      if (missing & READY_GEAR) emit(EV_NR_GEAR);
+      if (missing & READY_LINK) emit(EV_NR_LINK, static_cast<float>(readyIn_.link));
+      emit(EV_READY_TIMEOUT, static_cast<float>(missing));
+      endWait();
+    }
+    return;
+  }
+  if (ready_.stage != READY_COUNTDOWN) {
+    ready_.stage = READY_COUNTDOWN;
+    readyCountMs_ = nowMs_;
+    if (ready_.unmet & READY_LOG) emit(EV_LOG_WARN);
+    emit(EV_READY_COUNTDOWN, p_.arm_countdown_s);
+  }
+  const float gone = static_cast<float>(nowMs_ - readyCountMs_) * 0.001f;
+  ready_.left_s = maxf(p_.arm_countdown_s - gone, 0.0f);
+  // The last kArmingDelayMs of the countdown are the ARMING phase.
+  if (gone * 1000.0f + static_cast<float>(kArmingDelayMs) >= p_.arm_countdown_s * 1000.0f) {
+    if (!tryArm(s)) endWait();
+  }
+}
+
 void FlightController::handleDisarmed(const FcSensorFrame& s, float dt) {
   (void)dt;
   if (calibRequested_ || !calibrated_) {
+    ready_.stage = READY_IDLE;
     runCalibration(s);
+    return;
+  }
+  ready_.unmet = readyUnmet(s);
+  if (phase_ == FC_PHASE_WAIT_READY) {
+    runWaitReady(s);
     return;
   }
   if (phase_ != FC_PHASE_DISARMED) setPhase(FC_PHASE_DISARMED);
@@ -1852,7 +1977,25 @@ void FlightController::handleDisarmed(const FcSensorFrame& s, float dt) {
       requestCalibration();
       return;
     }
-    tryArm(s);
+    if (const uint32_t reasons = armProblems(s, readyIn_.pi != 0, true)) {
+      emit(EV_ARM_REFUSED, static_cast<float>(reasons));
+      return;
+    }
+    ready_.skipped = 0;
+    readyRoll_ = att_.roll();
+    readyPitch_ = att_.pitch();
+    readyStartMs_ = nowMs_;
+    readyMoveMs_ = readyBadMs_ = 0;
+    readyLinkSeen_ = false;
+    const uint8_t missing = ready_.unmet & ~READY_LOG;
+    // Nothing to wait for and no longer countdown asked for: arm now.
+    if (!missing && p_.arm_countdown_s * 1000.0f <= static_cast<float>(kArmingDelayMs) + 0.5f) {
+      tryArm(s);
+      return;
+    }
+    ready_.stage = READY_WAITING;
+    setPhase(FC_PHASE_WAIT_READY);
+    if (missing) emit(EV_READY_WAIT, static_cast<float>(missing));
   }
 }
 
@@ -1984,6 +2127,20 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       controlsActive_ = true;
       yawMode_ = YAW_STEER;
       rollSp_ = 0.0f;
+      // Still the countdown: the same things call it off, up to the roll.
+      ready_.unmet = readyUnmet(s);
+      ready_.stage = READY_COUNTDOWN;
+      ready_.left_s = maxf(static_cast<float>(kArmingDelayMs) * 0.001f - tp, 0.0f);
+      {
+        uint8_t why = waitCancelled();
+        if (!why && !ready_.skipped && (ready_.unmet & ~READY_LOG)) why = CANCEL_NOT_READY;
+        if (why) {
+          emit(static_cast<EventId>(EV_CANCEL_RELEASED + why - CANCEL_RELEASED),
+               static_cast<float>(why == CANCEL_NOT_READY ? ready_.unmet : 0));
+          disarm();
+          break;
+        }
+      }
 #if FC_REDUNDANCY
       // Two-barometer airspeed: re-zero over the warning period (the two
       // sensors drift apart as they warm up). Kept only if the readings
@@ -1995,6 +2152,9 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       if (nowMs_ - phaseStartMs_ >= kArmingDelayMs) {
         if (mission_ == FC_MISSION_TAXI) setPhase(FC_PHASE_TAXI);
         else setPhase(FC_PHASE_TAKEOFF_ROLL);
+        ready_.stage = READY_IDLE;
+        ready_.skipped = 0;
+        ready_.left_s = 0.0f;
       }
       break;
 
@@ -2954,6 +3114,10 @@ void FlightController::updateLeds(FcOutputs& out) {
     case FC_PHASE_DISARMED:
       out.status_led = ((t % 1000) < 100) ? 1 : 0;  // short blip each second
       break;
+    case FC_PHASE_WAIT_READY:
+      // two blips a second while waiting, fast blink in the countdown
+      out.status_led = ready_.stage == READY_COUNTDOWN ? (((t / 125) % 2) ? 1 : 0) : (((t % 500) < 100) ? 1 : 0);
+      break;
     case FC_PHASE_ARMING:
       out.status_led = ((t / 125) % 2) ? 1 : 0;  // fast blink: motor soon!
       break;
@@ -3025,10 +3189,11 @@ void FlightController::piState(pilink::State* st) const {
   st->armed = armed_ ? 1 : 0;
   st->airborne = airborne_ ? 1 : 0;
   st->reset_seq = vioResetSeq_;
-  // Power: the camera and VIO run only from arming until disarm. On the
+  // Power: the camera and VIO run only from the arm request (so the clock
+  // sync and the exposure settle during the wait) until disarm. On the
   // ground the Pi idles (STANDBY); with VIO disabled it is told OFF.
   if (p_.vio_enable < 0.5f) st->vio_req = pilink::VIO_OFF;
-  else if (armed_ || phase_ == FC_PHASE_ARMING) st->vio_req = pilink::VIO_RUN;
+  else if (armed_ || phase_ == FC_PHASE_ARMING || phase_ == FC_PHASE_WAIT_READY) st->vio_req = pilink::VIO_RUN;
   else st->vio_req = pilink::VIO_STANDBY;
   st->quality = p_.vio_quality > 1.5f ? (vioMedium_ ? 1 : 0) : (p_.vio_quality > 0.5f ? 1 : 0);
   st->heading_ref_rad = headingRef_;

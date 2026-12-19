@@ -11,7 +11,7 @@ FC_RC_CHANNELS = 6
 
 PHASES = ["BOOT", "CALIB", "DISARM", "ARMING", "TAXI", "TOROLL", "CLIMB",
           "CRUISE", "ORBIT", "APPRCH", "FLARE", "ROLLOUT", "RECOVER", "EMLAND",
-          "GLIDEFS", "MANUAL", "LANDED", "TUNE", "LNKWAIT", "SEARCH"]
+          "GLIDEFS", "MANUAL", "LANDED", "TUNE", "LNKWAIT", "SEARCH", "WAITRDY"]
 PHASE = {name: i for i, name in enumerate(PHASES)}
 
 MISSIONS = {"none": 0, "calibrate": 1, "taxi": 2, "circuit": 3, "orbit": 4,
@@ -145,6 +145,8 @@ class FlightCore:
         lib.fc_request_calibration.argtypes = [ctypes.c_void_p]
         lib.fc_request_disarm.argtypes = [ctypes.c_void_p, ctypes.c_int]
         lib.fc_request_avoid.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.fc_set_ready_inputs.argtypes = [ctypes.c_void_p] + [ctypes.c_int] * 4
+        lib.fc_arm_override.argtypes = [ctypes.c_void_p]
         lib.fc_request_glide.argtypes = [ctypes.c_void_p]
         lib.fc_tlm_frame.argtypes = [ctypes.c_void_p, ctypes.c_int,
                                      ctypes.POINTER(SensorFrame),
@@ -240,6 +242,13 @@ class FlightCore:
     def request_glide(self):
         return bool(self._lib.fc_request_glide(self._h))
 
+    def set_ready_inputs(self, pi=0, range_=0, link=0, log=0):
+        """What the take-off waits for (core/readiness.h); 0 = not fitted."""
+        self._lib.fc_set_ready_inputs(self._h, int(pi), int(range_), int(link), int(log))
+
+    def arm_override(self):
+        return bool(self._lib.fc_arm_override(self._h))
+
     def request_calibration(self):
         self._lib.fc_request_calibration(self._h)
 
@@ -321,7 +330,7 @@ class FlightCore:
 
 # --- Ground-station link (same C++ encoder/parser as the firmware) ----------
 TLM_MSGS = ["SYS", "ATT", "ALT", "OUT", "IMU", "RC", "SEN", "CAL", "SPD", "RED", "TKO", "NAV",
-            "PI", "LNK", "DLC", "RNG", "DFT"]
+            "PI", "LNK", "DLC", "RNG", "DFT", "RDY"]
 GCS_KINDS = {1: "HB", 2: "MAN", 3: "CMD"}
 
 

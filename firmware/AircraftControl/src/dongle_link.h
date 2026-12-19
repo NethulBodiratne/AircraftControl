@@ -50,6 +50,9 @@ void onGcsFrame(uint32_t nowMs, bool heartbeat, uint32_t seq);
 // the telemetry profile to use (base when the link is good).
 tlm::Profile service(uint32_t nowMs, fc::FlightController& fc, tlm::Profile base, bool powerSave,
                      bool cmdPending);
+// For arming (core/readiness.h): 1 lost, 2 heard but slim or long range, 3
+// good enough to start on.
+uint8_t linkState();
 // Frames that must also go out over ESP-NOW (while not associated).
 bool wantEspNow();
 void sendEspNow(const char* buf, size_t len);

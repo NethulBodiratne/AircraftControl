@@ -99,6 +99,11 @@
   </div>
 
   <div class="card commands">
+    <div id="ready-panel" class="readypanel hidden">
+      <div><b id="ready-title"></b><div class="muted" id="ready-sub"></div></div>
+      <ul class="faultlist" id="ready-list"></ul>
+      <button class="warnbtn hold" id="btn-override" title="Hold for 1.5 s: take off without waiting for the items listed. The normal arming checks still apply.">Hold to take off anyway<span class="prog"></span></button>
+    </div>
     <div class="cmdbar">
       <div class="group">
         <span class="muted">Mission</span>
@@ -110,13 +115,15 @@
           <option value="4">4 · Orbit</option>
           <option value="5">5 · Calibrate in flight</option>
         </select>
-        <button id="btn-mission">Set</button>
+        <button id="btn-mission" title="Sends the mission, also when it is the same one again. Choosing a flight mission boots the Pi.">Set</button>
+        <button id="btn-prepare" title="Boot the Pi now (camera navigation) and keep it on for 10 minutes. Setting a mission does this too.">Prepare</button>
+        <span class="muted" id="pi-power" style="font-size:13px"></span>
       </div>
       <div class="group">
         <button id="btn-calib" title="Re-zero the sensors. Keep the plane still and level.">Calibrate</button>
       </div>
       <div class="group">
-        <button class="primary hold" id="btn-arm" title="Hold for 1.5 s. The propeller will spin.">Hold to ARM<span class="prog"></span></button>
+        <button class="primary hold" id="btn-arm" title="Hold for 1.5 s. The plane waits until everything is ready, counts down 5 s, then the propeller spins. DISARM stops it at any time.">Hold to ARM<span class="prog"></span></button>
         <button class="danger" id="btn-disarm">DISARM</button>
         <button class="warnbtn" id="btn-glide" title="Motor off, circle down and land where it is. The failsafe does the same by itself when something breaks.">Glide down</button>
       </div>

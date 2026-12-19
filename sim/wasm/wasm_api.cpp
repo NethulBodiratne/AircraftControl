@@ -148,10 +148,14 @@ void command(char* line) {
   } else if (eq(cmd, "arm")) {
     if (argv[1] && eq(argv[1], "yes")) {
       gConsoleArm = true;
-      reply("arm requested - PROPELLER WILL SPIN after the warning");
+      reply("arm requested - PROPELLER WILL SPIN after the countdown");
+    } else if (argv[1] && eq(argv[1], "override")) {
+      reply(gFc.requestArmOverride() ? "arm override: countdown starts" : "arm override refused: not waiting");
     } else {
       reply("type 'arm yes' to confirm");
     }
+  } else if (eq(cmd, "prepare")) {
+    reply("ok (no Pi in the browser simulator)");
   } else if (eq(cmd, "disarm")) {
     gConsoleArm = false;
     gFc.requestDisarm(false);
@@ -341,7 +345,7 @@ EXPORT int fc_step(uint32_t nowUs) {
   gFrame.mission_select = gMission;
   gFrame.arm_request = gConsoleArm ? 1 : 0;
   gFc.update(gFrame, nowUs, gOut);
-  if (gWasArmed && !gOut.armed) gConsoleArm = false;
+  if ((gWasArmed && !gOut.armed) || gFc.armRequestSpent()) gConsoleArm = false;
   gWasArmed = gOut.armed != 0;
   return gOut.armed;
 }
@@ -419,6 +423,11 @@ EXPORT int fc_tlm(int msg, float cpuPct) {
       tlm::DftInfo d;
       radio::fillDft(d, gFc);
       return (d.ok || d.locked) ? static_cast<int>(tlm::encodeDft(gIo, c, st, d)) : 0;
+    }
+    case tlm::MSG_RDY: {
+      const fc::ReadyStatus& r = gFc.ready();
+      const tlm::RdyInfo d = {r.stage, r.unmet, r.skipped, r.left_s, 3, 0};
+      return static_cast<int>(tlm::encodeRdy(gIo, c, st, d));
     }
     default: return 0;
   }

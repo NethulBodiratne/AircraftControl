@@ -122,6 +122,16 @@
 #endif
 #endif
 
+// The v1 aircraft has a downward rangefinder: one that is not found at
+// start-up is a fault to wait for before a take-off, not "not fitted".
+#ifndef EXPECT_RANGEFINDER
+#if (defined(NANO_ESP32_V1) && NANO_ESP32_V1) || (defined(DEVKITC1_V1) && DEVKITC1_V1)
+#define EXPECT_RANGEFINDER 1
+#else
+#define EXPECT_RANGEFINDER 0
+#endif
+#endif
+
 // ---------------------------------------------------------------------------
 // Pi Zero link for visual-inertial navigation (pi/vio, core/pilink.h): a
 // UART to the Pi's GPIO14/15. PI_LINK 0 = not fitted (the default except

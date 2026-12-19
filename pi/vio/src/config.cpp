@@ -71,6 +71,7 @@ bool Config::load(const std::string& path, std::string* err) {
     else if (k == "standby_max_mhz") standbyMaxMhz = i;
     else if (k == "run_max_mhz") runMaxMhz = i;
     else if (k == "wifi_off_in_flight") wifiOffInFlight = asBool(v);
+    else if (k == "poweroff_cmd") poweroffCmd = v;
     else if (k == "thermal_step_c") thermalStepC = i;
     else if (k == "thermal_resume_c") thermalResumeC = i;
     else if (k == "thermal_fps") thermalFps = i;

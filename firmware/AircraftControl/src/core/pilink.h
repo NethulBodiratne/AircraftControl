@@ -60,6 +60,7 @@ enum VioRequest : uint8_t {
   VIO_OFF = 0,      // camera off, nothing running: Pi at idle power
   VIO_STANDBY = 1,  // program ready, camera off (mission selected, not armed)
   VIO_RUN = 2,      // camera on, VIO running, IMU streaming, recording on
+  VIO_SHUTDOWN = 3, // power goes off shortly: stop, unmount, halt (only while disarmed)
 };
 struct State {
   uint32_t t_us;
@@ -122,9 +123,14 @@ struct Health {
   uint8_t blade_pct;    // share of the image masked as propeller blades
   uint8_t recording;    // 1 = dataset/video recording on
   uint8_t throttled;    // Pi firmware throttle flags (under-voltage etc.)
-  uint8_t mode;         // bits 0-3: 0 light, 1 medium; HEALTH_MODE_HOT: thermal step-down
+  uint8_t mode;         // bits 0-3: 0 light, 1 medium; HEALTH_MODE_* flags
 };
 const uint8_t HEALTH_MODE_HOT = 0x10;  // Pi too hot: forced light, 15 fps
+// In VIO_RUN: camera frames arriving, clocks synchronised, VIO started with
+// its calibration, exposure settled. NOT "tracking": that needs motion.
+const uint8_t HEALTH_MODE_READY = 0x20;
+const uint8_t HEALTH_MODE_POWEROFF = 0x40;  // answer to VIO_SHUTDOWN: halting now
+const uint8_t HEALTH_MODE_FAULT = 0x80;     // VIO cannot run: no camera or no calibration
 
 // ---- encoding (returns the frame length, 0 if buf is too small) ----
 size_t encodeImu(const ImuSample& m, uint8_t* buf, size_t cap);

@@ -70,7 +70,7 @@ the ground station's Manual panel over Wi-Fi.
 ## 4. Bench: safety logic (still no propeller)
 
 - [ ] Mission 0 + ARM switch → refused (console says why).
-- [ ] Mission 3 + ARM switch → status LED fast blink for 1.5 s, then the
+- [ ] Mission 3 + ARM switch → two blips a second while it waits for the Pi, then fast blink for 5 s, then the
       motor spins up (take-off roll).
 - [ ] Flip ARM off → motor stops **immediately**.
 - [ ] Low battery (bench supply at 10 V) → arming refused.
