@@ -101,6 +101,10 @@ int main() {
   tlm::encodeDft(buf, sizeof(buf), st, df); fputs(buf, stdout);
   const tlm::RdyInfo rd = {1, 9, 0, 41.5f, 1, 540};
   tlm::encodeRdy(buf, sizeof(buf), st, rd); fputs(buf, stdout);
+  fc::FlightController::RunwayInfo rw;
+  memset(&rw, 0, sizeof(rw));
+  rw.src = 2; rw.known = 1; rw.ok = 1; rw.stage = 4; rw.n = -41.6f; rw.e = 12.3f; rw.hdg = -0.5f; rw.off = 1.4f; rw.togo = 88.0f;
+  tlm::encodeRwy(buf, sizeof(buf), st, rw); fputs(buf, stdout);
   tlm::RngInfo rg;
   memset(&rg, 0, sizeof(rg));
   rg.n = 2; rg.seq[0] = 65535; rg.code[0] = 10; rg.cN[0] = -120.4f; rg.cE[0] = 230.6f; rg.r[0] = 148.25f; rg.lo[0] = 146.6f; rg.hi[0] = 149.9f;

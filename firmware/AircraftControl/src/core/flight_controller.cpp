@@ -1676,8 +1676,14 @@ bool FlightController::setRunway(float dN, float dE, float hdg, bool ok) {
   rwyHdg_ = wrapPi(hdg);
   if (ok && !rwyOk_ && armed_) emit(EV_RWY_OK);
   rwyKnown_ = true;
+  rwyHere_ = false;
   rwyOk_ = ok;
   return true;
+}
+
+void FlightController::setRunwayHere() {
+  if (!rwyOk_ && armed_) emit(EV_RWY_OK);
+  rwyKnown_ = rwyHere_ = rwyOk_ = true;
 }
 
 const float FlightController::kFloatS = 3.2f;
@@ -1695,7 +1701,9 @@ bool FlightController::landTarget(float* n, float* e, float* hdg, uint8_t* src) 
   *src = 0;
   if (p_.land_at < 0.5f) return false;
   *src = 1;
-  if (p_.land_at > 1.5f && rwyKnown_ && no.dlState == DL_LOCKED) {
+  if (p_.land_at > 1.5f && rwyHere_) {
+    *src = 2;
+  } else if (p_.land_at > 1.5f && rwyKnown_ && no.dlState == DL_LOCKED) {
     *n = no.dlN + rwyDN_;
     *e = no.dlE + rwyDE_;
     *hdg = rwyHdg_;
@@ -1708,7 +1716,7 @@ bool FlightController::landTarget(float* n, float* e, float* hdg, uint8_t* src) 
 // low battery or the flight-time limit lands at this flight's take-off point.
 bool FlightController::waitForRunway() const {
   if (p_.land_at < 1.5f || (faults_ & (FC_FAULT_FLIGHT_TIME | FC_FAULT_BATTERY_LOW | FC_FAULT_BATTERY_CRIT))) return false;
-  return !(rwyKnown_ && rwyOk_ && nav_.out().dlState == DL_LOCKED);
+  return !(rwyKnown_ && rwyOk_ && (rwyHere_ || nav_.out().dlState == DL_LOCKED));
 }
 
 bool FlightController::startGuided() {
@@ -1755,13 +1763,13 @@ void FlightController::toRunway(float* x, float* y) const {
 }
 
 // Bank to fly a line in direction dir with the plane cross metres to its
-// right: the ground track wanted turns toward the line, at most 60 deg.
-float FlightController::lineRoll(float cross, float dir, float limDeg) const {
+// right: the ground track wanted turns toward the line, at most maxTurn rad.
+float FlightController::lineRoll(float cross, float dir, float limDeg, float maxTurn) const {
   const NavOutput& no = nav_.out();
   const float vg = sqrtf(no.vN * no.vN + no.vE * no.vE);
   const float chi = vg > 3.0f ? atan2f(no.vE, no.vN) : att_.yaw();
   const float lead = maxf(25.0f, 2.5f * vg);
-  const float want = dir - clampf(atan2f(cross, lead), -kPi / 3.0f, kPi / 3.0f);
+  const float want = dir - clampf(atan2f(cross, lead), -maxTurn, maxTurn);
   const float lim = minf(limDeg, p_.roll_max_deg) * kDegToRad;
   return clampf(p_.hdg_kp * wrapPi(want - chi), -lim, lim);
 }
@@ -1782,6 +1790,24 @@ void FlightController::runGuidedCircuit() {
   const NavOutput& no = nav_.out();
   useHeading_ = false;
   float x, y;
+  if (gSrc_ == 2) {  // the ground station keeps improving the named runway's place
+    float n, e, h;
+    uint8_t src;
+    landTarget(&n, &e, &h, &src);
+    if (src == 2) {
+      if (gSide_ < 0.0f) {
+        n += p_.runway_length_m * cosf(h);
+        e += p_.runway_length_m * sinf(h);
+        h = wrapPi(h + kPi);
+      }
+      const float dn = n - gN_, de = e - gE_;
+      if (dn * dn + de * de < 25.0f * 25.0f && absf(wrapPi(h - landHdg_)) < 0.2f) {
+        gN_ = n;
+        gE_ = e;
+        landHdg_ = h;
+      }
+    }
+  }
   toRunway(&x, &y);
   const float vg = sqrtf(no.vN * no.vN + no.vE * no.vE);
   // Backwards from the landing point: the flare floats kFloatS, the glide path
@@ -2057,7 +2083,7 @@ bool FlightController::tryArm(const FcSensorFrame& s) {
   armPitch_ = att_.pitch();
   landHdg_ = headingRef_;
   landChosen_ = false;
-  guided_ = rwyKnown_ = rwyOk_ = rwyWait_ = false;  // cold start: the ground station names it again
+  guided_ = rwyKnown_ = rwyHere_ = rwyOk_ = rwyWait_ = false;  // cold start: the ground station names it again
   gAround_ = bounces_ = 0;
   bounceSinceMs_ = 0;
   missionTimeUp_ = false;
@@ -2907,7 +2933,9 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
         toRunway(&x, &y);
         const float vg = sqrtf(no.vN * no.vN + no.vE * no.vE);
         useHeading_ = false;
-        rollSp_ = lineRoll(y, landHdg_, agl_ < 2.5f ? 8.0f : 20.0f);
+        // Low down, straight matters more than centred: a sideways track at
+        // the wheels becomes a swerve on the roll-out.
+        rollSp_ = lineRoll(y, landHdg_, agl_ < 2.5f ? 8.0f : 20.0f, agl_ < 5.0f ? 0.05f : 1.05f);
         if (useVz_) {
           // Down the glide path, level until it is met.
           const float path = p_.flare_agl_m + p_.land_slope * (-x - kFloatS * vg);
@@ -3341,7 +3369,9 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
     // glide-down in a field), steer back towards it only gently: a full
     // rudder swerve at speed is a ground loop that drops a wingtip.
     if (rollout && rolloutOwnHeading_) err = clampf(err, -0.26f, 0.26f);
-    const float u = p_.steer_kp * err - p_.yaw_kd * r;
+    // Twice the take-off's gain: the plane lands with a few degrees of crab,
+    // and its tyres turn that into a swerve unless it is stopped early.
+    const float u = (rollout ? 2.0f : 1.0f) * p_.steer_kp * err - p_.yaw_kd * r;
     e.yaw = clampf(u, -1.0f, 1.0f);
     // Weathervaning that full steering cannot hold: stop fighting it (a
     // full-rudder fight at speed ends in a ground loop). After 0.4 s at
@@ -3360,7 +3390,7 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
   } else if (yawMode_ == YAW_FLARE) {
     const float err = clampf(wrapPi(hdgSp_ - att_.yaw()), -0.26f, 0.26f);
     const float rSp = kGravity * sinf(roll) / vForTurn;
-    e.yaw = clampf(1.0f * err + p_.yaw_kd * (rSp - r), -1.0f, 1.0f);
+    e.yaw = clampf(2.5f * err + p_.yaw_kd * (rSp - r), -1.0f, 1.0f);
   } else if (yawMode_ == YAW_DAMPER) {
     // Coordinated-turn yaw rate: r = g * sin(phi) / V.
     const float rSp = kGravity * sinf(roll) / vForTurn;

@@ -14,7 +14,7 @@
   // name, MsgId, interval s (USB profile), interval s (power saving) - as tlm::Scheduler
   const TLM = [["SYS", 0, 0.25, 1.0], ["ATT", 1, 0.04, 0.25], ["ALT", 2, 0.1, 0.5], ["OUT", 3, 0.1, 1.0],
     ["IMU", 4, 0.04, 2.0], ["RC", 5, 0.2, 2.0], ["SEN", 6, 0.5, 4.0], ["CAL", 7, 0.5, 4.0], ["SPD", 8, 1.0, 4.0], ["RED", 9, 0.5, 4.0], ["TKO", 10, 0.5, 4.0],
-    ["NAV", 11, 0.1, 2.0], ["PI", 12, 0.5, 4.0], ["LNK", 13, 0.5, 2.0], ["DLC", 14, 1.0, 4.0], ["RNG", 15, 0.25, 2.0], ["DFT", 16, 1.0, 4.0], ["RDY", 17, 0.25, 2.0]];
+    ["NAV", 11, 0.1, 2.0], ["PI", 12, 0.5, 4.0], ["LNK", 13, 0.5, 2.0], ["DLC", 14, 1.0, 4.0], ["RNG", 15, 0.25, 2.0], ["DFT", 16, 1.0, 4.0], ["RDY", 17, 0.25, 2.0], ["RWY", 18, 0.5, 2.0]];
   // Sensor periods (s), normal / power saving - as app.cpp kRatesNormal / kRatesSave
   const RATES = { normal: { baro: 0.02, range: 0.01, aspd: 0.02, imu2: 0.01 }, save: { baro: 0.1, range: 0.1, aspd: 0.1, imu2: 0.1 },
     // on the ground with nothing to do: just above the health timeouts
@@ -198,6 +198,13 @@ class BrowserSim {
       // Gear servo feedback as calibrated on the bench (ADC counts up / down).
       set("gear_fb_up", 900);
       set("gear_fb_down", 3100);
+      // Compasses as calibrated on the bench (magcal, magmot): the errors in
+      // MAGS, found to a few milligauss. Uncalibrated the heading is up to
+      // 9 deg off after a few flights.
+      set("mag_field", Math.hypot(...EARTH_FIELD));
+      for (const k of [1, 2]) ["x", "y", "z"].forEach((a, i) => {
+        const M = MAGS[k]; set(`mag${k}_o${a}`, M.h[i] + (i - 1) * 0.002); set(`mag${k}_s${a}`, 1 / M.s[i]); set(`mag${k}_c${a}`, M.c[i]);
+      });
       // Navigation: VIO when the Pi is fitted, the dongle's signal model
       // (calibrated on the bench on the real plane: docs/radio-link.md).
       set("vio_enable", this.opts.fitPi ? 1 : 0);

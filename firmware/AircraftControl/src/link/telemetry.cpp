@@ -573,6 +573,35 @@ size_t encodeDft(char* buf, size_t cap, const FcStatus& s, const DftInfo& d) {
   return w.finish();
 }
 
+#if FC_NAV
+size_t encodeRwy(char* buf, size_t cap, const FcStatus& s, const fc::FlightController::RunwayInfo& r) {
+  FrameWriter w(buf, cap);
+  w.begin("RWY");
+  w.addUInt(s.time_ms);
+  w.addUInt(r.src);
+  w.addUInt(r.known);
+  w.addUInt(r.ok);
+  w.addUInt(r.waiting);
+  w.addUInt(r.stage);
+  w.addFloat(r.n, 1);
+  w.addFloat(r.e, 1);
+  w.addFloat(r.hdg * kRadToDeg, 1);
+  w.addFloat(r.off, 1);
+  w.addFloat(r.togo, 0);
+  return w.finish();
+}
+
+bool runwayCommand(fc::FlightController& f, const char* a, const char* b, const char* c, const char* d) {
+  if (a && !strcmp(a, "here")) {
+    f.setRunwayHere();
+    return true;
+  }
+  float n, e, h;
+  if (!a || !b || !c || !toFloat(a, -1000.0f, 1000.0f, n) || !toFloat(b, -1000.0f, 1000.0f, e) || !toFloat(c, -360.0f, 360.0f, h)) return false;
+  return f.setRunway(n, e, h / kRadToDeg, d && !strcmp(d, "ok"));
+}
+#endif
+
 size_t encodeAck(char* buf, size_t cap, const char* cmd, bool ok, const char* text) {
   FrameWriter w(buf, cap);
   w.begin("ACK");
@@ -590,11 +619,11 @@ Scheduler::Scheduler() {
 
 void Scheduler::setProfile(Profile p) {
   // 0 = not sent in this profile.
-  //                              SYS  ATT  ALT  OUT  IMU   RC   SEN   CAL   SPD   RED   TKO   NAV    PI   LNK   DLC   RNG   DFT   RDY
-  static const uint16_t radio[] = {500, 100, 200, 200, 200, 500, 1000, 1000, 2000, 1000, 1000,  500, 1000, 1000, 2000,  500, 2000,  500};
-  static const uint16_t usb[]   = {250,  40, 100, 100,  40, 200,  500,  500, 1000,  500,  500,  100,  500,  500, 1000,  250, 1000,  250};
-  static const uint16_t save[]  = {1000, 250, 500, 1000, 2000, 2000, 4000, 4000, 4000, 4000, 4000, 2000, 4000, 2000,    0, 2000,    0, 2000};
-  static const uint16_t slim[]  = {1000, 250, 500,    0,    0,    0,    0,    0,    0,    0,    0, 2000,    0, 1000,    0,    0,    0, 1000};
+  //                              SYS  ATT  ALT  OUT  IMU   RC   SEN   CAL   SPD   RED   TKO   NAV    PI   LNK   DLC   RNG   DFT   RDY   RWY
+  static const uint16_t radio[] = {500, 100, 200, 200, 200, 500, 1000, 1000, 2000, 1000, 1000,  500, 1000, 1000, 2000,  500, 2000,  500, 1000};
+  static const uint16_t usb[]   = {250,  40, 100, 100,  40, 200,  500,  500, 1000,  500,  500,  100,  500,  500, 1000,  250, 1000,  250,  500};
+  static const uint16_t save[]  = {1000, 250, 500, 1000, 2000, 2000, 4000, 4000, 4000, 4000, 4000, 2000, 4000, 2000,    0, 2000,    0, 2000, 2000};
+  static const uint16_t slim[]  = {1000, 250, 500,    0,    0,    0,    0,    0,    0,    0,    0, 2000,    0, 1000,    0,    0,    0, 1000, 2000};
   const uint16_t* t = (p == PROFILE_USB) ? usb : (p == PROFILE_SAVE) ? save : (p == PROFILE_SLIM) ? slim : radio;
   for (int i = 0; i < MSG_COUNT; ++i) interval_[i] = t[i];
 }

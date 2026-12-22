@@ -79,6 +79,9 @@ class FlightController {
   // ok = found in the video or confirmed by the pilot: land there; until then
   // the plane circles beside it. Forgotten at every arming (cold start).
   bool setRunway(float dN, float dE, float hdg, bool ok);
+  // The plane took off from that runway again: it is this flight's take-off
+  // point, whether or not the dongle has been located.
+  void setRunwayHere();
   struct RunwayInfo {
     uint8_t src;      // landing where: 0 headings and timers, 1 take-off point, 2 the named runway
     uint8_t known, ok, waiting;
@@ -232,13 +235,13 @@ class FlightController {
   bool waitForRunway() const;
   bool startGuided();
   void toRunway(float* x, float* y) const;
-  float lineRoll(float cross, float dir, float limDeg) const;
+  float lineRoll(float cross, float dir, float limDeg, float maxTurn = 1.05f) const;
   void runGuidedCircuit();
   void landTimed();
   bool finalGearCheck();
   static const float kFloatS, kSlowS;
   bool guided_ = false;          // this landing is flown by position
-  bool rwyKnown_ = false, rwyOk_ = false, rwyWait_ = false;
+  bool rwyKnown_ = false, rwyHere_ = false, rwyOk_ = false, rwyWait_ = false;
   float rwyDN_ = 0.0f, rwyDE_ = 0.0f, rwyHdg_ = 0.0f;
   float gN_ = 0.0f, gE_ = 0.0f, gR_ = 60.0f, gSide_ = 1.0f;
   uint8_t gSrc_ = 0, gAround_ = 0;

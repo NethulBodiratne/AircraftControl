@@ -183,6 +183,7 @@ FC_EXPORT int fc_tlm_frame(void* h, int msg, const FcSensorFrame* f,
       const tlm::RdyInfo d = {r.stage, r.unmet, r.skipped, r.left_s, 3, 0};
       return static_cast<int>(tlm::encodeRdy(buf, c, st, d));
     }
+    case tlm::MSG_RWY: return o->armed ? static_cast<int>(tlm::encodeRwy(buf, c, st, s->fc.runwayInfo())) : 0;
     default: return 0;
   }
 }
@@ -237,6 +238,11 @@ FC_EXPORT int fc_gcs_parse(const char* line, float* vals, uint16_t* rc,
 
 FC_EXPORT int fc_request_avoid(void* h, int kind) {
   return static_cast<Sim*>(h)->fc.requestAvoid(kind) ? 1 : 0;
+}
+
+// "runway" command: "here" or DN DE HDG(deg), ok
+FC_EXPORT int fc_runway(void* h, const char* a, const char* b, const char* c, const char* d) {
+  return tlm::runwayCommand(static_cast<Sim*>(h)->fc, a, b, c, d) ? 1 : 0;
 }
 
 FC_EXPORT int fc_request_glide(void* h) {

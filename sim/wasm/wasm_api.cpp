@@ -103,9 +103,9 @@ void reply(const char* s) {
 // The subset of the board console (app.cpp handleCommand) that makes sense
 // in the simulator.
 void command(char* line) {
-  char* argv[4] = {0, 0, 0, 0};
+  char* argv[5] = {0, 0, 0, 0, 0};
   int argc = 0;
-  for (char* p = line; *p && argc < 4;) {
+  for (char* p = line; *p && argc < 5;) {
     while (*p == ' ') *p++ = '\0';
     if (!*p) break;
     argv[argc++] = p;
@@ -220,6 +220,8 @@ void command(char* line) {
   } else if (eq(cmd, "avoid") && argv[1]) {
     const int k = eq(argv[1], "climb") ? 1 : eq(argv[1], "left") ? 2 : eq(argv[1], "right") ? 3 : 0;
     reply(gFc.requestAvoid(k) ? "avoid ok" : "avoid refused");
+  } else if (eq(cmd, "runway")) {
+    reply(tlm::runwayCommand(gFc, argv[1], argv[2], argv[3], argv[4]) ? "runway ok" : "use: runway here | runway DN DE HDG [ok]");
   } else if (eq(cmd, "aszero")) {
     gFc.requestAirspeedZero();
     reply("zeroing airspeed for 3 s");
@@ -429,6 +431,7 @@ EXPORT int fc_tlm(int msg, float cpuPct) {
       const tlm::RdyInfo d = {r.stage, r.unmet, r.skipped, r.left_s, 3, 0};
       return static_cast<int>(tlm::encodeRdy(gIo, c, st, d));
     }
+    case tlm::MSG_RWY: return gOut.armed ? static_cast<int>(tlm::encodeRwy(gIo, c, st, gFc.runwayInfo())) : 0;
     default: return 0;
   }
 }

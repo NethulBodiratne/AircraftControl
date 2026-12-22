@@ -145,6 +145,7 @@ class FlightCore:
         lib.fc_request_calibration.argtypes = [ctypes.c_void_p]
         lib.fc_request_disarm.argtypes = [ctypes.c_void_p, ctypes.c_int]
         lib.fc_request_avoid.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.fc_runway.argtypes = [ctypes.c_void_p] + [ctypes.c_char_p] * 4
         lib.fc_set_ready_inputs.argtypes = [ctypes.c_void_p] + [ctypes.c_int] * 4
         lib.fc_range_paused.argtypes = [ctypes.c_void_p, ctypes.c_int]
         lib.fc_arm_override.argtypes = [ctypes.c_void_p]
@@ -236,6 +237,11 @@ class FlightCore:
 
     def request_disarm(self, force=False):
         self._lib.fc_request_disarm(self._h, 1 if force else 0)
+
+    def runway(self, *args):
+        """The "runway" command: runway("here") or runway(dn, de, hdg_deg[, "ok"])."""
+        a = [str(x).encode() for x in args[:4]] + [None] * (4 - len(args[:4]))
+        return bool(self._lib.fc_runway(self._h, *a))
 
     def request_avoid(self, kind):
         return bool(self._lib.fc_request_avoid(self._h, kind))
@@ -334,7 +340,7 @@ class FlightCore:
 
 # --- Ground-station link (same C++ encoder/parser as the firmware) ----------
 TLM_MSGS = ["SYS", "ATT", "ALT", "OUT", "IMU", "RC", "SEN", "CAL", "SPD", "RED", "TKO", "NAV",
-            "PI", "LNK", "DLC", "RNG", "DFT", "RDY"]
+            "PI", "LNK", "DLC", "RNG", "DFT", "RDY", "RWY"]
 GCS_KINDS = {1: "HB", 2: "MAN", 3: "CMD"}
 
 

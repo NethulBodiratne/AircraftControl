@@ -883,6 +883,11 @@ void pollTelemetry() {
       n = tlm::encodeRdy(buf, sizeof(buf), s, d);
       break;
     }
+#if FC_NAV
+    case tlm::MSG_RWY:
+      if (gOut.armed) n = tlm::encodeRwy(buf, sizeof(buf), s, gFc.runwayInfo());
+      break;
+#endif
     default: break;
   }
   sendTelemetryFrame(buf, n, false);
@@ -1005,6 +1010,9 @@ void printHelp() {
   Serial.println(F("  gear up|down                 retractable gear (manual flying)"));
   Serial.println(F("  gear cal                     calibrate the gear servo feedback (bench)"));
   Serial.println(F("  pi on|off                    switch the Pi Zero's 5 V (PIN_PI_POWER)"));
+#if FC_NAV
+  Serial.println(F("  runway here | runway DN DE HDG [ok]   where to land with land_at 2 (m from the dongle)"));
+#endif
   Serial.println(F("  vio                          Pi and visual-inertial navigation status"));
   Serial.println(F("  fbw stab|direct              manual flying: stabilized or direct"));
 #if FC_REDUNDANCY
@@ -1089,6 +1097,12 @@ void handleCommand(char* line) {
   } else if (!strcmp(cmd, "avoid") && a1) {
     const int k = !strcmp(a1, "climb") ? 1 : !strcmp(a1, "left") ? 2 : !strcmp(a1, "right") ? 3 : 0;
     Serial.println(gFc.requestAvoid(k) ? F("avoid ok") : F("avoid refused"));
+#if FC_NAV
+  } else if (!strcmp(cmd, "runway")) {
+    char* a3 = strtok(nullptr, " ");
+    char* a4 = strtok(nullptr, " ");
+    Serial.println(tlm::runwayCommand(gFc, a1, a2, a3, a4) ? F("runway ok") : F("use: runway here | runway DN DE HDG [ok]"));
+#endif
   } else if (!strcmp(cmd, "aszero")) {
     if (armed) Serial.println(F("refused while armed"));
     else if (gFc.params().as_src > 0.5f) {
