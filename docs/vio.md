@@ -12,7 +12,7 @@ The full plan, with the accuracy estimates and the test phases, is the
 what is built and how to use it.
 
 ```
- Nano ESP32 (flight controller)                Pi Zero 2 W (pi/vio)
+ ESP32-S3 (flight controller)                  Pi Zero 2 W (pi/vio)
  ─────────────────────────────                 ─────────────────────
  IMU 200 Hz ─────────── IMU frames ──────────▶ clock sync ─▶ Basalt ◀─ camera 20 fps
  phase, arming, quality ─ STATE 5 Hz ────────▶ start/stop,             (376×240 grey,
@@ -31,7 +31,7 @@ what is built and how to use it.
 | Link protocol | `firmware/AircraftControl/src/core/pilink.{h,cpp}` | Binary frames `A5 5A type len payload CRC16`. Shared by the firmware and the Pi program. |
 | Navigation filter | `core/nav_filter.{h,cpp}` | 7 states: north/east position, air speed, wind north/east, VIO heading offset, VIO scale. Fixed-wing model (velocity = air speed along the heading + wind). Delayed VIO frames are applied at their own time from a 32-entry history. |
 | Flight controller glue | `core/flight_controller.cpp` (`runNav`, `piState`) | Decides when the Pi runs, uses VIO height when the barometers cannot, arming checks. |
-| Firmware UART | `app.cpp` (`piService`) | Pi on Nano A0 (TX) / D0 (RX), 460800 baud. |
+| Firmware UART | `app.cpp` (`piService`) | Pi on GPIO17 (TX) / GPIO18 (RX); on the Nano A0 / D0. 460800 baud. |
 | Pi program | `pi/vio` | C++17: libcamera capture, blade mask, exposure, Basalt, clock sync, recorder, H.264 video, power control. |
 | Simulation | `sim/vio_sim.py`, `sim/sil.py --vio` | A simulated Pi with realistic VIO errors in the JSBSim runs; 8 regression scenarios. |
 
@@ -43,7 +43,7 @@ works hard while the plane is armed:
 | Flight controller state | Pi | Camera | VIO | Estimated Pi power (5 V side) |
 |---|---|---|---|---|
 | Ground idle longer than `pi_off_s` (120 s), and no mission chosen in the last `pi_hold_s` (10 min) | shut down, then **off** (power switch) | off | off | 0 |
-| On the ground, not armed (`VIO_STANDBY`) | idle, CPU capped at 600 MHz, wakes once a second | off | off | ~0.45–0.6 W (Wi-Fi on), ~0.35–0.45 W (Wi-Fi off) |
+| On the ground, not armed (`VIO_STANDBY`) | idle, CPU capped at 600 MHz, wakes 5 times a second for `STATE` | off | off | ~0.45–0.6 W (Wi-Fi on), ~0.35–0.45 W (Wi-Fi off) |
 | Arm request to disarm (`VIO_RUN`), including the wait before take-off | 2 Basalt threads, CPU capped at 1000 MHz | 20 fps | light | ~1.5–2.1 W |
 | `vio_enable 0` | idle or off | off | off | as standby; the IMU stream and `$NAV`/`$PI` are not sent |
 
@@ -137,7 +137,7 @@ pi/vio/
   src/camera.cpp       libcamera: 376×240 grey for VIO (+1280×720 for video), locked focus, manual exposure
   src/blade_mask.cpp   propeller blades (the camera looks through the prop) → background
   src/exposure.h       short exposures (≤ 2 ms), metered on the ground, not the sky
-  src/clock_sync.h     Nano time → Pi time from the IMU frames (minimum one-way delay, 2 s window)
+  src/clock_sync.h     flight-computer time → Pi time from the IMU frames (minimum one-way delay, 2 s window)
   src/backend_basalt.cpp   Basalt light/medium; backend_null.cpp when built without Basalt
   src/recorder.cpp     one folder per flight: EuRoC layout (replay in Basalt), vio.csv, state.csv, video.h264
   src/encoder.cpp      Pi hardware encoders: H.264 (/dev/video11), JPEG (/dev/video31) for live MJPEG

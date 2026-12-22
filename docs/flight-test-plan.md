@@ -18,10 +18,11 @@ the ground station's Manual panel over Wi-Fi.
 - [ ] **INA226 shunt reads R002 (2 mΩ)** before the board is ever powered
       from the pack. An R100 shunt reads 0.8 A full scale and burns at
       flight currents. `ina_shunt_mohm` = the marking.
-- [ ] Both 5 V bucks set to 5.1 V before anything is connected; trimmers glued.
+- [ ] All 5 V bucks (servos, Pi, and the DevKitC-1's own) set to 5.1 V before anything is connected; trimmers glued.
 - [ ] Boot message: `IMU ok`, `baro BMP280`, `INA226 ok`, `rangefinder
       VL53L1X`, `backup IMU ok`, `boom compass ok QMC5883L` (or QMC5883P),
-      `pitot baro ok`, `airspeed from the pitot barometer (as_src = 1)`.
+      with a pitot fitted also `pitot baro ok`, `airspeed from the pitot
+      barometer (as_src = 1)`.
       `status` shows `whoami 0x47`.
 - [ ] `sensors` with the plane level and still: accel ≈ `0 0 -9.8` on both IMUs.
 - [ ] Tilt the right wing down: roll goes **positive**. Nose up: pitch
@@ -37,14 +38,20 @@ the ground station's Manual panel over Wi-Fi.
 - [ ] Barometers: lift the plane 1 m, the static pressure drops about 12 Pa.
       Blow gently across the static holes: the static reading barely moves
       (a big change means the cap leaks or the holes sit in the wrong place).
-- [ ] Pitot: cover the tip, `aszero`; blow into it: airspeed rises.
+- [ ] Pitot (if fitted): cover the tip, `aszero`; blow into it: airspeed rises.
 - [ ] I2C: wiggle the boom compass lead while watching `sensors`; a
       "compass I2C bus recovered" message is fine, a lost main bus is not.
 - [ ] Pi link ([vio.md](vio.md)): `vio` on the console shows the Pi alive
-      within 30 s of power-on, `clock` at or below 600 MHz and
+      within about 40 s of power-on, `clock` at or below 600 MHz and
       `throttled 0`. Arm with the propeller off: `vio_req 2`, the camera
       starts, `lag` stays under 100 ms and `dropped 0`; disarm: back to
       standby and a new folder in `/home/pi/flights`.
+- [ ] Ground dongle: flash `firmware/Dongle` on the second ESP32-S3, plug it
+      into the laptop, open its serial port in the ground station. `wifi` on
+      the plane's console shows it joined; Link shows tier GOOD.
+- [ ] FTM bench test ([radio-link.md](radio-link.md), "Bench test"): session
+      lengths, offset, spread and reach; set `ftm_off20_m`, `ftm_sd20_m`,
+      `ftm_reach_m`, `rssi_p0_dbm`, `rssi_exp`.
 - [ ] Pi power: note `batt_a` with `pi off`, in standby and armed (propeller
       off); the Pi should add roughly 0.05 A and 0.2 A at 11 V.
 

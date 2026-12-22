@@ -84,7 +84,8 @@
 //   * Pi Zero power switch on GPIO42, Pi link UART TX 17 / RX 18
 //   * landing-gear servo on GPIO21, its position on GPIO1 (ADC1)
 //   * boom compass on its own I2C bus: SDA 15, SCL 16 (Wire1)
-//   * INA226 on I2C for the battery; GPIO2 (ADC1) takes an optional divider
+//   * INA226 on I2C for the battery (GPIO2, ADC1, is free for a divider:
+//     -DPIN_BATTERY=2)
 // Not used for anything: GPIO35-37 (octal PSRAM), 19/20 (native USB),
 // 43/44 (console), 38/48 (the on-board RGB LED, addressable), 0/3/45/46
 // (strapping). The board wants 5 V on its 5V pin: a 5 V BEC from the pack.
@@ -106,6 +107,11 @@
 #ifndef PIN_I2C2_SDA
 #define PIN_I2C2_SDA 15
 #define PIN_I2C2_SCL 16
+#endif
+// The INA226 is the only battery source: an unconnected pin would read as a
+// battery voltage.
+#ifndef PIN_BATTERY
+#define PIN_BATTERY -1
 #endif
 #ifndef PIN_GEAR_SERVO
 #define PIN_GEAR_SERVO 21
@@ -130,6 +136,11 @@
 #else
 #define EXPECT_RANGEFINDER 0
 #endif
+#endif
+// Likewise the INA226, v1's only battery source: looked for again on the
+// ground when it is not found at start-up.
+#ifndef EXPECT_INA226
+#define EXPECT_INA226 EXPECT_RANGEFINDER
 #endif
 
 // ---------------------------------------------------------------------------
@@ -390,7 +401,7 @@
 //                 flyplane1, change it with "wifi ap NEWPASSWORD"); or
 //                 "wifi join SSID PASSWORD" to join a phone/laptop hotspot.
 //                 UDP: telemetry to port 14560, commands on 14561.
-//   GS_DONGLE 1 (with TELEM_UART 2): the plane joins the ground dongle
+//   GS_DONGLE 1 (with TELEM_UART 2; the default on v1): the plane joins the ground dongle
 //                 (firmware/Dongle, an ESP32-S3 on the laptop's USB) instead:
 //                 link tiers, slim telemetry, long-range mode, ESP-NOW at the
 //                 edge of range and FTM ranges to the navigation
@@ -398,8 +409,15 @@
 #ifndef TELEM_UART
 #define TELEM_UART 0
 #endif
+// The v1 aircraft flies with the dongle (FTM ranges find the ground station
+// and keep the position from drifting). -DGS_DONGLE=0: no dongle, the plane is
+// its own access point.
 #ifndef GS_DONGLE
+#if TELEM_UART == 2 && ((defined(NANO_ESP32_V1) && NANO_ESP32_V1) || (defined(DEVKITC1_V1) && DEVKITC1_V1))
+#define GS_DONGLE 1
+#else
 #define GS_DONGLE 0
+#endif
 #endif
 #ifndef TELEM_BAUD
 #define TELEM_BAUD 57600

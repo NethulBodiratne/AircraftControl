@@ -15,6 +15,10 @@ same code, and a ground station.
 | Timing, power and how to profile | [docs/performance.md](docs/performance.md), `tests/profile` |
 | Calibration (ground, weight & balance, in flight) | [docs/inflight-calibration.md](docs/inflight-calibration.md) |
 | Telemetry protocol | [docs/telemetry-protocol.md](docs/telemetry-protocol.md) |
+| Radio link, ranging, navigation | [docs/radio-link.md](docs/radio-link.md) |
+| Take-off, landing, manual flying | [docs/takeoff-landing.md](docs/takeoff-landing.md) |
+| Redundant sensors | [docs/redundancy.md](docs/redundancy.md) |
+| Held for later | [docs/deferred.md](docs/deferred.md) |
 | Hardware, wiring, conventions | [docs/hardware.md](docs/hardware.md), [docs/wiring.md](docs/wiring.md), [docs/conventions.md](docs/conventions.md) |
 | Real aircraft model (from XFLR5) | [docs/aero-analysis.md](docs/aero-analysis.md) |
 | Before flying | [docs/flight-test-plan.md](docs/flight-test-plan.md) |
@@ -31,8 +35,8 @@ I2C bus; the Arduino Nano ESP32's `NANO_ESP32_V1` profile is kept). No GPS and n
 receiver: manual flying is from the ground station over Wi-Fi, and the
 autopilot flies timed patterns, so autonomous landings need a large field.
 A Pi Zero 2 W with a Camera Module 3 Wide records each flight and runs
-visual-inertial odometry; the flight computer turns that into a position,
-wind and height estimate (shown and logged; steering by it comes next).
+visual-inertial odometry; the flight computer turns that, and radio ranges to
+a ground "dongle" on the laptop, into a position, wind and height estimate.
 The simulators fly a JSBSim model of this plane at 1.0–1.25 kg.
 
 ## First version (kept for reference)

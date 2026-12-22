@@ -242,7 +242,7 @@ without a wingtip, nose or propeller strike. With the wind swinging round
 no wind estimate): land into the wind by hand, or fly with VIO, when the
 wind has turned.
 
-Results in the simulator (the v1 airframe, 1.0-1.25 kg, 52 scenarios):
+Results in the simulator (the v1 airframe, 1.0-1.25 kg, `sim/regression.py`):
 touchdown sink 0.0-0.2 m/s on normal landings, 0.42 m/s on the gear-up belly
 landing - inside the carbon legs' 0.6 m/s.
 
@@ -306,4 +306,4 @@ above 6 m while climbing, cruising, searching or circling (it reads nothing that
 and draws 15-20 mA while ranging). It starts again below 5 m or as soon as
 the approach begins, well before the flare; if it then delivers nothing
 within a second, the usual rangefinder fault is raised and the flare uses
-the barometer. At the default cruise height (`target_alt_m` 8 m) it stays on all flight. See [performance.md](performance.md).
+the barometer. See [performance.md](performance.md).

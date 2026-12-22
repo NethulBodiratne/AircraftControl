@@ -95,7 +95,7 @@ speed and surfaces).
 ### Regression suite (run before every flight)
 
 ```bash
-python3 sim/regression.py              # 40 fixed scenarios + 20 random ones
+python3 sim/regression.py              # the fixed scenarios + 20 random ones
 python3 sim/regression.py --monte-carlo 200
 ```
 
@@ -140,7 +140,7 @@ a take-off more than 90° off the wind is turned round).
 See [radio-link.md](radio-link.md) for what each scenario checks.
 A scenario can fly several seeds (`"seeds": 8` in its criteria) and be
 judged on the median and the worst flight: `radio_random_pilot_vio` does
-(16 seeds), because a random pilot makes any single flight a coin toss
+(32 seeds), because a random pilot makes any single flight a coin toss
 (median distance-from-home error ≤ 40 m, worst ≤ 150 m), and so does
 `radio_flyaway_link_lost` (6 seeds; landing distance median ≤ 400 m,
 distance-from-home error median ≤ 150 m; the pilot takes over at the end of

@@ -29,7 +29,7 @@ and several numbers here are assumptions it has to confirm.
 
 | Part | Where | Notes |
 |---|---|---|
-| Plane ESP32-S3 (Nano ESP32 / XIAO ESP32S3) | plane | Already the flight controller. FTM needs an S2, S3, C3 or C6; the classic ESP32 builds the RSSI-only variant. |
+| Plane ESP32-S3 (DevKitC-1; the Nano ESP32 and XIAO ESP32S3 work too) | plane | Already the flight controller. FTM needs an S2, S3, C3 or C6; the classic ESP32 builds the RSSI-only variant. |
 | Ground dongle: a second ESP32-S3 (e.g. XIAO ESP32S3 with an external antenna) | laptop USB | Powered by the laptop, not the plane. Runs `firmware/Dongle`. |
 
 The laptop only reads a serial port: no driver, no extra process, so object
@@ -40,7 +40,7 @@ uses none of the laptop's Wi-Fi.
 
 * The dongle is a Wi-Fi access point **AircraftControl-GS** on a fixed
   channel (6), with long-range (LR) mode allowed and the FTM responder on.
-* The plane (`TELEM_UART 2`, `GS_DONGLE 1`) joins it as a station on that
+* The plane (`TELEM_UART 2`, `GS_DONGLE 1`: the default on the v1 boards) joins it as a station on that
   channel and sends its normal UDP telemetry; the dongle writes the lines to
   its USB serial port, and the ground station opens that port like a USB
   link. Lines from the ground station go back the same way.
@@ -940,7 +940,7 @@ rotation in deferred.md), not the projection's.
 
 The estimate's own ~0.1 s turned out not to be a lag: the estimated track
 is rotated 0.7–2.5° about the take-off point (a heading-reference bias).
-Fitting a rotation leaves a time offset of about zero. The estimate's own ~0.1 s did not
+Fitting a rotation leaves a time offset of about zero, and it did not
 change with VIO's 60 ms delay or scale error removed in the simulator.
 
 ## Not done yet / open points

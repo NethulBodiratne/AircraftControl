@@ -1619,7 +1619,7 @@ void loop() {
       gReinitMs = ms;
       if ((gRangePresent || EXPECT_RANGEFINDER) && !gRange.ok() && gRange.begin()) { gRangePresent = true; gRangeHz = 0; Serial.println(F("rangefinder restarted")); }
       if (gBaroPresent && !gBaro.ok() && gBaro.begin()) Serial.println(F("static barometer restarted"));
-      if (gInaPresent && !gIna.ok() && gIna.begin()) Serial.println(F("INA226 restarted"));
+      if ((gInaPresent || EXPECT_INA226) && !gIna.ok() && gIna.begin()) { gInaPresent = true; Serial.println(F("INA226 restarted")); }
 #if FC_REDUNDANCY
       if (gBaro2Present && !gBaro2.ok() && gBaro2.begin(0x76, true)) Serial.println(F("pitot barometer restarted"));
 #if defined(ARDUINO_ARCH_ESP32)

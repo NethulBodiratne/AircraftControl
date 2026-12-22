@@ -57,9 +57,9 @@ DEFAULT_SETTINGS = {
     "battery_mah": 1000,
     "warn_cell_v": 3.50,       # low-battery warning per cell (under load)
     "crit_cell_v": 3.30,       # critical: land now
-    "motor_kv": 1000,          # for the estimated RPM/thrust (no RPM sensor yet)
-    "prop_diameter_in": 9.0,
-    "prop_pitch_in": 4.5,
+    "motor_kv": 1400,          # for the estimated RPM/thrust (no RPM sensor yet)
+    "prop_diameter_in": 8.0,
+    "prop_pitch_in": 6.0,
     # Camera source: "url" = an MJPEG stream over HTTP (camera_stream_url:
     # ESP32-CAM, picamera2's mjpeg_server); "pi" = the Pi program's live
     # video (pi/vio, live = 1), pushed here over UDP or TCP on
@@ -70,7 +70,7 @@ DEFAULT_SETTINGS = {
     "camera_snapshot_url": "", # e.g. http://192.168.4.1/capture
     "speech": True,
     # cockpit-style warnings (ground/web/static/warnings.js)
-    "stall_speed": 8.2,        # m/s wings level - from the weight & balance calculator
+    "stall_speed": 7.4,        # m/s wings level - from the weight & balance calculator
     "vne": 25.0,
     "bank_limit": 45.0,
     "g_limit": 3.0,

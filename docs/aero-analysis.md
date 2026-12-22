@@ -53,7 +53,7 @@ From the geometry and mass:
   grams, a typical motor size, Kv range and prop size). Several candidate
   combinations are then flown in the simulator.
 * a **JSBSim aircraft file** generated from the coefficients. The autopilot
-  is re-tuned against it and `sim/regression.py` (36 scenarios) is re-run.
+  is re-tuned against it and `sim/regression.py` is re-run.
 
 The steps will be scripted (`sim/aero/`) so you can re-run them yourself
 after a design change: edit the geometry file, run one command, get the new

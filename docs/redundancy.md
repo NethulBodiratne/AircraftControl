@@ -14,7 +14,7 @@ down with the motor off.
 | Static pressure, both barometers lost | — | VIO height from the Pi (`vio_use_alt 1`), held by the IMU | yes: camera |
 | Height near the ground | VL53L1X, cross-checked against the barometer | barometer + touchdown detection | yes |
 | Thrust | motor + ESC | none: current check → abort on the ground, glide down in the air | — |
-| Flight computer | Nano ESP32 | none: task watchdog → restart → motor-off glide-down | — |
+| Flight computer | ESP32-S3-DevKitC-1 | none: task watchdog → restart → motor-off glide-down | — |
 
 All of the code lives in `core/sensor_manager.{h,cpp}`, between the raw sensor
 frame and the flight controller. It is the same code on the board, in the
@@ -178,7 +178,7 @@ of the old one; otherwise event "airspeed re-zero at arming skipped".
 ## Telemetry and screens
 
 `RED` message (1 Hz radio, 2 Hz USB): see
-[telemetry-protocol.md](telemetry-protocol.md). New fault bits 13–17:
+[telemetry-protocol.md](telemetry-protocol.md). Fault bits 13–17:
 `IMU_BACKUP`, `BARO_BACKUP`, `MAG`, `MOTOR`, `DISAGREE`. The ground station
 shows them on *Developer → Redundancy & compass* (which sensor flies, the
 cross-check charts, the calibration buttons), on *Health & faults*, and as

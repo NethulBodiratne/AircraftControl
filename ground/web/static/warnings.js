@@ -13,7 +13,7 @@
 "use strict";
 
 const WARN_DEFAULTS = {
-  stall_speed: 8.2,      // m/s, wings level, stand-in model at 0.85 kg
+  stall_speed: 7.4,      // m/s, wings level, v1 model at 1.1 kg
   vne: 25,               // m/s never-exceed speed
   bank_limit: 45,        // deg
   g_limit: 3.0,          // load factor (3D-printed structure!)

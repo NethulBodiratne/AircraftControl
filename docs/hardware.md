@@ -81,8 +81,8 @@ foam tape, axes parallel, so their readings can be compared directly.
   Mounting: in the ventral hatch at the lowest point of the pod, looking
   straight down through a hole (no window), protective film removed. The
   firmware turns the slant reading into the height of the lowest main wheel
-  using the attitude and `range_dx_m` (0.144 m ahead of the main wheels),
-  `main_half_track_m` (0.0955 m) and `range_mount_m` (0.105 m, the sensor's
+  using the attitude and `range_dx_m` (0.14 m ahead of the main wheels),
+  `main_half_track_m` (0.095 m) and `range_mount_m` (0.10 m, the sensor's
   height above the ground standing level on the wheels). Check on the bench:
   hold it 0.5 m above the floor at 0°, 10° and 20° of tilt and compare `agl`
   with a tape measure.
@@ -106,7 +106,7 @@ point), per 5 ms control cycle at 200 Hz:
 
 | Work | Time | Notes |
 |---|---|---|
-| Flight core (estimators, state machine, PIDs, calibration) | ~5–20 µs | |
+| Flight core (estimators, state machine, PIDs, calibration) | ~50–150 µs | about 7,400 instructions a step, counted on a PC |
 | IMU read over SPI | ~30–60 µs | every cycle |
 | Barometers, rangefinder, compasses, INA226 over I2C | ~100–300 µs | staggered |
 | Telemetry frame + UDP write | ~50–300 µs | at most one frame per cycle |

@@ -105,7 +105,7 @@ units and 30 s live charts:
   the navigation map in red. A caution sounds before take-off when the plane
   is more than 100 m from the ground station or the link is weak ("carry it
   back"): it would start without the dongle's ground ring.
-* Health & faults (all 12 fault flags), Events, Console (all serial
+* Health & faults (every fault flag), Events, Console (all serial
   commands), Parameters (read / set / save to flash), Link (message rates,
   damaged frames, log file), Settings
 
@@ -178,8 +178,8 @@ restores the older powered descending orbit for those automatic cases.
 drops everything else to its minimum: barometer, rangefinder and airspeed
 reads 10 Hz, battery 5 Hz, telemetry about 0.6 kB/s, ESP32 clock 160 MHz,
 status LED off in flight. Without it the ESP32 flies at 160 MHz too and
-moves to 240 MHz for the rest of the flight only if the loop takes more than
-half its period (`SYS.cpu_pct` above 50) or a cycle overruns. In every mode
+moves to 240 MHz only while the loop needs it
+([performance.md](performance.md)). In every mode
 the CPU sleeps between control cycles: a hardware timer wakes the loop, so the
 chip idles instead of spinning. A green ⚡ SAVING pill shows it is on. Graphs in
 the ground station update more slowly. The motor dominates the power budget,
@@ -299,8 +299,9 @@ navigation with simpler methods: see "Dead reckoning (no GPS)" below.
 
 ## Wi-Fi instead of a radio
 
-Set `TELEM_UART 2` in `board_config.h` (ESP32 boards). By default the plane
-is an access point **AircraftControl** (password `flyplane1`; change it with
+The v1 builds use the ground dongle (below). Without one, build with
+`-DGS_DONGLE=0` (other ESP32 boards: `TELEM_UART 2`): the plane
+is then an access point **AircraftControl** (password `flyplane1`; change it with
 `wifi ap NEWPASSWORD`). Connect the laptop to it, then in the ground station
 choose *Listen on UDP 14560*. Or put both the plane and the laptop on a phone
 or laptop hotspot with `wifi join SSID PASSWORD`. Type `wifi` on the USB
@@ -320,7 +321,7 @@ station re-sends it every 0.8 s until the aircraft's `ACK` arrives (4 tries,
 then a warning). The aircraft executes an id only once, so a re-send after a
 lost ACK is harmless. Try it with *Packet loss* in the simulator panel.
 
-**Ground dongle.** With `GS_DONGLE 1` the plane joins a second ESP32-S3
+**Ground dongle.** With `GS_DONGLE 1` (the default on the v1 boards) the plane joins a second ESP32-S3
 plugged into the laptop instead (firmware/Dongle, powered by the laptop):
 the ground station opens its serial port like a USB link. The plane then
 grades the link (good, weak, slim, lost), drops to a slim telemetry set and

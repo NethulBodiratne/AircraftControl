@@ -129,7 +129,6 @@
   X(fbw_pitch_max_deg, 18.0f, 5.0f, 30.0f, "stabilized: highest nose-up attitude") \
   X(fbw_pitch_min_deg, -20.0f, -40.0f, -5.0f, "stabilized: lowest nose-down attitude") \
   X(fbw_expo, 0.3f, 0.0f, 0.9f, "stick expo: softer around the centre") \
-  X(fbw_thr_slew, 1.5f, 0.2f, 10.0f, "throttle change per second at most (manual)") \
   /* ---- Take-off performance: V1, VR, V2 ---- */ \
   X(vspeeds_auto, 1.0f, 0.0f, 1.0f, "1 = compute V1/VR/V2 from the runway and aircraft data") \
   X(runway_length_m, 10.0f, 2.0f, 1000.0f, "usable runway length") \

@@ -30,7 +30,7 @@ $TYPE,field1,field2,...*HH\r\n
 | USB cable | 115200 | Bench work. The flight controller starts streaming when the ground station sends its first heartbeat. It stops 5 s after the last one, so the Arduino serial monitor stays readable. |
 | Telemetry radio (SiK 433/915 MHz etc.) | 57600 | Set `TELEM_UART 1` in `board_config.h`. Nano ESP32 pins RX0/TX0, ESP32 DevKit RX 39 / TX 15, Mega Serial1. Streams all the time so you can see the plane even if the uplink fails. The XIAO ESP32-S3 has no free pins for this. |
 | Wi-Fi (UDP) | GCS listens on 14560, aircraft on 14561 | `TELEM_UART 2`, ESP32 only: no radio to buy. The plane is an access point "AircraftControl" (password `flyplane1`, change with `wifi ap NEWPASSWORD`), or joins a hotspot with `wifi join SSID PASSWORD`. It broadcasts until it hears the ground station, then sends straight to it. Also used by the PC simulator (`sim/sil.py --gcs`). |
-| Ground dongle (Wi-Fi + ESP-NOW, USB serial on the laptop) | USB serial (any baud) | `TELEM_UART 2` + `GS_DONGLE 1`: the plane joins an ESP32-S3 "dongle" plugged into the laptop ([radio-link.md](radio-link.md)). Same UDP frames as above while joined; at the edge of range the plane switches to long-range mode and the slim set, and frames go over ESP-NOW while it re-joins. The ground station opens the dongle's serial port like a USB link. |
+| Ground dongle (Wi-Fi + ESP-NOW, USB serial on the laptop) | USB serial (any baud) | `TELEM_UART 2` + `GS_DONGLE 1` (the default on the v1 boards): the plane joins an ESP32-S3 "dongle" plugged into the laptop ([radio-link.md](radio-link.md)). Same UDP frames as above while joined; at the edge of range the plane switches to long-range mode and the slim set, and frames go over ESP-NOW while it re-joins. The ground station opens the dongle's serial port like a USB link. |
 
 Rate profiles (one frame per control cycle at most, so a slow port can never
 stall the 200 Hz loop):
@@ -117,7 +117,8 @@ Fault bits (`faults`): 0 IMU, 1 BARO, 2 RANGE, 3 AIRSPEED, 4 BATT_LOW,
 5 BATT_CRIT, 6 RC_LOST, 7 UPSET, 8 TAKEOFF_ABORT, 9 FLIGHT_TIME, 10 CONFIG,
 11 NOT_LEVEL, 12 LOW_ENERGY (elevator at full nose-up while not climbing:
 stall risk; the flight controller rolls wings level and adds power; clears
-itself when recovered).
+itself when recovered), 13 IMU_BACKUP, 14 BARO_BACKUP, 15 MAG, 16 MOTOR,
+17 DISAGREE ([redundancy.md](redundancy.md)).
 
 ## Ground station → aircraft
 
@@ -144,8 +145,9 @@ existing pilot-override logic therefore applies unchanged:
    lost focus), the mode switch goes back to AUTO. The autopilot then
    circles and holds altitude (ORBIT).
 4. If **all** frames stop for **1 s** while the ground station is flying,
-   that counts as "RC lost". The plane then does its failsafe landing
-   (descending orbit).
+   that counts as "RC lost". The plane climbs, flies home and waits
+   `link_wait_s` for the link (phase LNKWAIT), then lands: see
+   [ground-station.md](ground-station.md).
 5. The browser only sends sticks while the pilot has confirmed control. The
    ground-station program stops forwarding them 0.3 s after the browser goes
    quiet.
@@ -155,5 +157,5 @@ Manual flying goes through the fly-by-wire layer: stabilized by default
 
 Commands that would cut the link or stall the loop are refused while armed
 (answered on the console with "refused while armed"): `wifi ap|join`, `tlm
-off`, `save`, `erase`, `logs`, as well as `set`, `dump`, `defaults`,
+off`, `save`, `erase`, `logs`, `params`, as well as `set`, `dump`, `defaults`,
 `mission` and `aszero`.

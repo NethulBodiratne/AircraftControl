@@ -3,7 +3,10 @@
 All recommended sensors are **3.3 V** parts and the ESP32 boards are
 **3.3 V only**. Never connect a 5 V signal to an ESP32 pin.
 
-## Arduino Nano ESP32: the v1 aircraft (`NANO_ESP32_V1`, the default)
+The v1 aircraft flies on the **ESP32-S3-DevKitC-1** (below); the Nano ESP32 is
+the alternative.
+
+## Arduino Nano ESP32 (`NANO_ESP32_V1`)
 
 The Nano ESP32 builds the v1 profile unless told otherwise: Wi-Fi telemetry
 (`TELEM_UART 2`), the Pi Zero power switch on D2, the Pi's VIO link on
@@ -84,7 +87,7 @@ wires, the camera ribbon and any carbon at least 15 mm from the antenna end.
 | GPIO | Connects to | Notes |
 |---|---|---|
 | 1 | Gear servo potentiometer wiper | through a 33 kΩ / 47 kΩ divider (5 V → 2.9 V); ADC1 |
-| 2 | Battery divider (optional) | ADC1; the INA226 is the primary source and the only one when fitted |
+| 2 | Free (ADC1) | a battery divider only with `-DPIN_BATTERY=2`; the INA226 is the battery source |
 | 4 | Left aileron servo | |
 | 5 | Right aileron servo | |
 | 6 | Elevator servo | |
@@ -107,13 +110,15 @@ wires, the camera ribbon and any carbon at least 15 mm from the antenna end.
 
 Left alone: GPIO35–37 (the module's octal PSRAM), 19/20 (native USB),
 43/44 (the console), 38/48 (the on-board RGB LED: v1.1 boards use 38, v1.0
-boards 48), 0/3/45/46 (strapping pins; 0 is the BOOT button). That uses all
-23 clean pins, so there is no room for mission DIP switches (missions are set
+boards 48), 0/3/45/46 (strapping pins; 0 is the BOOT button). That leaves one
+clean pin (2), so there is no room for mission DIP switches (missions are set
 from the ground station), a Hall current sensor (the INA226 measures the
 current) or a telemetry radio UART (`TELEM_UART 1` refuses to build; use
 Wi-Fi). GPIO3 is usable with care if a pin is ever needed.
 
 ## Sensor notes
+
+(Pins below are the Nano's; the DevKitC-1's are in its table above.)
 
 * **I2C buses and recovery.** Bus 1 (A4/A5) carries every I2C sensor except
   the boom compass, which has bus 2 (A6/A7) to itself: its 45 cm lead is the

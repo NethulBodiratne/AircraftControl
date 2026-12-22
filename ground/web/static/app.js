@@ -53,9 +53,9 @@ const FAULTS = [
 ];
 const DEFAULT_SETTINGS = {
   battery_cells: 3, battery_mah: 1000, warn_cell_v: 3.5, crit_cell_v: 3.3,
-  motor_kv: 1000, prop_diameter_in: 9.0, prop_pitch_in: 4.5,
+  motor_kv: 1400, prop_diameter_in: 8.0, prop_pitch_in: 6.0,
   camera_source: "url", camera_video_port: 5600, camera_stream_url: "", camera_snapshot_url: "", speech: true,
-  stall_speed: 8.2, vne: 25, bank_limit: 45, g_limit: 3.0, max_alt_m: 120, sink_limit: 3.0, callouts: true,
+  stall_speed: 7.4, vne: 25, bank_limit: 45, g_limit: 3.0, max_alt_m: 120, sink_limit: 3.0, callouts: true,
   camera_hfov: 90, plan_latency_s: 0.35, plan_climb_rate: 2.4, plan_margin_h: 6, plan_margin_v: 4,
   map_rings: 10, map_rings_rejected: false, map_ring_fit: true, map_bearing: true,
 };
@@ -700,7 +700,7 @@ function drawPFD(cv) {
   // --- tapes
   const bg = "rgba(10,14,20,.88)";
   const aspd = airspeedAvailable() ? alt.airspeed : null;
-  const vs0 = +S.settings.stall_speed || 8.2, vsB = vs0 / Math.sqrt(Math.max(0.2, Math.cos(Math.abs(roll) * D2R)));
+  const vs0 = +S.settings.stall_speed || 7.4, vsB = vs0 / Math.sqrt(Math.max(0.2, Math.cos(Math.abs(roll) * D2R)));
   drawTape(ctx, 0, 0, tapeW, ah, aspd, 1, 5, "m/s", "AIRSPEED", bg, null, "left",
     [[-99, vsB, "#e5484d"], [vsB, vsB * 1.25, "#f0a52a"], [+S.settings.vne || 25, 999, "#e5484d"]]);
   drawTape(ctx, w - tapeW, 0, tapeW, ah, alt && fresh("ALT") ? alt.alt : null, 1, 5, "m", "ALT", bg, alt && sys && sys.armed ? alt.alt_sp : null, "right");
