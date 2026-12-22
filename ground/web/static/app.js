@@ -58,6 +58,7 @@ const DEFAULT_SETTINGS = {
   stall_speed: 7.4, vne: 25, bank_limit: 45, g_limit: 3.0, max_alt_m: 120, sink_limit: 3.0, callouts: true,
   camera_hfov: 90, plan_latency_s: 0.35, plan_climb_rate: 2.4, plan_margin_h: 6, plan_margin_v: 4,
   map_rings: 10, map_rings_rejected: false, map_ring_fit: true, map_bearing: true,
+  land_place: "takeoff", land_confirm: true, runway_video: true, camera_delay_s: 0.15,
 };
 const SETTING_INFO = {
   battery_cells: ["Battery cells (S)", "3 for a 3S LiPo (11.1 V nominal)"],
@@ -84,12 +85,17 @@ const SETTING_INFO = {
   plan_climb_rate: ["Avoidance climb rate (m/s)", "what the plane achieves; measure it with 'avoid climb' in the simulator or in flight"],
   plan_margin_h: ["Side clearance (m)", "how far beside an obstacle counts as clear"],
   plan_margin_v: ["Top clearance (m)", "how far above an obstacle counts as clear"],
+  land_place: ["Landing place", "used by missions that land by themselves; sent to the plane (land_at) while it is disarmed"],
+  land_confirm: ["Ask before landing on the original runway", "off: the plane lands there by itself once the video has recognised it; known only from the dongle, it always asks"],
+  runway_video: ["Look for the original runway in the video", ""],
+  camera_delay_s: ["Camera picture delay (s)", "from the lens to this screen; pairs each picture with the plane's attitude at that moment"],
   map_rings: ["Range rings on the navigation map", "the latest ranges, each drawn round where the plane thought it was: FTM as a line, signal strength as a band"],
   map_rings_rejected: ["Show rejected ranges", "also draw the ranges the navigation rejected or did not use (red, dashed)"],
   map_ring_fit: ["Show where the FTM rings cross", "the ring fit while the ground station is being found: its point and error ellipse"],
   map_bearing: ["Show the bearing to the ground station", "a line from the plane to the dongle with degrees, distance and likely error, the whole flight; dashed while the dongle is still being found"],
 };
 const SETTING_CHOICES = {
+  land_place: [["takeoff", "This flight's take-off point"], ["original", "The original runway (first take-off of the session)"]],
   camera_source: [["url", "MJPEG stream from a URL (ESP32-CAM, picamera2)"], ["pi", "Pi program live video (H.264 or MJPEG, UDP or TCP)"]],
 };
 // Resting LiPo voltage per cell vs. charge (%), approximate.
@@ -197,6 +203,7 @@ function airspeedAvailable() {
 // Incoming data
 // ===========================================================================
 function onState(st) {
+  rwyFeed(st);
   S.msgs = st.msgs || {};
   S.age = st.age || {};
   S.link = st.link || {};
@@ -1969,7 +1976,7 @@ function alignTables() {
 function frame() {
   if (S.demo) cmdRetry();
   try {
-    updateTrack(); updateDetections(); navUpdate();
+    updateTrack(); updateDetections(); navUpdate(); rwyUpdate();
     renderTop(); renderWarnings(); renderCamera(); renderSimPanel();
     if (S.mode === "dev" && curTab === "calibration") renderCalibration();
     if (S.mode === "dev" && curTab === "deadreckon") renderDeadReckoning();
@@ -1980,6 +1987,7 @@ function frame() {
 }
 
 setupUI();
+rwySetup();
 connectBackend();
 // Redraw at 10 Hz in step with the screen; nothing is drawn while the tab
 // is hidden (requestAnimationFrame pauses), unlike a plain interval.

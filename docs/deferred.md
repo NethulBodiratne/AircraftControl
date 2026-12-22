@@ -3,35 +3,17 @@
 Work that was planned and agreed, then deliberately put off, with the
 decisions already made so nothing has to be asked again. Newest first.
 
-## Runway recognition for consecutive flights
+## Runway recognition: what is left
 
-**Decided:**
-* The ground station keeps a session reference (the plane stays cold
-  every flight): taken automatically at the session's first take-off, with
-  a button to take it again. It holds a frame of the plane's video and,
-  once the dongle is located, the take-off point relative to the dongle.
-* At arming the ground station matches the plane's video against the
-  reference: on the runway / not / unsure. Without video (radio-only
-  link): "unknown" until the dongle is located.
-* Map centred on this flight's take-off point; the runway drawn at its
-  true place once known, not before.
-* Landing: a setting, "original runway" or "this flight's take-off point".
-  For the original runway the plane heads towards the dongle while the
-  ground station looks for the runway in the video (reference match first,
-  generic runway detection as a fallback). A setting chooses whether the
-  pilot confirms on the ground station or it lands by itself. With no
-  video it orbits near the dongle and waits for the pilot.
-* Recognition runs on the ground station first; onto the plane later once
-  it works.
+Built and tested in the simulator ([ground-station.md](ground-station.md), "The
+original runway"). Open:
 
-**Why held:** the image recognition is the largest piece; the rest of the
-navigation work comes first.
-
-**Tests agreed:** five consecutive simulated flights without carrying the
-plane back, the runway shown within 10 m of the truth after the lock; the
-match says "not on the runway" from more than 30 m and "on the runway"
-within 5 m (simulated camera frames); landing on the recognised runway
-with and without confirmation; with video off, it orbits and waits.
+* Everything has been seen by a simulated camera only. The thresholds in
+  `runway.js` need real footage of the field; record the first flights.
+* It runs on the ground station. Moving it onto the plane (it would then work
+  without live video) comes later.
+* A strip seen without a match (the fallback) fires rarely and always asks the
+  pilot.
 
 ## Antenna pattern of the plane's module
 
@@ -44,15 +26,6 @@ the module is strongest off its flat faces has not been checked. The ground
 rotation test (radio-link.md) gives the real pattern on the plane anyway;
 the simulator's antenna pattern model (stage 2) starts generic and takes
 that measurement when it exists.
-
-## The estimated track is rotated against true north
-
-`tools/measure_lag.js` and a rotation fit show the estimated track rotated
-0.7–2.5° about the take-off point (a heading-reference bias, not a time
-lag): about 6 m at 170 m out. Nothing measured relative to the dongle is
-affected (the located dongle sits in the same frame). Left for now by the
-owner's choice; likely sources to test first are the compass-calibration
-residual and VIO's frame alignment.
 
 ## Overconfidence far from home
 

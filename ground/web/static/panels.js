@@ -93,7 +93,7 @@ function buildSimPanel() {
   };
   $("#sp-close").onclick = () => el.classList.add("hidden");
   $("#sp-reset").onclick = async () => {
-    await sim.resetPlane(); S.simCrash = null; mapTrack.length = 0; detections.length = 0;
+    await sim.resetPlane(); rwyMoved(); S.simCrash = null; mapTrack.length = 0; detections.length = 0;
     toast("Plane back on the runway, flight computer restarted (your parameters kept). Wait for calibration, then arm.");
   };
   $("#sp-power").onclick = async () => { await sim.powerCycle(); S.simCrash = null; S.params = {}; renderParams(); toast("Flight computer power-cycled: only saved parameters kept"); };

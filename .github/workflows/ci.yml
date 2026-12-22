@@ -44,11 +44,13 @@ jobs:
         run: python3 sim/coldstart.py --flights 5 --no-baseline --median
       - name: Ground-station link against the simulator
         run: python3 tests/test_gcs_link.py
-      - name: Browser simulator (flight core compiled to WebAssembly)
+      - name: Browser simulator and runway recognition (flight core compiled to WebAssembly)
         run: |
           sudo apt-get install -y clang lld
           sim/wasm/build.sh
+          node tests/test_runway.js & runway=$!
           node tests/test_browser_sim.js
+          wait $runway
 
   pi-vio:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository

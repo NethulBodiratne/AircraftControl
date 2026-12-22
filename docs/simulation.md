@@ -229,4 +229,5 @@ The same flight core also runs in the ground-station page, compiled to
 WebAssembly (`sim/wasm/build.sh`), flying a JavaScript port of the aircraft
 model (`sim/wasm/export_aircraft.py` exports the JSBSim coefficients). See
 [ground-station.md](ground-station.md#simulator-in-the-browser). Check:
-`node tests/test_browser_sim.js`.
+`node tests/test_browser_sim.js`; runway recognition with a simulated camera
+(`sim/camsim.js`): `node tests/test_runway.js`.

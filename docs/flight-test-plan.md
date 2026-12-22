@@ -117,7 +117,12 @@ the ground station's Manual panel over Wi-Fi.
    the simulator, not by guessing in the field.
 5. Only then a full autonomous **circuit** (mission 3), over a large field:
    it aims for the take-off point and can miss by 10-20 m (takeoff-landing.md).
-6. Every flight records the camera and IMU on the Pi. Replay the recordings
+6. **Original runway**: set *Camera picture delay* on the ground first (wave a
+   hand past the lens, or tilt the plane and compare the picture with the
+   horizon display). Fly twice from the same spot with the landing place left at
+   "this flight's take-off point" and only watch what the ground station finds;
+   choose the original runway, with the question on, once that is right.
+7. Every flight records the camera and IMU on the Pi. Replay the recordings
    through Basalt on a PC, and compare the `$NAV` track with what you saw,
    before the guidance is allowed to steer by it (phases 5–6 of the VIO plan).
 

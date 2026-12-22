@@ -83,6 +83,11 @@ DEFAULT_SETTINGS = {
     "map_rings_rejected": False,
     "map_ring_fit": True,
     "map_bearing": True,
+    # Landing on the original runway (runwaypanel.js)
+    "land_place": "takeoff",
+    "land_confirm": True,
+    "runway_video": True,
+    "camera_delay_s": 0.15,
 }
 
 UDP_LISTEN_PORT = 14560    # ground station listens here

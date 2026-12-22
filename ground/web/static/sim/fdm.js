@@ -228,7 +228,7 @@
           const vf = vc[0] * fh[0] + vc[1] * fh[1], vs = vc[0] * sh[0] + vc[1] * sh[1];
           // Disarmed = someone is holding the plane (or it is chocked).
           const mu = this.parked ? 0.8 : c.roll;
-          const ff = -mu * Fn * Math.tanh(vf / (this.parked ? 0.02 : 0.2)), fs = -0.6 * Fn * Math.tanh(vs / 0.05);
+          const ff = -mu * Fn * Math.tanh(vf / (this.parked ? 0.02 : 0.2)), fs = -(c.mu || 0.6) * Fn * Math.tanh(vs / 0.05);   // sideways grip of this wheel
           Fh = [ff * fh[0] + fs * sh[0], ff * fh[1] + fs * sh[1]];
         } else {
           if (c.name === "BELLY") this.bellyContact = true;

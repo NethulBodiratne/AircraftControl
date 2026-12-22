@@ -128,7 +128,7 @@ itself when recovered), 13 IMU_BACKUP, 14 BARO_BACKUP, 15 MAG, 16 MOTOR,
 |---|---|
 | `$HB,seq*HH` | Heartbeat, 2 Hz. Any valid frame counts as "link alive". |
 | `$MAN,enable,roll,pitch,yaw,throttle*HH` | Manual sticks, 20 Hz while flying from the screen. roll/pitch/yaw −1000..1000 (roll right, nose up, nose right are positive), throttle 0..1000. |
-| `$CMD,text*HH` | Any console command (`mission 3`, `arm yes`, `disarm`, `calib`, `set roll_kp 1.2`, `avoid climb`, `glide`, `powersave on`, `save`, …). Answered with `ACK`. The text may start with an id, `#17 arm yes`: the ground station re-sends it until the ACK (which echoes `#17 arm yes`) arrives, and the aircraft executes each of the last 16 ids only once (a repeat is answered with ACK text `repeat`). |
+| `$CMD,text*HH` | Any console command (`mission 3`, `arm yes`, `disarm`, `calib`, `set roll_kp 1.2`, `avoid climb`, `glide`, `runway here`, `runway DN DE HDG ok` (where to land with `land_at` 2: m north and east of the dongle, degrees; without `ok` it circles until confirmed), `powersave on`, `save`, …). Answered with `ACK`. The text may start with an id, `#17 arm yes`: the ground station re-sends it until the ACK (which echoes `#17 arm yes`) arrives, and the aircraft executes each of the last 16 ids only once (a repeat is answered with ACK text `repeat`). |
 
 ### Manual control safety rules
 

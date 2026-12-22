@@ -226,7 +226,13 @@ estimate shows more than 2 m/s of tailwind on the take-off heading (event
 made once, when the landing circuit starts, and the circuit, approach and
 roll-out all use it. Without a wind estimate (no VIO, no ranges) it lands on
 the take-off heading. Take off into the wind or across it: the landing then
-never has more than a crosswind.
+never has more than a crosswind. **Both ends of the runway must be clear of
+trees**, since it may land from either.
+
+Across the runway keep the wind below about **3 m/s**: in the browser
+simulator the plane weathervanes 30° at 3 m/s and 16 of 40 take-offs at 4 m/s
+were aborted ("veering off the runway"). Steering harder does not help: the
+tail wheel slides.
 
 ### On the ground (tail dragger, short grass)
 

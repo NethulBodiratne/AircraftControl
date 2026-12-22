@@ -535,13 +535,49 @@ not used (radio-link.md, "Other Wi-Fi networks"). The magnetometer needs a
 hard-iron calibration in the plane and is disturbed by motor current (both
 are simulated). GPS remains the right answer for real navigation.
 
+## The original runway
+
+For consecutive flights without carrying the plane back. The plane starts
+every flight cold and calls the point where it is armed (0, 0), so each
+landing would shift the next flight. The ground station remembers the runway
+of the session's first take-off (*Developer → Navigation & radio → Original
+runway*; "Take it afresh" replaces it) and finds it again:
+
+| When | How | Says |
+|---|---|---|
+| standing, before take-off | the skyline in the camera picture against the one kept | on the original runway / not / unsure; unknown without video |
+| dongle located | the runway's place relative to the dongle | "from the dongle only" (typically 5–15 m) |
+| in flight | the last 36 s of video laid out as seen from above, matched with the same view kept from earlier flights | "found in the video" |
+| no match, but a straight strip near the expected place | moved sideways onto it | always needs the pilot |
+
+The map is centred on this flight's take-off point and shows the original
+runway at its true place once that is known, not before (fainter while it is
+known from the dongle only).
+
+Settings: **Landing place** (this flight's take-off point, the default, or the
+original runway; sent to the plane as `land_at` while it is disarmed), **Ask
+before landing on the original runway** (on by default; when off, only a runway
+recognised in the video is landed on unasked), **Look for the original runway
+in the video**, **Camera picture delay**. While it waits for the runway or for
+your answer the plane circles; a low battery or the flight-time limit
+(`max_flight_s`) lands it at this flight's take-off point.
+
+It needs a **calibrated compass** (uncalibrated, the heading was 9° off by the
+third simulated flight and nothing matched) and live video from the Pi
+(`live = 1`). Without video you get the dongle's estimate and are asked.
+
+Simulator (`tests/test_runway.js`, 12 days of five flights, painted and plain
+grass runways, wind 2 m/s): runway shown 4–8 m off (median of a day), 90 %
+within 5–12 m; stops 0–14 m beside the original centre line. Standing within
+5 m: never "not on it"; at 30–50 m: "not" or "unsure".
+
 ## Files
 
 ```
 ground/gcs.py            program: links, logging, camera, WebSocket server
 ground/protocol.py       telemetry encoder/decoder (matches the firmware)
 ground/web/index.html    the screen
-ground/web/static/       app.js (all screen logic, demo plane), style.css
+ground/web/static/       app.js (screen logic), runway.js (runway recognition), sim/ (demo plane), style.css
 ground/logs/             telemetry logs (*.tlm), CSV exports
 ground/media/            photos and videos
 ground/settings.json     your settings (battery, motor/prop, camera URLs)

@@ -132,7 +132,7 @@
       const out = new Float32Array(N * N).fill(NaN); let seen = 0;
       for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
         const a = box(S0, i, j, 1), b = box(S0, i, j, rad); if (a < 6 || b < 0.3 * (2 * rad + 1) ** 2) continue;
-        out[i * N + j] = Math.max(-14, Math.min(14, box(S1, i, j, 1) / a - box(S1, i, j, rad) / b)); seen++;
+        out[i * N + j] = Math.max(-8, Math.min(8, box(S1, i, j, 1) / a - box(S1, i, j, rad) / b)); seen++;
       }
       return { data: out, seen };
     }
@@ -179,7 +179,7 @@
   }
   const drain = (g) => { let r; do r = g.next(); while (!r.done); return r.value; };
   const matchGround = (...a) => drain(matchSteps(...a));
-  const sure = (r, cells = 4000) => !!r && r.cells >= cells && r.score > 0.3 && r.score - r.second > 0.08;
+  const sure = (r) => !!r && r.cells >= 4000 && r.score > 0.3 && r.score - r.second > 0.08;
 
   // Without a match: a straight strip that differs from both its sides, in the
   // direction of the runway, near where it should be. Gives how far to the
@@ -223,7 +223,7 @@
       this._newFlight();
     }
     _newFlight() {
-      this.isRef = false; this.hdg0 = null; this.map = null; this.parts = []; this.partT = 0; this.hits = []; this.strip = null; this.job = null; this.lastMatch = -1e9; this.tries = 0;
+      this.isRef = false; this.hdg0 = null; this.map = null; this.parts = []; this.partT = 0; this.hits = []; this.weak = []; this.strip = null; this.job = null; this.lastMatch = -1e9; this.tries = 0;
       this.confirmed = false; this.sent = null; this.lastPic = -1e9; this.on = null; this.still = null; this.last = null;
     }
     // Take the original runway afresh: from this flight if it is under way,
@@ -311,9 +311,17 @@
       const t = Date.now();
       while (this.job) {
         const r = this.job.next();
-        if (r.done) { this.job = null; this.last = r.value; if (sure(r.value)) { this.hits.push({ n: r.value.n, e: r.value.e, rot: r.value.rot }); if (this.hits.length > 6) this.hits.shift(); this._agree(); } }
+        if (r.done) { this.job = null; this.last = r.value; if (sure(r.value)) { this.hits.push({ n: r.value.n, e: r.value.e, rot: r.value.rot }); if (this.hits.length > 6) this.hits.shift(); this._agree(); } else this._weak(r.value); }
         if (Date.now() - t > budget) break;
       }
+    }
+    // Circling over one spot can give matches that are each too weak. Six of
+    // the last eight pointing at the same place are a find as well.
+    _weak(q) {
+      this.weak.push(q && q.cells >= 6000 && q.score > 0.25 ? q : null); if (this.weak.length > 8) this.weak.shift(); if (this.hits.length > 1) return;
+      const v = this.weak.filter(Boolean); if (v.length < 6) return;
+      const mid = (k) => v.map((x) => x[k]).sort((a, b) => a - b)[v.length >> 1], n = mid("n"), e = mid("e"), near = v.filter((x) => Math.hypot(x.n - n, x.e - e) < 6);
+      if (near.length >= 6) this.hits = near.slice(-2).map((x) => ({ n: x.n, e: x.e, rot: x.rot }));
     }
     // Two matches that agree make a find; the ones that do not fit the newest go
     _agree() { const h = this.hits, l = h[h.length - 1]; this.hits = h.filter((q) => Math.hypot(q.n - l.n, q.e - l.e) < 12); }
