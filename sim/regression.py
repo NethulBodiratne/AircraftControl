@@ -163,6 +163,14 @@ READY_SCENARIOS = [
     ("ready_pi_never", "--mission circuit --vio --pi-boot 999 --duration 80",
      {"need_complete": False, "grounded": True, "event": "not ready in time"}),
     # ... unless the pilot overrides the wait.
+    # Landing by position (land_at 1): on the centre line, near the take-off
+    # point; and the orbit is flown on the circuit side (right).
+    ("land_circuit", "--mission circuit --vio --radio --no-pitot --arm-at 25 --wind 3 --wind-dir 40 --dongle=20,-25 --duration 330",
+     {"land_off": 8.0, "land_along": 30.0, "seeds": 3}),
+    ("land_orbit", "--mission orbit --vio --radio --no-pitot --arm-at 25 --wind 2 --wind-dir -50 --dongle=-25,30 --duration 330",
+     {"land_off": 20.0, "land_along": 30.0, "orbit_right": 15.0, "seeds": 3}),
+    ("land_wind_turned", "--mission orbit --vio --radio --no-pitot --arm-at 25 --wind 3 --wind-dir 10 --wind-shift 60:190 --dongle=20,20 --duration 330",
+     {"land_off": 10.0, "land_along": 35.0, "land_at": 25.0, "seeds": 3}),
     ("ready_override", "--mission circuit --vio --pi-boot 999 --override-at 12",
      {"event": "OVERRIDE"}),
 ]
@@ -219,6 +227,14 @@ def _run_one(job):
         problems.append(f"flew {result.get('max_dist_m'):.0f} m from the take-off point (> {crit['max_dist']})")
     if "phase" in crit and crit["phase"] not in result.get("phases_seen", []):
         problems.append(f"never entered {crit['phase']}")
+    if "land_off" in crit:   # landing by position: m off the centre line, m along from the landing point
+        off, along = result.get("touch_off_m"), result.get("touch_along_m")
+        if off is None or abs(off) > crit["land_off"]:
+            problems.append(f"touched down {off} m off the centre line (> {crit['land_off']})")
+        elif abs(along - crit.get("land_at", 0.0)) > crit["land_along"]:
+            problems.append(f"touched down {along:.0f} m along the runway (aimed at {crit.get('land_at', 0.0):.0f} +- {crit['land_along']})")
+    if crit.get("orbit_right") and (result.get("orbit_right_m") or 0.0) < crit["orbit_right"]:
+        problems.append(f"orbit not on the circuit side ({result.get('orbit_right_m')} m right)")
     if "home_within" in crit:
         d = result.get("landing_distance_from_start_m")
         if d is None or d > crit["home_within"]:

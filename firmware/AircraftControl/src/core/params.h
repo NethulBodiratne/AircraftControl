@@ -90,6 +90,8 @@
   X(ref_roll_eff, 2.4f, 0.1f, 50.0f, "roll rate per effort the gains suit")   \
   X(ref_pitch_eff, 2.7f, 0.1f, 50.0f, "pitch rate per effort the gains suit") \
   /* ---- Landing ---- */                                                    \
+  X(land_at, 1.0f, 0.0f, 2.0f, "land: 0 on headings and timers, 1 at this flight's take-off point, 2 on the runway the ground station names") \
+  X(land_slope, 0.08f, 0.03f, 0.2f, "glide path to the runway, m down per m (guided landing)") \
   X(approach_sink_mps, 0.8f, 0.2f, 3.0f, "descent rate on approach")          \
   X(approach_pitch_deg, -1.0f, -8.0f, 5.0f, "pitch held while descending")   \
   X(sink_thr_kp, 0.15f, 0.0f, 1.0f, "throttle per m/s sink-rate error")      \

@@ -1247,7 +1247,9 @@ void NavFilter::step(const NavInputs& in) {
     x_[PE] = in.rollDist * sinf(in.runwayHeading);
     x_[VA] = in.rollSpeed;
   } else {
-    if (!air_) startAir(in);
+    // (Back in the air after a bounce: carry on, the wind is known.)
+    if (!air_ && !flown_) startAir(in);
+    air_ = true;
     flown_ = true;
     predict(in, dt);
     learnDrag(in, dt);

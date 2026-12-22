@@ -639,8 +639,12 @@ void FlightController::update(const FcSensorFrame& raw, uint32_t nowUs,
   const bool bounced = aglFromRange_ && agl_ > 0.15f;
   // Nor while a wing is going down (crosswind gust on the roll-out): the
   // ailerons need their full travel to hold the wings level.
-  const bool wingDown = absf(att_.roll()) > 4.0f * kDegToRad;
-  if (armed_ && phase_ == FC_PHASE_ROLLOUT && brakeActive_ && !bounced && !wingDown) {
+  // Until it is back within 2 deg: switching at one angle had the ailerons
+  // flapping between spoilers and full roll several times a second.
+  const float bank = absf(att_.roll());
+  if (phase_ != FC_PHASE_ROLLOUT || bank < 2.0f * kDegToRad) wingDown_ = false;
+  else if (bank > 4.0f * kDegToRad) wingDown_ = true;
+  if (armed_ && phase_ == FC_PHASE_ROLLOUT && brakeActive_ && !bounced && !wingDown_) {
     e.spoiler = 1.0f;
     // taper the reverse thrust off as the plane slows, so it stops rather
     // than backing up while the propeller spins down
@@ -1262,6 +1266,12 @@ void FlightController::enterMission() {
     tuneHdg_ = headingRef_;
     tuneLegMs_ = nowMs_;
     setPhase(FC_PHASE_TUNE);
+#if FC_NAV
+  } else if (waitForRunway()) {
+    // A circuit to a runway not confirmed yet: circle beside it first.
+    missionTimeUp_ = true;
+    setPhase(FC_PHASE_ORBIT);
+#endif
   } else {
     // Circuit: fly the downwind leg first, then land.
     startLandingCircuit();
@@ -1279,7 +1289,7 @@ void FlightController::enterMission() {
 const float FlightController::kEarlySearchAltM = 5.0f;
 
 bool FlightController::wantSearch() const {
-  const bool flightMission = mission_ == FC_MISSION_ORBIT;
+  const bool flightMission = mission_ == FC_MISSION_ORBIT || (mission_ == FC_MISSION_CIRCUIT && p_.land_at > 1.5f);
   return flightMission && p_.ftm_acquire_s > 0.0f && ftmReach_.any && nav_.out().dlState != DL_LOCKED;
 }
 
@@ -1289,18 +1299,18 @@ bool FlightController::wantSearch() const {
 // circle needs at the ground speed now (v^2 / gR, faded out away from the
 // circle) plus hdg_kp x the ground-track error. At most 30 deg (roll_max_deg
 // if lower): at 20 deg a 50 m circle cannot be held downwind in 4 m/s.
-float FlightController::circleRoll(float cN, float cE, float R) const {
+float FlightController::circleRoll(float cN, float cE, float R, float turn) const {
   const NavOutput& no = nav_.out();
   const float dN = no.pN - cN, dE = no.pE - cE;
   const float d = sqrtf(dN * dN + dE * dE);
   const float th = atan2f(dE, dN);
   const float corr = clampf(atan2f(d - R, 25.0f), -0.5f * kPi, 0.5f * kPi);
-  const float chiWant = wrapPi(th + 0.5f * kPi + corr);
+  const float chiWant = wrapPi(th + turn * (0.5f * kPi + corr));
   const float vg = sqrtf(no.vN * no.vN + no.vE * no.vE);
   const float chi = vg > 3.0f ? atan2f(no.vE, no.vN) : att_.yaw();
   const float ff = atan2f(vg * vg, kGravity * maxf(R, 10.0f)) * cosf(corr);
   const float lim = minf(30.0f, p_.roll_max_deg) * kDegToRad;
-  return clampf(ff + p_.hdg_kp * wrapPi(chiWant - chi), -lim, lim);
+  return clampf(turn * ff + p_.hdg_kp * wrapPi(chiWant - chi), -lim, lim);
 }
 
 // The centre of a circle of radius R that touches (n, e) and lies on the
@@ -1645,7 +1655,228 @@ void FlightController::chooseLandingHeading() {
 #endif
 }
 
+#if FC_NAV
+// ---------------------------------------------------------------------------
+// Landing by position (land_at 1 or 2). The pattern, in the frame of the
+// landing: x along the landing heading from the landing point, y to its right.
+//
+//            <---- downwind, y = 2R on the circuit side ----  E
+//          (                                                  ^ join
+//   turn, R (                                                 |
+//          ( -------- final, y = 0 -------> landing point ---- runway
+//
+// Every leg steers by the ground track, so wind bends none of them. Without a
+// position good enough (or lost on the way before final) the old circuit on
+// headings and timers is flown instead.
+// ---------------------------------------------------------------------------
+bool FlightController::setRunway(float dN, float dE, float hdg, bool ok) {
+  if (!isfinite(dN) || !isfinite(dE) || !isfinite(hdg) || dN * dN + dE * dE > 1000.0f * 1000.0f) return false;
+  rwyDN_ = dN;
+  rwyDE_ = dE;
+  rwyHdg_ = wrapPi(hdg);
+  if (ok && !rwyOk_ && armed_) emit(EV_RWY_OK);
+  rwyKnown_ = true;
+  rwyOk_ = ok;
+  return true;
+}
+
+const float FlightController::kFloatS = 3.2f;
+const float FlightController::kSlowS = 3.0f;
+
+bool FlightController::guidedPossible() const {
+  const NavOutput& no = nav_.out();
+  return (no.mode == NAV_VIO || no.mode == NAV_DEADRECKON) && no.posSd < 25.0f && !homeDoubt_;
+}
+
+bool FlightController::landTarget(float* n, float* e, float* hdg, uint8_t* src) const {
+  const NavOutput& no = nav_.out();
+  *n = *e = 0.0f;
+  *hdg = headingRef_;
+  *src = 0;
+  if (p_.land_at < 0.5f) return false;
+  *src = 1;
+  if (p_.land_at > 1.5f && rwyKnown_ && no.dlState == DL_LOCKED) {
+    *n = no.dlN + rwyDN_;
+    *e = no.dlE + rwyDE_;
+    *hdg = rwyHdg_;
+    *src = 2;
+  }
+  return true;
+}
+
+// land_at 2: circle until the runway is known and confirmed. Not for ever: a
+// low battery or the flight-time limit lands at this flight's take-off point.
+bool FlightController::waitForRunway() const {
+  if (p_.land_at < 1.5f || (faults_ & (FC_FAULT_FLIGHT_TIME | FC_FAULT_BATTERY_LOW | FC_FAULT_BATTERY_CRIT))) return false;
+  return !(rwyKnown_ && rwyOk_ && nav_.out().dlState == DL_LOCKED);
+}
+
+bool FlightController::startGuided() {
+  float n, e, h;
+  uint8_t src;
+  if (!landTarget(&n, &e, &h, &src)) return false;
+  if (src == 2 && !rwyOk_) { n = e = 0.0f; h = headingRef_; src = 1; }
+  if (!guidedPossible()) {
+    emit(EV_LAND_TIMED, nav_.out().posSd);
+    return false;
+  }
+  const NavOutput& no = nav_.out();
+  // Into the wind when it blows more than 2 m/s along the runway: then from
+  // the far end, with the pattern still on the circuit side.
+  landHdg_ = h;
+  gSide_ = 1.0f;
+  const float head = -(no.wN * cosf(h) + no.wE * sinf(h));
+  if (head < -2.0f) {
+    landHdg_ = wrapPi(h + kPi);
+    gSide_ = -1.0f;
+    n += p_.runway_length_m * cosf(h);
+    e += p_.runway_length_m * sinf(h);
+    if (!landChosen_) emit(EV_LAND_RECIPROCAL, -head);
+  }
+  landChosen_ = true;
+  gN_ = n;
+  gE_ = e;
+  gSrc_ = src;
+  const float v = maxf(no.va, p_.cruise_speed_mps) + sqrtf(no.wN * no.wN + no.wE * no.wE);
+  gR_ = clampf(v * v / (kGravity * 0.51f), 45.0f, 110.0f);  // 27 deg of bank
+  guided_ = true;
+  leg_ = LEG_G_JOIN;
+  legStartMs_ = nowMs_;
+  emit(EV_LAND_GUIDED, src);
+  setPhase(FC_PHASE_CRUISE);
+  return true;
+}
+
+void FlightController::toRunway(float* x, float* y) const {
+  const NavOutput& no = nav_.out();
+  const float dN = no.pN - gN_, dE = no.pE - gE_, c = cosf(landHdg_), s = sinf(landHdg_);
+  *x = dN * c + dE * s;
+  *y = -dN * s + dE * c;
+}
+
+// Bank to fly a line in direction dir with the plane cross metres to its
+// right: the ground track wanted turns toward the line, at most 60 deg.
+float FlightController::lineRoll(float cross, float dir, float limDeg) const {
+  const NavOutput& no = nav_.out();
+  const float vg = sqrtf(no.vN * no.vN + no.vE * no.vE);
+  const float chi = vg > 3.0f ? atan2f(no.vE, no.vN) : att_.yaw();
+  const float lead = maxf(25.0f, 2.5f * vg);
+  const float want = dir - clampf(atan2f(cross, lead), -kPi / 3.0f, kPi / 3.0f);
+  const float lim = minf(limDeg, p_.roll_max_deg) * kDegToRad;
+  return clampf(p_.hdg_kp * wrapPi(want - chi), -lim, lim);
+}
+
+void FlightController::landTimed() {
+  guided_ = false;
+  gSrc_ = 0;
+  emit(EV_LAND_TIMED, nav_.out().posSd);
+  leg_ = LEG_TURN_DOWNWIND;
+  legStartMs_ = nowMs_;
+}
+
+void FlightController::runGuidedCircuit() {
+  if (!guidedPossible()) {
+    landTimed();
+    return;
+  }
+  const NavOutput& no = nav_.out();
+  useHeading_ = false;
+  float x, y;
+  toRunway(&x, &y);
+  const float vg = sqrtf(no.vN * no.vN + no.vE * no.vE);
+  // Backwards from the landing point: the flare floats kFloatS, the glide path
+  // from the cruise height ends there, the plane slows down for kSlowS before
+  // it (power off, still level), and has 3 s before that to settle on the line.
+  const float xSlow = -(maxf(alt_.altitude() - p_.flare_agl_m, 0.0f) / p_.land_slope) - (kFloatS + kSlowS) * vg;
+  const float xTurn = xSlow - 3.0f * vg;
+  const float c = cosf(landHdg_), s = sinf(landHdg_), yd = 2.0f * gR_ * gSide_;
+  const float legT = static_cast<float>(nowMs_ - legStartMs_) * 0.001f;
+  if (legT > 90.0f) {  // going nowhere
+    landTimed();
+    return;
+  }
+  if (leg_ == LEG_G_JOIN) {
+    // To the start of the downwind leg, abeam the landing point.
+    const float dx = -x, dy = yd - y;
+    const float d = sqrtf(dx * dx + dy * dy);
+    rollSp_ = lineRoll(0.0f, landHdg_ + atan2f(dy, dx), 30.0f);
+    if (d < maxf(45.0f, 0.9f * gR_)) {
+      leg_ = LEG_G_DOWNWIND;
+      legStartMs_ = nowMs_;
+    }
+  } else if (leg_ == LEG_G_DOWNWIND) {
+    gearCmdDown_ = true;  // time to confirm it
+    rollSp_ = lineRoll(-(y - yd), landHdg_ + kPi, 30.0f);
+    if (x < xTurn) {
+      leg_ = LEG_G_TURN;
+      legStartMs_ = nowMs_;
+    }
+  } else if (leg_ == LEG_G_TURN) {
+    const float cx = xTurn, cy = gR_ * gSide_;
+    rollSp_ = circleRoll(gN_ + cx * c - cy * s, gE_ + cx * s + cy * c, gR_, gSide_);
+    const float err = wrapPi(landHdg_ - atan2f(no.vE, no.vN));
+    if (absf(err) < 35.0f * kDegToRad && absf(y) < gR_) {
+      leg_ = LEG_G_FINAL;
+      legStartMs_ = nowMs_;
+    }
+  } else {  // LEG_G_FINAL, level until the glide path
+    rollSp_ = lineRoll(y, landHdg_, 25.0f);
+    if (x > xSlow && finalGearCheck()) {
+      landingStarted_ = true;
+      resetControllers();
+      setPhase(FC_PHASE_APPROACH);
+    }
+  }
+}
+#endif  // FC_NAV
+
+FlightController::RunwayInfo FlightController::runwayInfo() const {
+  RunwayInfo r;
+  memset(&r, 0, sizeof(r));
+#if FC_NAV
+  landTarget(&r.n, &r.e, &r.hdg, &r.src);
+  r.known = rwyKnown_;
+  r.ok = rwyOk_;
+  r.waiting = rwyWait_;
+  const bool landing = phase_ == FC_PHASE_CRUISE || phase_ == FC_PHASE_APPROACH || phase_ == FC_PHASE_FLARE || phase_ == FC_PHASE_ROLLOUT;
+  if (landing) {
+    r.src = guided_ ? gSrc_ : 0;
+    if (guided_) {
+      float x;
+      toRunway(&x, &r.off);
+      r.togo = -x;
+      r.n = gN_;
+      r.e = gE_;
+      r.hdg = landHdg_;
+      r.stage = leg_ >= LEG_G_JOIN ? static_cast<uint8_t>(leg_ - LEG_G_JOIN + 1) : 0;
+    }
+  }
+#endif
+  return r;
+}
+
+// The gear before final: false = not confirmed down, going round again to
+// cycle it (twice; then it is a belly landing with the motor off).
+bool FlightController::finalGearCheck() {
+  if (gearReady()) return true;
+  if (gearRetries_ < 2) {
+    ++gearRetries_;
+    emit(EV_GEAR_UNSAFE, gearRetries_);
+    gearCmdDown_ = false;
+    leg_ = guided_ ? LEG_G_JOIN : LEG_TURN_DOWNWIND;
+    legStartMs_ = nowMs_;
+    return false;
+  }
+  emit(EV_GEAR_BELLY);
+  glideForced_ = true;  // motor off: the folding prop survives
+  return true;
+}
+
 void FlightController::startLandingCircuit() {
+#if FC_NAV
+  if (startGuided()) return;
+#endif
+  guided_ = false;
   // From cruise/orbit: turn to the reciprocal of the landing heading
   // (downwind), fly back, then turn onto final.
   chooseLandingHeading();
@@ -1826,6 +2057,9 @@ bool FlightController::tryArm(const FcSensorFrame& s) {
   armPitch_ = att_.pitch();
   landHdg_ = headingRef_;
   landChosen_ = false;
+  guided_ = rwyKnown_ = rwyOk_ = rwyWait_ = false;  // cold start: the ground station names it again
+  gAround_ = bounces_ = 0;
+  bounceSinceMs_ = 0;
   missionTimeUp_ = false;
   landingStarted_ = false;
   manualWasActive_ = false;
@@ -2449,6 +2683,14 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
           // point if the plane is still on its way back (at most a minute
           // more), else where it is (position unknown).
           if (!homing) enterEmergencyLand();
+#if FC_NAV
+        } else if (waitForRunway()) {
+          // land_at 2: stay beside it until it is known and confirmed.
+          if (!rwyWait_) emit(EV_RWY_WAIT);
+          rwyWait_ = true;
+        } else if (p_.land_at > 0.5f && !reachBack_ && guidedPossible() && startGuided()) {
+          rwyWait_ = false;
+#endif
         } else {
           // Leave the orbit when pointing downwind (reciprocal heading) -
           // once back within FTM reach if it was turning back.
@@ -2564,6 +2806,9 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
           missionTimeUp_ = true;
       }
       // Finished: join the landing circuit when heading downwind.
+#if FC_NAV
+      if (missionTimeUp_ && !tuneTurning_ && p_.land_at > 0.5f && !waitForRunway() && guidedPossible() && startGuided()) break;
+#endif
       if (missionTimeUp_ && !tuneTurning_) chooseLandingHeading();
       if (missionTimeUp_ && !tuneTurning_ &&
           absf(wrapPi(landHdg_ + kPi - att_.yaw())) < 10.0f * kDegToRad) {
@@ -2583,6 +2828,13 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       thrTarget_ = p_.thr_cruise;
       useHeading_ = true;
       const float legT = static_cast<float>(nowMs_ - legStartMs_) * 0.001f;
+#if FC_NAV
+      if (leg_ >= LEG_G_JOIN) {
+        runGuidedCircuit();
+        if (leg_ >= LEG_G_JOIN) break;
+        useHeading_ = true;
+      }
+#endif
       if (leg_ == LEG_TURN_DOWNWIND) {
         hdgSp_ = wrapPi(landHdg_ + kPi);
         // Always turn the same way (right) for a predictable circuit.
@@ -2615,19 +2867,7 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
           rollSp_ = p_.orbit_bank_deg * kDegToRad;
         }
         if (absf(err) < 8.0f * kDegToRad) {
-          if (!gearReady() && gearRetries_ < 2) {
-            // Gear not confirmed down: go around for another circuit and
-            // cycle the gear (up, then down again on downwind).
-            ++gearRetries_;
-            emit(EV_GEAR_UNSAFE, gearRetries_);
-            gearCmdDown_ = false;
-            leg_ = LEG_TURN_DOWNWIND;
-            legStartMs_ = nowMs_;
-          } else {
-            if (!gearReady()) {
-              emit(EV_GEAR_BELLY);
-              glideForced_ = true;  // motor off: the folding prop survives
-            }
+          if (finalGearCheck()) {
             landingStarted_ = true;
             resetControllers();
             setPhase(FC_PHASE_APPROACH);
@@ -2660,6 +2900,35 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
         powerForSink_ = true;
         thrTarget_ = p_.thr_approach;
       }
+#if FC_NAV
+      if (guided_ && guidedPossible()) {
+        const NavOutput& no = nav_.out();
+        float x, y;
+        toRunway(&x, &y);
+        const float vg = sqrtf(no.vN * no.vN + no.vE * no.vE);
+        useHeading_ = false;
+        rollSp_ = lineRoll(y, landHdg_, agl_ < 2.5f ? 8.0f : 20.0f);
+        if (useVz_) {
+          // Down the glide path, level until it is met.
+          const float path = p_.flare_agl_m + p_.land_slope * (-x - kFloatS * vg);
+          vzSp_ = path > altSp_ ? 0.0f : clampf(-vg * p_.land_slope + 0.6f * (path - alt), -p_.sink_max_mps, 0.0f);
+        }
+        // Decision at 4 m: lined up, or round again (twice at most; not with
+        // the motor off).
+        if (agl_ < 4.0f && agl_ > 2.0f && gAround_ < 2 && powerForSink_ &&
+            !(faults_ & (FC_FAULT_BATTERY_CRIT | FC_FAULT_LOW_ENERGY)) &&
+            (absf(y) > 5.0f || absf(wrapPi(atan2f(no.vE, no.vN) - landHdg_)) > 15.0f * kDegToRad || x > 5.0f)) {
+          ++gAround_;
+          emit(EV_LAND_AROUND, y);
+          landingStarted_ = false;
+          resetControllers();
+          leg_ = LEG_G_JOIN;
+          legStartMs_ = nowMs_;
+          setPhase(FC_PHASE_CRUISE);
+          break;
+        }
+      }
+#endif
       // Start the flare high enough to take the sink rate off smoothly:
       // at least flare_agl_m, more when coming down fast. On the barometer
       // alone (no rangefinder reading) start higher: it can be off by
@@ -2709,6 +2978,24 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
     case FC_PHASE_ROLLOUT:
       controlsActive_ = true;
       yawMode_ = YAW_STEER;
+      // Bounced back into the air: it is flying again, so flare again (up to
+      // three times) instead of holding the roll-out attitude until it stalls.
+      if (aglFromRange_ && agl_ > 0.3f && tp < 6.0f && bounces_ < 3) {
+        if (bounceSinceMs_ == 0) bounceSinceMs_ = nowMs_ ? nowMs_ : 1;
+        if (nowMs_ - bounceSinceMs_ >= 150) {
+          ++bounces_;
+          bounceSinceMs_ = 0;
+          emit(EV_BOUNCE, agl_);
+          airborne_ = true;
+          brakeActive_ = false;
+          hdgSp_ = att_.yaw();
+          vzPid_.setIntegrator(maxf(0.0f, att_.pitch() - p_.pitch_trim_deg * kDegToRad));
+          setPhase(FC_PHASE_FLARE);
+          break;
+        }
+      } else {
+        bounceSinceMs_ = 0;
+      }
       // Lower the nose wheel gently over 1.5 s instead of dropping it; a
       // tail dragger keeps the stick back so the tail stays down.
       // (Only a little past the touchdown attitude: full up elevator at
@@ -2795,6 +3082,21 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       yawMode_ = YAW_DAMPER;
       rollSp_ = p_.efail_bank_deg * kDegToRad;
       thrTarget_ = p_.thr_approach + 0.05f;  // a little extra for the bank
+#if FC_NAV
+      // The last 14 m: turn into the wind when it is known, and touch down
+      // facing it - slower over the ground and no crosswind to lift a wing.
+      {
+        const NavOutput& no = nav_.out();
+        const float h = aglFromRange_ ? agl_ : alt;
+        const float w2 = no.wN * no.wN + no.wE * no.wE;
+        if (h < 14.0f && (aglFromRange_ || baroHealthy_) && (no.mode == NAV_VIO || no.mode == NAV_DEADRECKON) && w2 > 1.5f * 1.5f) {
+          const float lim = p_.efail_bank_deg * kDegToRad;
+          landHdg_ = atan2f(-no.wE, -no.wN);
+          rollSp_ = clampf(p_.hdg_kp * wrapPi(landHdg_ - att_.yaw()), -lim, lim);
+          hdgSp_ = att_.yaw();
+        }
+      }
+#endif
       if (p_.glide_failsafe > 0.5f || glideForced_) {
         // Glide down: motor off, wide circle, pitch holds the glide speed
         // (or a fixed glide attitude without a pitot). Needs no power, no
@@ -2819,9 +3121,11 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
         setPhase(FC_PHASE_FLARE);
       }
       {
-        // Backup ground detection (no usable height): still for 2 s.
+        // Backup ground detection: still for 2 s. With a height only near the
+        // ground: a calm straight glide is as quiet as standing still.
         const float gm = sqrtf(sqf(gyro_[0]) + sqf(gyro_[1]) + sqf(gyro_[2]));
-        if (gm < kStillGyro && tp > 5.0f) {
+        const bool nearGround = aglFromRange_ ? agl_ < 0.5f : !baroHealthy_ || alt < 1.5f;
+        if (gm < kStillGyro && tp > 5.0f && nearGround) {
           if (quietSinceMs_ == 0) quietSinceMs_ = nowMs_;
           if (nowMs_ - quietSinceMs_ > 2000) {
             airborne_ = false;
@@ -2932,7 +3236,11 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
   // spare (state from the previous cycle, see below).
   const float rollLim = (lowEnergy_ ? 10.0f : p_.roll_max_deg) * kDegToRad;
   rollSp_ = clampf(rollSp_, -rollLim, rollLim);
-  const PidGains rollG = {p_.roll_kp, p_.roll_ki, p_.roll_kd, 0.3f, -1.0f,
+  // Twice the gain in the flare: at 8 m/s the ailerons have under half the
+  // effect they have at cruise speed, and a gust near the ground let a wing
+  // drop 14 deg with most of their travel unused.
+  const float rollK = phase_ == FC_PHASE_FLARE ? 2.0f : 1.0f;
+  const PidGains rollG = {rollK * p_.roll_kp, p_.roll_ki, rollK * p_.roll_kd, 0.3f, -1.0f,
                           1.0f};
   const bool onGround = !airborne_;
   e.roll = rollPid_.update(rollG, rollSp_ - roll, p, dt, 0.0f, !onGround);

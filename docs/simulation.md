@@ -199,12 +199,9 @@ and only then write the same values to the aircraft (`set NAME VALUE` +
 
 ## Known limitations (no GPS)
 
-* Without VIO, position is unknown, so the plane lands some distance from
-  the take-off point: 35–60 m in calm air in the regression, up to about
-  250 m in 2–4 m/s winds. Pick a large field, and take off **into the wind**.
-  With `--vio` the position estimate stays within about 10–15 m in the
-  simulator, but the guidance does not steer by it yet (phase 6 of the VIO
-  plan); it is shown on the ground station and logged.
+* The plane lands by its position estimate (takeoff-landing.md, "Navigation").
+  With neither VIO nor the dongle there is none, and it lands on headings and
+  timers up to about 200 m from the take-off point: pick a large field.
 * Heading comes from the gyro, pulled toward the boom compass. Without the
   compass (`--no-mag`) a parked plane that turns in the wind during the gyro
   calibration drifts about a degree a second.
@@ -221,7 +218,8 @@ and only then write the same values to the aircraft (`set NAME VALUE` +
   settled (after 1 s; the wind starts then too): without that JSBSim lets it
   creep downwind ~20 m in 30 s. While held, the simulated accelerometer
   reads plain gravity. Measure the real plane on its field and adjust.
-* Tailwind landings without VIO can nose over (see takeoff-landing.md).
+* Tailwind landings with neither VIO nor the dongle can nose over (see
+  takeoff-landing.md).
 * In-air restarts (watchdog) are covered by the unit tests, not the
   simulator.
 

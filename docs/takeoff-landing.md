@@ -148,19 +148,39 @@ the runway. The simulators set their airframe's own data at start-up.
 
 ## Navigation: where the plane lands
 
-There is no position sensor, so the autopilot flies a pattern but cannot
-come back to a point. The circuit is timed: climb on the take-off heading,
-turn right onto the reciprocal, fly `cruise_time_s` (20 s, about 240 m),
-turn right again and descend on the take-off heading at a fixed sink rate,
-wherever that puts the plane. Wind carries the whole pattern. In the
-regression the touchdown is 35–60 m from the start in calm air and up to 250 m
-away in 2–4 m/s of wind, so **every autonomous landing, including every
-glide-down, needs a large open field**; on a 10 m strip the landing is flown
-by hand from the ground station. A GPS module would fix this (position,
-ground speed, wind, return-home, a geofence). Camera-based navigation
-([vio.md](vio.md)) now estimates position, ground speed and wind from the
-Pi's VIO and shows them on the ground station, but the circuit does not yet
-steer by them: that is the next step (phase 6 of the VIO plan).
+`land_at` says what the landing circuit steers by:
+
+| `land_at` | Landing |
+|---|---|
+| 1 (default) | by position, at this flight's take-off point |
+| 2 | by position, on the runway the ground station names (the session's original runway, [ground-station.md](ground-station.md)); until it is known and confirmed the plane circles beside it. A low battery or the flight-time limit lands at the take-off point instead |
+| 0 | on headings and timers: the pattern drifts with the wind and ends wherever it ends |
+
+**By position** (`FlightController::runGuidedCircuit`): to a point abeam the
+landing point on the circuit side, downwind, a turn on a circle, and a final
+on the centre line, every leg steered by the ground track, so wind bends none
+of them. The descent follows a glide path of `land_slope` (0.08) that allows
+for the 3 s the plane needs to slow down and the 3.2 s it floats in the flare.
+More than 2 m/s of tailwind along the runway: it lands from the other end,
+with the pattern still on the circuit side. Between 4 and 2 m up it checks
+that it is lined up (5 m, 15°), else goes round again, twice at most.
+
+It needs a position (VIO, or dead reckoning with radio ranges) known to 25 m;
+otherwise it falls back to headings and timers (event "landing on headings
+and timers"), and then **needs a large open field**.
+
+Simulator, no pitot, wind 0-4 m/s from ±90°, dongle up to 57 m away, touchdown
+against the take-off point:
+
+| | off the centre line, median / 90 % / worst | along the runway |
+|---|---|---|
+| timed circuit | 47 / 156 / 168 m | −191 to 208 m |
+| timed, after an orbit | 26 / 44 / 122 m | −64 to 56 m |
+| **by position, circuit** | 1.2 / 2.7 / 6.6 m | −11 to 22 m |
+| **by position, after an orbit** | 0.9 / 6.7 / 9.7 m | −16 to 27 m |
+
+(12 flights a row for timed, 14 by position.) The worst seen since is 16 m off: the landing is as good as
+the position estimate. A 10 m strip still needs the pilot.
 
 ## Landings
 
@@ -237,10 +257,14 @@ Simulator results (`sim/landing_wind.py`, the orbit mission, 0–4 m/s from 12
 directions, 3 seeds; take-offs into or across the wind): 75 of 75 landings
 without a wingtip, nose or propeller strike. With the wind swinging round
 180° mid-flight (a tailwind on the take-off heading): 72 of 72 with VIO.
-**Without VIO, 12 of 72 tailwind landings ended in a propeller strike**
-(nosed over at about 3.6 m/s, the reciprocal not chosen because there is
-no wind estimate): land into the wind by hand, or fly with VIO, when the
-wind has turned.
+Without VIO but with the dongle (the default build): 75 of 75, because the
+ranges give a wind estimate. With neither, 12 of 75 end in a propeller strike
+(nosed over at about 3.6 m/s, the reciprocal not chosen): land into the wind
+by hand then.
+
+**Bounces.** Back above 0.3 m after touching down, the plane flares again (up
+to three times) instead of holding its roll-out attitude until it stalls.
+**Glide-downs** turn into the wind for the last 14 m when the wind is known.
 
 Results in the simulator (the v1 airframe, 1.0-1.25 kg, `sim/regression.py`):
 touchdown sink 0.0-0.2 m/s on normal landings, 0.42 m/s on the gear-up belly

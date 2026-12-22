@@ -74,6 +74,19 @@ class FlightController {
   // 3 turn right, 0 cancel. Bounded by avoid_* parameters and time-limited.
   // Returns false (and emits EV_AVOID_REFUSED) if not allowed now.
   bool requestAvoid(int kind);
+  // The runway to land on with land_at 2, from the ground station, relative
+  // to the ground dongle (m north, east) with its take-off heading (rad).
+  // ok = found in the video or confirmed by the pilot: land there; until then
+  // the plane circles beside it. Forgotten at every arming (cold start).
+  bool setRunway(float dN, float dE, float hdg, bool ok);
+  struct RunwayInfo {
+    uint8_t src;      // landing where: 0 headings and timers, 1 take-off point, 2 the named runway
+    uint8_t known, ok, waiting;
+    uint8_t stage;    // 0 not landing, 1 to the downwind leg, 2 downwind, 3 turning, 4 final
+    float n, e, hdg;  // the landing point and direction (rad) in this flight's frame
+    float off, togo;  // m right of the centre line, m to the landing point
+  };
+  RunwayInfo runwayInfo() const;
   // Ground-station "glide": motor off, circle down and land, now.
   bool requestGlide();
   // Retractable gear, pilot command (manual flying only, or "down" any time).
@@ -186,7 +199,8 @@ class FlightController {
 
  private:
   enum YawMode { YAW_NONE, YAW_DAMPER, YAW_STEER, YAW_FLARE };
-  enum CircuitLeg { LEG_TURN_DOWNWIND, LEG_DOWNWIND, LEG_TURN_FINAL };
+  enum CircuitLeg { LEG_TURN_DOWNWIND, LEG_DOWNWIND, LEG_TURN_FINAL,
+                    LEG_G_JOIN, LEG_G_DOWNWIND, LEG_G_TURN, LEG_G_FINAL };  // guided (land_at)
 
   // --- helpers ---
   void emit(EventId id, float value = 0.0f);
@@ -212,6 +226,22 @@ class FlightController {
   void disarm();
   void chooseLandingHeading();
   void startLandingCircuit();
+  // Landing by position (land_at): see runGuidedCircuit.
+  bool landTarget(float* n, float* e, float* hdg, uint8_t* src) const;
+  bool guidedPossible() const;
+  bool waitForRunway() const;
+  bool startGuided();
+  void toRunway(float* x, float* y) const;
+  float lineRoll(float cross, float dir, float limDeg) const;
+  void runGuidedCircuit();
+  void landTimed();
+  bool finalGearCheck();
+  static const float kFloatS, kSlowS;
+  bool guided_ = false;          // this landing is flown by position
+  bool rwyKnown_ = false, rwyOk_ = false, rwyWait_ = false;
+  float rwyDN_ = 0.0f, rwyDE_ = 0.0f, rwyHdg_ = 0.0f;
+  float gN_ = 0.0f, gE_ = 0.0f, gR_ = 60.0f, gSide_ = 1.0f;
+  uint8_t gSrc_ = 0, gAround_ = 0;
   void enterEmergencyLand();
   void enterLinkRecover(bool fence = false);
 #if FC_NAV
@@ -300,6 +330,9 @@ class FlightController {
   bool gearCmdDown_, gearPilotDown_;
   uint32_t gearMoveMs_;
   uint8_t gearRetries_;
+  uint8_t bounces_ = 0;          // this landing: back in the air after touchdown
+  uint32_t bounceSinceMs_ = 0;
+  bool wingDown_ = false;        // roll-out: a wing going down, no spoilers
   bool lastGearDownCmd_;
   float baroTempC_;
   void updateGear(const FcSensorFrame& s);
@@ -429,7 +462,7 @@ class FlightController {
   bool nearTakeoff() const;
   void fallbackCentre(float* cN, float* cE) const;
   void applySteer(int8_t kind, float v);
-  float circleRoll(float cN, float cE, float R) const;
+  float circleRoll(float cN, float cE, float R, float turn = 1.0f) const;  // turn: 1 clockwise, -1 the other way
   int8_t loiter(float* hdg, float* R, bool search);
   void sideCentre(float n, float e, float R, float* cN, float* cE) const;
   // The dongle search (SEARCH phase)

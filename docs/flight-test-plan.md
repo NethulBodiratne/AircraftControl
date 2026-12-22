@@ -116,15 +116,15 @@ the ground station's Manual panel over Wi-Fi.
    a large field. Increase `target_alt_m` gradually; tune with the logs and
    the simulator, not by guessing in the field.
 5. Only then a full autonomous **circuit** (mission 3), over a large field:
-   it will not land on the strip (no GPS; see takeoff-landing.md).
+   it aims for the take-off point and can miss by 10-20 m (takeoff-landing.md).
 6. Every flight records the camera and IMU on the Pi. Replay the recordings
    through Basalt on a PC, and compare the `$NAV` track with what you saw,
    before the guidance is allowed to steer by it (phases 5–6 of the VIO plan).
 
 ## Field rules
 
-* Always take off **into the wind**. The circuit lands on the same heading,
-  wherever the timings and the wind put it.
+* Always take off **into the wind**. The plane lands back at the take-off
+  point, from the other end if the wind has turned.
 * Large open field, nobody downwind, nothing tall within a few hundred metres.
 * Check `status` before every flight: calibrated, no faults, battery full.
 * Keep the logs; they are how you improve the simulation model.

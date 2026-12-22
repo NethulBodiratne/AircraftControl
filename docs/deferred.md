@@ -73,10 +73,9 @@ to be found.
   station centres the map on this flight's take-off, so the take-off point
   and the track could be drawn ~60 m off with no warning. Look at what the
   map should show (or warn) without VIO.
-* **Tailwind landing without VIO**: 12 of 72 reversed-wind landings nosed
-  over (propeller strike, abrupt flip at ~3.6 m/s); gone with rolling
-  friction 0.05, so partly the grass model. No wind estimate, so the
-  reciprocal is not chosen.
+* **A barometer failing while a hard-flying pilot has control**: 5-6 of 100
+  random flights end on a wingtip, all of this kind (glide-down with a height
+  only from the pitot barometer or the rangefinder). The same with older code.
 * **CI and local results differ** for some seeds (vio_dropout seeds 2 and 3;
   1, 4 and 5 match), repeatably on each machine: likely floating-point
   differences in the compiled simulator. Relying on the 5-flight median.
@@ -99,17 +98,9 @@ to be found.
 * **No-VIO recovery from far out** is weak (flyaway test: 118–399 m over six
   seeds; old code up to 528 m): dead reckoning with only range bounds cannot
   find the bearing.
-* The browser simulator's "best cruise speed sweep" test once nosed over on
-  landing in CI (spinner hit at 4.2 m/s); 6 local runs and a CI rerun
-  passed. Unseeded randomness; look at it with the roll-out work.
-* At 20 flights per scenario (CI flies one), the cold-start suite fails 40
-  of 140 flights with today's code, before any change from this round:
-  13 never located (allowed in some scenarios, not in others), 12 located
-  more than the allowed error off, 11 times "40 MHz worse" switched width
-  more than twice, 4 crashes (three wingtip strikes about 80 s into the
-  orbit mission in `multipath` and `bw40_ftm_worse`, one propeller strike
-  with the random pilot). `python3 sim/coldstart.py --flights 20
-  --no-baseline` reproduces it.
+* Cold starts at 20 flights per scenario (`python3 sim/coldstart.py --flights
+  20 --no-baseline`, Dec 22): 6 of 160 fail, none crashes.
+* **Hand-flown, then link lost**: the dongle is located in only 10 of 20.
 
 * **40 MHz parked (Dec 19)**: `radio_bw` now defaults to 0 (20 MHz only). The
   code stays (set `radio_bw` 1 or 2 to try it). Before turning it back on, fix

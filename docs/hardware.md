@@ -27,11 +27,10 @@ rewriting only its driver.
 | Camera and vision computer | Raspberry Pi Zero 2 W + Camera Module 3 Wide (in the canopy, looking forward through the propeller) | UART GPIO17/18 (A0/D0) (VIO link) + Wi-Fi | Powered through a switch on GPIO42 (D2). Records the flight and runs VIO ([vio.md](vio.md)). |
 
 Not fitted: an RC receiver and GPS. The ground station's Wi-Fi manual
-control replaces the receiver. Without GPS the autopilot cannot tell where
-it is, so autonomous circuits land wherever their timings and the wind put
-them (see "Navigation" in [takeoff-landing.md](takeoff-landing.md)). **A
-u-blox M10 GPS module is the most valuable next addition** if autonomous
-landings on a strip are wanted.
+control replaces the receiver. The plane finds its position from the camera
+and the radio ranges to the dongle, and lands by it ([takeoff-landing.md](takeoff-landing.md),
+"Navigation"), to about 10 m. A u-blox M10 GPS module would be the next
+addition if that is not enough.
 
 ## IMU: why the ICM-42688-P
 

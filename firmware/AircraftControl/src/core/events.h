@@ -132,7 +132,13 @@
   X(EV_NR_RANGE, 1, "not ready: rangefinder not reading the ground") \
   X(EV_NR_GEAR, 1, "not ready: landing gear not confirmed down") \
   X(EV_NR_LINK, 1, "not ready: ground link, 1 lost 2 poor") \
-  X(EV_LOG_WARN, 1, "flight log not working - flying without it")
+  X(EV_LOG_WARN, 1, "flight log not working - flying without it") \
+  X(EV_LAND_GUIDED, 0, "landing by position, 1 take-off point 2 runway:") \
+  X(EV_LAND_TIMED, 1, "landing on headings and timers: position not good enough, m") \
+  X(EV_LAND_AROUND, 1, "going around: not lined up with the runway, m off") \
+  X(EV_RWY_WAIT, 1, "circling: waiting for the runway to be found or confirmed") \
+  X(EV_RWY_OK, 0, "runway confirmed: landing there") \
+  X(EV_BOUNCE, 1, "bounced: flaring again, height m")
 
 namespace fc {
 

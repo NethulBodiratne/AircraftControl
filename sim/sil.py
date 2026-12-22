@@ -484,6 +484,7 @@ def run(args):
     throttle = 0.0
     crashed = None
     touchdown_sink = None
+    touch_ne = None
     max_alt = 0.0
     prev_wow = True
     disarmed_after_mission = False
@@ -702,7 +703,7 @@ def run(args):
         if wow and not prev_wow:
             sink = -fdm["velocities/v-down-fps"] * FT
             if touchdown_sink is None or t > 5:
-                touchdown_sink = sink
+                touchdown_sink, touch_ne = sink, tuple(true_ne)
             if sink < -args.max_sink and crashed is None:
                 crashed = f"hard landing {sink:.2f} m/s at t={t:.1f}"
         prev_wow = wow
@@ -726,7 +727,7 @@ def run(args):
                     if not belly:
                         belly = True
                         sink = -fdm["velocities/v-down-fps"] * FT
-                        touchdown_sink = sink
+                        touchdown_sink, touch_ne = sink, tuple(true_ne)
                     continue
                 # A gentle touch at walking pace (a wingtip at the end of a
                 # belly slide or while taxiing) is not a crash; hitting the
@@ -783,6 +784,16 @@ def run(args):
         "max_alt_est_err_m": worst("alt_true", "alt_est"),
         "faults_at_end": rows[-1]["faults"] if rows else "",
     }
+    # Where it landed in the runway's frame: m along the take-off heading from
+    # the take-off point, and m to the right of the centre line.
+    def on_runway(ne):
+        h = math.radians(args.runway_heading)
+        return (ne[0] * math.cos(h) + ne[1] * math.sin(h), -ne[0] * math.sin(h) + ne[1] * math.cos(h))
+    result["touch_along_m"], result["touch_off_m"] = on_runway(touch_ne) if touch_ne else (None, None)
+    result["stop_along_m"], result["stop_off_m"] = on_runway((end_n, end_e))
+    # Which side of the runway line the orbit was flown on (m right, mean).
+    orb = [on_runway((r["north_m"], r["east_m"]))[1] for r in rows if r["phase"] == "ORBIT"]
+    result["orbit_right_m"] = sum(orb) / len(orb) if orb else None
     result["range_on_s"] = round(range_on_s, 1)
     result["phases_seen"] = sorted({r["phase"] for r in rows})
     if args.radio:

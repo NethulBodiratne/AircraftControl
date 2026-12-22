@@ -64,7 +64,7 @@ async function treeOnClimbOut(auto) {
   }, (e) => { crash = e.text; });
   sim.setOptions({ obstacles: "path" });
   let hb = 0, lastSent = -99;
-  for (let i = 0; i < 20 * 120 && !crash; i++) {
+  for (let i = 0; i < 20 * 200 && !crash; i++) {
     sim.advance(0.05);
     if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++));
     if (i === 80) sim.rx(Protocol.command("mission 3"));
@@ -362,7 +362,7 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
       const ep = err([p.pn, p.pe]), eu = err([nav.pn, nav.pe]), est = err([X.fc_nav_at(1), X.fc_nav_at(2)]);
       // "ahead" against the estimate itself (the projection can only follow it)
       ahead.push(ep[0] - est[0]); aheadTruth.push(ep[0]); aheadTruthU.push(eu[0]);
-      if (Math.abs(ac.euler()[0]) > 20 * D2R) { sideP.push(Math.abs(ep[1])); sideU.push(Math.abs(eu[1])); }
+      if (Math.abs(ac.euler()[0]) > 20 * D2R) { sideP.push(Math.abs(ep[1] - est[1])); sideU.push(Math.abs(eu[1] - est[1])); }  // against the estimate, as above
     };
     r.run(3, each); r.cmd("mission 3"); r.run(0.5, each); r.cmd("arm yes"); r.run(70, each);
     // good link, FTM running: NAV rate

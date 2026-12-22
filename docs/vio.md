@@ -204,9 +204,6 @@ to halt; and that VIO still starts well after standing still for a minute.
 
 ## Still to do
 
-* **Steering by the estimate** (phase 6): waypoints, return to the strip,
-  a geofence. The estimate is flown in the simulator and shown on the ground
-  station, but the guidance does not use it yet.
 * **Place recognition** on the Pi for `FIX` frames (the protocol and the
   filter support them; the Pi does not send any yet).
 * **Hardware**: the Basalt backend compiles against Basalt's headers but has

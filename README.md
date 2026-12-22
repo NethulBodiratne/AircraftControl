@@ -33,7 +33,7 @@ tail wheel and folding main legs, flown from an ESP32-S3-DevKitC-1 N16R8
 Wi-Fi telemetry, landing gear, Pi Zero power switch, boom compass on its own
 I2C bus; the Arduino Nano ESP32's `NANO_ESP32_V1` profile is kept). No GPS and no RC
 receiver: manual flying is from the ground station over Wi-Fi, and the
-autopilot flies timed patterns, so autonomous landings need a large field.
+autopilot steers by the camera and the radio ranges, to about 10 m.
 A Pi Zero 2 W with a Camera Module 3 Wide records each flight and runs
 visual-inertial odometry; the flight computer turns that, and radio ranges to
 a ground "dongle" on the laptop, into a position, wind and height estimate.
