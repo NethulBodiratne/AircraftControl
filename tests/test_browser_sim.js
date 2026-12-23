@@ -8,7 +8,7 @@
 globalThis.window = globalThis;
 const fs = require("fs"), vm = require("vm"), path = require("path"), cp = require("child_process");
 const ROOT = path.join(__dirname, "..");
-for (const f of ["fc_wasm.js", "aircraft.js", "protocol.js", "fdm.js", "deadreckon.js", "browsersim.js"])
+for (const f of ["fc_wasm.js", "aircraft.js", "protocol.js", "fdm.js", "deadreckon.js", "field.js", "browsersim.js"])
   vm.runInThisContext(fs.readFileSync(path.join(ROOT, "ground/web/static/sim", f), "utf8"), { filename: f });
 globalThis.S = { settings: {} };   // the planner reads ground-station settings
 vm.runInThisContext(fs.readFileSync(path.join(ROOT, "ground/web/static/navproject.js"), "utf8"), { filename: "navproject.js" });

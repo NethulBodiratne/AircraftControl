@@ -2411,7 +2411,7 @@ static void testRingFit() {
 // the right way, and does the height add up?
 static void testGlidePlan() {
   namespace g = fc::glide;
-  int fits = 0, reach = 0;
+  int fits = 0, reach = 0, exact = 0;
   for (int i = 0; i < 400; ++i) {
     const float a = 0.37f * static_cast<float>(i);
     g::State s;
@@ -2441,11 +2441,14 @@ static void testGlidePlan() {
         need += d / g::groundSpeed(s, dir) * s.va / s.ld * (side[k] != 0.0f ? g::kTurnSink : 1.0f);
       }
     }
-    CHECK(fabsf(n - 10.0f) < 3.5f && fabsf(e + 5.0f) < 3.5f);
+    // (turns within 0.06 rad of a full circle count as none: a few metres then)
+    const float miss = sqrtf((n - 10.0f) * (n - 10.0f) + (e + 5.0f) * (e + 5.0f));
+    CHECK(miss < 1.0f + 0.065f * p.len);
+    if (miss < 1.0f) ++exact;
     CHECK(cosf(c - hdg) > 0.995f);
     CHECK(fabsf(need - p.need) < 0.06f * p.need + 0.3f);
   }
-  CHECK(reach > 100 && fits > reach / 2);
+  CHECK(reach > 100 && fits > reach / 2 && exact > reach * 9 / 10);
   // More wind than airspeed: nowhere.
   g::State s = {0.0f, 0.0f, 0.0f, 50.0f, 11.0f, -20.0f, 0.0f, 10.0f, 30.0f};
   CHECK(!g::shortest(s, 100.0f, 0.0f, 0.0f).ok);

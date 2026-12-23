@@ -57,6 +57,8 @@
       this.opts = Object.assign({
         massScale: 1, cgShift: 0, ailEffect: 1, elevEffect: 1, rollAsym: 0, motorFail: false,
         wind: 0, windDir: 0, turbulence: 0, batteryMah: 1000, cells: 3, heading: 0,
+        ground: null,          // the field (field.js): height(n, e), slope(n, e); null = flat
+        surface: null,         // (n, e) -> {roll, side, tail}; null = the model's own wheels (short grass)
       }, opts);
       this.reset();
     }
@@ -102,6 +104,7 @@
       this.t = 0;
       this.aero = { V: 0, alpha: 0, beta: 0, qbar: 0, CL: 0, thrust: 0, rpm: 0 };
     }
+    groundZ(n = this.pos[0], e = this.pos[1]) { return this.opts.ground ? this.opts.ground.height(n, e) : 0; }
     mass() { return this.m.mass * this.opts.massScale; }
     inertia() { return this.m.I.map((v) => v * this.opts.massScale); }
     windNED() {
@@ -131,7 +134,7 @@
       // ---- turbulence: Gauss-Markov gusts ----
       if (o.turbulence > 0) {
         // gusts are weaker close to the ground (surface boundary layer)
-        const near = Math.max(0.25, Math.min(1, (-this.pos[2] + 0.5) / 15));
+        const near = Math.max(0.25, Math.min(1, (-this.pos[2] - this.groundZ() + 0.5) / 15));
         const sigma = 0.5 * o.turbulence * Math.max(1, Math.sqrt(Math.max(o.wind, 2))) * near, tau = 1.5;
         for (let i = 0; i < 3; i++) {
           const s = i === 2 ? sigma * 0.5 : sigma;
@@ -213,10 +216,16 @@
         if (c.retractable && this.gearPos < 0.5) continue;  // folded away
         const rb = [-(c.pos[0] - cg[0]), c.pos[1] - cg[1], -(c.pos[2] - cg[2])];
         const pn = add(this.pos, qRot(this.q, rb));
-        const depth = pn[2];
+        // Ground under this point: its height, and which way it leans
+        const gz = this.opts.ground ? this.opts.ground.height(pn[0], pn[1]) : 0, depth = pn[2] + gz;
         if (depth <= 0) continue;
+        const sl = this.opts.ground ? this.opts.ground.slope(pn[0], pn[1]) : null;
         const vc = add(this.vel, qRot(this.q, cross(this.w, rb)));
+        if (sl) vc[2] += vc[0] * sl.n + vc[1] * sl.e;        // speed into the slope
         const Fn = Math.max(0, c.k * depth + c.c * vc[2]);
+        const sf = this.opts.surface && c.type === "BOGEY" ? this.opts.surface(pn[0], pn[1]) : null;
+        // Held still by hand once disarmed, but nobody grabs it while it still rolls
+        const held = this.parked && Math.hypot(this.vel[0], this.vel[1]) < 0.5;
         let Fh = [0, 0];
         if (c.type === "BOGEY") {
           anyWheel = true;
@@ -227,8 +236,8 @@
           const sh = [-fh[1], fh[0]];
           const vf = vc[0] * fh[0] + vc[1] * fh[1], vs = vc[0] * sh[0] + vc[1] * sh[1];
           // Disarmed = someone is holding the plane (or it is chocked).
-          const mu = this.parked ? 0.8 : c.roll;
-          const ff = -mu * Fn * Math.tanh(vf / (this.parked ? 0.02 : 0.2)), fs = -(c.mu || 0.6) * Fn * Math.tanh(vs / 0.05);   // sideways grip of this wheel
+          const mu = held ? 0.8 : sf ? sf.roll : c.roll;
+          const ff = -mu * Fn * Math.tanh(vf / (held ? 0.02 : 0.2)), fs = -(held ? 1.2 : sf ? (Math.abs(c.pos[1]) > 1e-3 ? sf.side : sf.tail) : c.mu || 0.6) * Fn * Math.tanh(vs / 0.05);   // sideways grip of this wheel
           Fh = [ff * fh[0] + fs * sh[0], ff * fh[1] + fs * sh[1]];
         } else {
           if (c.name === "BELLY") this.bellyContact = true;
@@ -239,6 +248,7 @@
           const impact = Math.hypot(vc[0], vc[1], vc[2]);
           if (!this.crashed && impact > 3.0) this.crashed = `${c.name.toLowerCase().replace("_", " ")} hit the ground at ${impact.toFixed(1)} m/s`;
         }
+        if (sl) { Fh[0] -= Fn * sl.n; Fh[1] -= Fn * sl.e; }   // a slope pushes downhill
         const Fb = qRotT(this.q, [Fh[0], Fh[1], -Fn]);
         F = add(F, Fb);
         M = add(M, cross(rb, Fb));
@@ -272,7 +282,7 @@
       this.t += dt;
       this.vel = [0, 0, 0]; this.w = [0, 0, 0]; this.omegaProp = 0;
       this.act.thr = 0; this.current = 0.35;
-      if (this.pos[2] < -0.05) this.pos[2] = -0.05;
+      { const z = -0.05 - this.groundZ(); if (this.pos[2] < z) this.pos[2] = z; }
       const vAir = qRotT(this.q, scale(this.windNED(), -1));
       const V = Math.hypot(...vAir);
       this.specificForce = qRotT(this.q, [0, 0, -G]);
@@ -280,7 +290,7 @@
     }
 
     euler() { return qEuler(this.q); }
-    agl() { return -this.pos[2] - this.restH; }
+    agl() { return -this.pos[2] - this.groundZ() - this.restH; }
   }
 
   window.FDM = { Aircraft, qRot, qRotT, qEuler, qFromEuler, gauss, interp, LIPO, G };

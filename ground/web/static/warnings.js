@@ -155,10 +155,15 @@ function collectAlerts() {
   const vz = alt ? alt.vz : 0, agl = alt ? alt.agl : 0;
   const Vs = ws("stall_speed") / Math.sqrt(Math.max(0.2, Math.cos(Math.abs(roll) * Math.PI / 180)));
 
+  // Coming down to land the plane is meant to be low, slow and sinking: judge
+  // it against that. From the flare on, losing speed is the point.
+  const settling = phaseIn(phase, ["FLARE", "ROLLOUT", "LANDED"]);
+  const landing = settling || phase === "APPRCH" || phase === "EMLAND";
+
   // ---- stall / energy ----
-  if (airborne && ((aspdOk && alt.airspeed < Vs * 1.05) || (f & (1 << 12))))
+  if (airborne && !settling && ((aspdOk && alt.airspeed < Vs * (landing ? 0.97 : 1.05)) || ((f & (1 << 12)) && !(landing && agl < 2))))
     add("stall", "warning", aspdOk ? `STALL — airspeed ${alt.airspeed.toFixed(1)} m/s (stall ≈ ${Vs.toFixed(1)})` : "STALL — elevator at full nose-up and not climbing", { say: "Stall. Stall.", every: 3, pfd: "STALL", sound: "shaker" });
-  else if (airborne && aspdOk && alt.airspeed < Vs * 1.25)
+  else if (airborne && !settling && aspdOk && alt.airspeed < Vs * (landing ? 1.08 : 1.25))
     add("aspdlow", "caution", `AIRSPEED LOW ${alt.airspeed.toFixed(1)} m/s`, { say: "Airspeed low", every: 6, pfd: "AIRSPEED LOW" });
   if (airborne && aspdOk && alt.airspeed > ws("vne"))
     add("overspeed", "warning", `OVERSPEED ${alt.airspeed.toFixed(1)} m/s (limit ${ws("vne")})`, { say: "Overspeed", every: 4, pfd: "OVERSPEED", sound: "clacker" });
@@ -166,7 +171,7 @@ function collectAlerts() {
   // ---- ground proximity (GPWS-like) ----
   const noGpws = phaseIn(phase, ["TOROLL", "FLARE", "ROLLOUT", "LANDED", "DISARM", "ARMING", "TAXI", "CALIB", "BOOT"]);
   const tti = vz < -0.3 ? agl / -vz : 99;
-  if (airborne && !noGpws && vz < -1.5 && agl < 40 && tti < (phase === "APPRCH" ? 2.0 : 4.0))
+  if (airborne && !noGpws && vz < (landing ? -2.2 : -1.5) && agl < 40 && tti < (landing ? 2.0 : 4.0))
     add("pullup", "warning", `PULL UP — ${agl.toFixed(1)} m above ground, sinking ${(-vz).toFixed(1)} m/s`, { say: "Pull up. Pull up.", every: 2.5, pfd: "PULL UP", sound: "whoop" });
   // Terrain closure: ground below rising faster than we descend (rangefinder valid)
   const tNow = now();
@@ -178,9 +183,9 @@ function collectAlerts() {
       W.prev.agl = { t: tNow, agl: alt.agl };
     } else if (!pr) W.prev.agl = { t: tNow, agl: alt.agl };
   } else { W.prev.agl = null; W.prev.closure = 0; }
-  if (airborne && !noGpws && phase !== "APPRCH" && (W.prev.closure || 0) < -2.0 && agl < 8)
+  if (airborne && !noGpws && !landing && (W.prev.closure || 0) < -2.0 && agl < 8)
     add("terrain", "warning", "TERRAIN — ground rising ahead", { say: "Terrain. Terrain.", every: 3, pfd: "TERRAIN" });
-  if (airborne && !noGpws && !phaseIn(phase, ["APPRCH", "CLIMB"]) && agl < 3)
+  if (airborne && !noGpws && !landing && phase !== "CLIMB" && agl < 3)
     add("toolow", "caution", `TOO LOW — ${agl.toFixed(1)} m`, { say: "Too low. Terrain.", every: 5, pfd: "TOO LOW" });
   if (airborne && !noGpws && -vz > ws("sink_limit") && agl < 50)
     add("sinkrate", "caution", `SINK RATE ${(-vz).toFixed(1)} m/s`, { say: "Sink rate", every: 4, pfd: "SINK RATE" });
@@ -272,7 +277,7 @@ function collectAlerts() {
   for (const [bit, [lvl, text, voice]] of Object.entries(map)) if (f & (1 << bit)) add("f" + bit, lvl, text, voice ? { say: voice, every: 10 } : {});
   if (phase === "EMLAND") {
     const out = msg("OUT"), gliding = out && out.throttle < 0.02;
-    add("emland", "warning", gliding ? "GLIDING DOWN - motor off, circling down to land" : "EMERGENCY LANDING in progress",
+    add("emland", "warning", gliding ? "GLIDING DOWN - motor off, " + glideText(true) : "EMERGENCY LANDING in progress",
       { say: gliding ? "Gliding down" : "Emergency landing", every: 15 });
   }
   if (phase === "GLIDEFS") add("glide", "warning", "IMU FAILED — motor off, gliding down", { say: "Gliding", every: 15 });

@@ -205,7 +205,7 @@ function renderNavTab() {
     tileHtml("rng", "Range to dongle", st.rng) +
     tileHtml("aspd", "Airspeed source", st.aspd));
   drawNavMap($("#nav-map"), false);
-  drawFtmTimeline($("#nav-ftm"));
+  drawFtmTimeline($("#nav-ftm")); renderGlide();
   const n = fresh("NAV", 3) ? msg("NAV") : null;
   setText("nav-kv", n ? kv([
     ["Mode", NAV_MODES[n.mode] || "?"], ["Position N / E", `${fmt(n.pn, 1)} / ${fmt(n.pe, 1)} m`], ["Uncertainty", `±${fmt(n.pos_sd, 1)} m`],
@@ -253,12 +253,11 @@ function drawNavMap(cv, compact) {
   for (const c of NAVM.dlc) pts.push(c);
   let r = 60; for (const p of pts) if (p) r = Math.max(r, Math.abs(p[0]) * 1.1, Math.abs(p[1]) * 1.1);
   if (l && l.dl_r0 > 0) r = Math.max(r, l.dl_r0 * 1.1);
-  const sc = Math.min(w, h) / 2 / r, X = (e) => w / 2 + e * sc, Y = (nn) => h / 2 - nn * sc;
+  const ax = mapAxes(cv, w, h, r), { sc, X, Y } = ax;
   const font = (px) => `${px}px ${cssVar("--mono")}`;
   // grid
-  ctx.strokeStyle = cssVar("--line"); ctx.lineWidth = 1;
-  const step = niceStep(r / 2);
-  for (let v = -Math.floor(r / step) * step; v <= r; v += step) { ctx.beginPath(); ctx.moveTo(X(v), 0); ctx.lineTo(X(v), h); ctx.moveTo(0, Y(v)); ctx.lineTo(w, Y(v)); ctx.stroke(); }
+  if (S.demo && sim) { const og = sim.origin || [0, 0]; drawFieldMap(ctx, X, Y, sc, og[0], og[1], 0.45); }
+  const step = mapGrid(ctx, w, h, ax);
   ctx.fillStyle = cssVar("--muted"); ctx.font = font(11); ctx.textAlign = "left";
   if (!compact) ctx.fillText(`grid ${step} m · north up · centre = take-off point · the dongle is found in flight`, 6, 14);
   drawRunway(ctx, X, Y, compact);
@@ -372,6 +371,7 @@ function drawNavMap(cv, compact) {
     ctx.strokeStyle = cssVar("--muted"); ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]); ctx.beginPath();
     tr.track.forEach(([a, b], i) => (i ? ctx.lineTo(X(b), Y(a)) : ctx.moveTo(X(b), Y(a)))); ctx.stroke(); ctx.setLineDash([]);
   }
+  drawGlide(ctx, X, Y, compact);
   // the navigation's own track and estimate
   ctx.strokeStyle = COLORS.a; ctx.lineWidth = 2; ctx.beginPath();
   NAVM.path.forEach(([a, b], i) => (i ? ctx.lineTo(X(b), Y(a)) : ctx.moveTo(X(b), Y(a)))); ctx.stroke();
@@ -412,6 +412,7 @@ function drawNavMap(cv, compact) {
     const items = [[COLORS.a, "estimate (±uncertainty)", false], [COLORS.c, "FTM range (round the dongle; thin: round the plane)", false],
       [COLORS.b, "signal-strength range (band: round the plane; dashed: at least this far)", true],
       [COLORS.d, "dongle: estimate · candidates · ground ring · bearing (dashed while finding)", false]];
+    if (glideMsg()) items.push(["#ff8f3f", "glide range, motor off · path to the landing", true]);
     if (tr) items.push([cssVar("--muted"), "true track · true dongle ▵ (simulator)", true]);
     ctx.font = font(11); let y = h - 8 - 15 * (items.length - 1);
     for (const [col, label, dash] of items) {

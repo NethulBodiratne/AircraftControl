@@ -9,7 +9,7 @@
 "use strict";
 globalThis.window = globalThis;
 const fs = require("fs"), vm = require("vm"), path = require("path"), ROOT = path.join(__dirname, "..", "ground/web/static");
-for (const f of ["sim/fc_wasm.js", "sim/aircraft.js", "sim/protocol.js", "sim/fdm.js", "sim/deadreckon.js", "sim/browsersim.js", "sim/camsim.js", "runway.js"])
+for (const f of ["sim/fc_wasm.js", "sim/aircraft.js", "sim/protocol.js", "sim/fdm.js", "sim/deadreckon.js", "sim/field.js", "sim/browsersim.js", "sim/camsim.js", "runway.js"])
   vm.runInThisContext(fs.readFileSync(path.join(ROOT, f), "utf8"), { filename: f });
 const F = RunwayFinder, SEED = +(process.env.SEED || 1), D2R = Math.PI / 180;
 function seedRandom(n) {  // mulberry32
@@ -54,7 +54,7 @@ async function day(n, o) {
   const last = {}, evts = []; let crash = null, lines = 0;
   const ses = new F.Session({ land: o.land, confirm: !!o.confirm });
   const sim = await BrowserSim.create((l) => { const [t, d] = Protocol.parseLine(l); last[t] = d; if (t === "EVT") evts.push(d.text); else if (t !== "console") ses.telemetry(t, d); lines++; }, (e) => { crash = e.text; });
-  sim.setOptions({ batteryMah: 2200,   // enough for circling and two go-arounds
+  sim.setOptions({ obstacles: o.field || "field", fieldSeed: o.seed || 1, batteryMah: 2200,   // enough for circling and two go-arounds
     wind: o.wind || 0, windDir: o.windDir || 0, turbulence: 0.3 });
   const cam = { hfov: 90, dPitch: 0.012, dYaw: -0.01, dRoll: 0.01 }, strip = { ...CamSim.STRIP, look: o.look || "asphalt" };
   let i = 0; const out = [];
@@ -63,7 +63,7 @@ async function day(n, o) {
       sim.advance(0.05);
       if (i % 10 === 0) sim.rx(Protocol.heartbeat(i));
       const air = last.SYS && last.SYS.airborne;
-      if (o.video !== false && i % (air ? 6 : 20) === 0) ses.picture(Math.floor(sim.t * 1000), CamSim.render(sim.ac, sim.obstacles(), air ? 160 : 320, air ? 90 : 180, cam, strip, 0.7 + 0.6 * Math.random()));
+      if (o.video !== false && i % (air ? 6 : 20) === 0) ses.picture(Math.floor(sim.t * 1000), CamSim.render(sim.ac, sim.obstacles(), air ? 160 : 320, air ? 90 : 180, cam, strip, 0.7 + 0.6 * Math.random(), 4, sim.field));
       ses.step(1e9);
       const c = ses.command(); if (c) { sim.rx(Protocol.command(c)); }
       if (each && each()) return;

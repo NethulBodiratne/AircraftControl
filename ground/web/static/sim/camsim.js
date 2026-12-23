@@ -29,27 +29,59 @@
     return mark && px < 1 ? 225 : 78 + 0.25 * (g - 105);
   }
   const skyline = (az) => 0.012 + 0.05 * vnoise(az * 9 + 40, 3) + 0.03 * vnoise(az * 31 + 11, 7);   // rad above the horizon: trees about 250 m away
-  // cam: {hfov deg, dPitch, dYaw, dRoll: mounting errors, rad}. ex: exposure gain
-  function render(ac, obstacles, w, h, cam, strip, ex = 1, noise = 4) {
-    const out = new Float32Array(w * h), f = (w / 2) / Math.tan(cam.hfov / 2 * D2R), pos = ac.pos, hgt = Math.max(0.25, -pos[2] + 0.1);
+  // cam: {hfov deg, dPitch, dYaw, dRoll: mounting errors, rad}. ex: exposure
+  // gain. world: a field (field.js) with its hills, roads, water, crops and
+  // hedges; without it a flat meadow with the strip and the obstacles given.
+  const SHADE = { road: 92, path: 128, water: 62 };
+  function render(ac, obstacles, w, h, cam, strip, ex = 1, noise = 4, world = null) {
+    const out = new Float32Array(w * h), f = (w / 2) / Math.tan(cam.hfov / 2 * D2R), pos = ac.pos, zg = world ? world.height(pos[0], pos[1]) : 0;
+    const eye = Math.max(zg + 0.25, -pos[2] + 0.1), hgt = eye;
     const qm = FDM.qFromEuler(cam.dRoll || 0, cam.dPitch || 0, cam.dYaw || 0);
     const R = [0, 1, 2].map((i) => { const v = [0, 0, 0]; v[i] = 1; return FDM.qRot(ac.q, FDM.qRot(qm, v)); });   // camera axes in NED
-    const obs = obstacles.map((o) => ({ ...o, dn: o.n - pos[0], de: o.e - pos[1] })).map((o) => ({ ...o, d: Math.hypot(o.dn, o.de), az: Math.atan2(o.de, o.dn) })).filter((o) => o.d > o.r + 1).sort((a, b) => a.d - b.d);
+    const psi = Math.atan2(R[0][1], R[0][0]), seen = (dn, de, r) => { let a = Math.atan2(de, dn) - psi; a -= 2 * Math.PI * Math.round(a / (2 * Math.PI)); return Math.abs(a) < 1.25 || Math.hypot(dn, de) < r + 6; };
+    const obs = obstacles.filter((o) => o.cls !== "hedge" && o.cls !== "fence").map((o) => ({ ...o, z: o.z || 0, dn: o.n - pos[0], de: o.e - pos[1] })).map((o) => ({ ...o, d: Math.hypot(o.dn, o.de), az: Math.atan2(o.de, o.dn) }))
+      .filter((o) => o.d > o.r + 1 && o.d < 600 && o.r / o.d * f > 0.15 && seen(o.dn, o.de, o.r)).sort((a, b) => a.d - b.d);
+    const walls = world ? world.walls.map((q) => ({ ...q, a: q.n1 - pos[0], b: q.e1 - pos[1], c: q.n2 - q.n1, d: q.e2 - q.e1, z: world.height((q.n1 + q.n2) / 2, (q.e1 + q.e2) / 2) })).filter((q) => Math.hypot(q.a + q.c / 2, q.b + q.d / 2) < 260) : [];
+    const hilly = world && world.h, rough = world && (world.roads.length || world.patches.length);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       const cy = (x + 0.5 - w / 2) / f, cz = (y + 0.5 - h / 2) / f;
       const vn = R[0][0] + cy * R[1][0] + cz * R[2][0], ve = R[0][1] + cy * R[1][1] + cz * R[2][1], vd = R[0][2] + cy * R[1][2] + cz * R[2][2];
-      const hor = Math.hypot(vn, ve), el = -vd / hor, az = Math.atan2(ve, vn);
-      let v = null;
+      const hor = Math.hypot(vn, ve), el = -vd / hor, az = Math.atan2(ve, vn), un = vn / hor, ue = ve / hor;
+      let v = null, t = el < -0.002 ? (eye - (hilly ? zg : 0)) / -el : Infinity;
+      if (hilly && el < 0.2) {                                // where the ray meets the ground: step out, then close in
+        let a = 0; t = Infinity;
+        for (let s = Math.max(4, (eye - zg) * 0.7); s < 520; s *= 1.16) { if (eye + el * s < world.height(pos[0] + un * s, pos[1] + ue * s)) { let b = s; for (let k = 0; k < 5; k++) { const m = (a + b) / 2; if (eye + el * m < world.height(pos[0] + un * m, pos[1] + ue * m)) b = m; else a = m; } t = b; break; } a = s; }
+      }
       for (const o of obs) {
+        if (o.d - o.r > t) break;
         let da = az - o.az; da -= 2 * Math.PI * Math.round(da / (2 * Math.PI));
-        const side = Math.abs(Math.tan(da)) * o.d; if (Math.abs(da) > 1.2 || side > o.r) continue;
-        const z = hgt + el * o.d;       // height where the ray passes it
+        if (da > 1.2 || da < -1.2) continue;
+        const side = Math.abs(Math.tan(da)) * o.d; if (side > o.r) continue;
+        const z = hgt + el * o.d - o.z;       // height where the ray passes it
         if (z < 0 || z > o.h) continue;
-        if (o.cls === "tree") { const c = (z - o.h * 0.65) / (o.h * 0.36), r = side / o.r; if (c * c + r * r > 1 && !(z < o.h * 0.4 && side < 0.3)) continue; v = 55 + 20 * vnoise(da * o.d * 1.2 + o.n, z * 1.2); } else v = 150 + 25 * (Math.floor(z / 3) % 2);
-        break;
+        if (o.cls === "tree") { const c = (z - o.h * 0.65) / (o.h * 0.36), r = side / o.r; if (c * c + r * r > 1 && !(z < o.h * 0.4 && side < 0.3)) continue; v = 55 + 20 * vnoise(da * o.d * 1.2 + o.n, z * 1.2); }
+        else if (o.cls === "tower") { if (side > (z > o.h * 0.72 ? 0.32 : 0.09)) continue; v = z > o.h * 0.72 ? 205 : 120; }
+        else if (o.cls === "pole") v = 70;
+        else v = 140 + 60 * (o.shade || 0.2) + 25 * (Math.floor(z / 3) % 2);
+        t = Math.min(t, o.d); break;
+      }
+      for (const q of walls) {                                // hedges and fences
+        const det = un * q.d - ue * q.c; if (Math.abs(det) < 1e-6) continue;
+        const s = (q.a * q.d - q.b * q.c) / det, u = (q.a * ue - q.b * un) / det; if (s < 1 || s > t || u < 0 || u > 1) continue;
+        const z = eye + el * s - q.z; if (z < 0 || z > q.h || (q.cls === "fence" && Math.floor(z * 5) % 2)) continue;
+        v = q.cls === "fence" ? 150 : 60 + 18 * vnoise(u * 40, z * 3); t = s;
       }
       if (v === null) {
-        if (el < -0.002) { const t = hgt / -el; v = t > 400 ? 98 : ground(pos[0] + vn / hor * t, pos[1] + ve / hor * t, t * t / hgt / f, strip); }
+        if (t < 520) {
+          const n = pos[0] + un * t, e = pos[1] + ue * t, px = t * t / Math.max(0.3, eye - zg) / f;
+          v = t > 400 ? 98 : ground(n, e, px, strip);
+          if (rough) {
+            const k = world.kind(n, e);
+            if (SHADE[k]) v = SHADE[k] + 0.3 * (v - 105) + (k === "water" ? 30 * Math.max(0, 0.3 + el) : 0);
+            else if (k === "crop") { const p = world.patches.find((c) => c.kind === "crop" && Math.hypot(n - c.n, e - c.e) < Math.hypot(c.rn, c.re)); if (p) v += p.shade + (p.rows ? 9 * Math.min(1, p.rows / (2 * px + 0.01)) * Math.sin(((e - p.e) * Math.cos(p.rot) - (n - p.n) * Math.sin(p.rot)) * 6.283 / p.rows) : 0); }
+          }
+          if (hilly) { const g = world.slope(n, e); v *= 1 + 0.9 * (0.6 * g.n - 0.8 * g.e); }        // slopes facing the light are brighter
+        } else if (!hilly && el < -0.002) v = 98;
         else v = el < skyline(Math.atan2(pos[1] + 250 * ve / hor, pos[0] + 250 * vn / hor)) ? 62 + 14 * vnoise(az * 60, el * 200) : 190 + 40 * Math.min(1, el);
       }
       out[y * w + x] = Math.max(0, Math.min(255, v * ex + noise * FDM.gauss()));

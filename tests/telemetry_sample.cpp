@@ -106,6 +106,7 @@ int main() {
   rw.src = 2; rw.known = 1; rw.ok = 1; rw.stage = 4; rw.n = -41.6f; rw.e = 12.3f; rw.hdg = -0.5f; rw.off = 1.4f; rw.togo = 88.0f;
   tlm::encodeRwy(buf, sizeof(buf), st, rw); fputs(buf, stdout);
   fc::FlightController gfc;
+  gfc.begin();
   tlm::encodeGld(buf, sizeof(buf), st, gfc); fputs(buf, stdout);
   tlm::RngInfo rg;
   memset(&rg, 0, sizeof(rg));

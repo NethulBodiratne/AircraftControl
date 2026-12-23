@@ -151,6 +151,31 @@ function pushH(key, v, t) {
   const a = H[key] || (H[key] = new Ring());
   a.push(t, v);
   a.dropBefore(t - HISTORY_S);
+  const f = FLIGHTS.now; if (!f) return;                  // highest and lowest of this flight
+  const x = f.ext[key]; if (!x) f.ext[key] = [v, v]; else { if (v < x[0]) x[0] = v; if (v > x[1]) x[1] = v; }
+}
+// Every flight since the page was opened (armed to disarmed), with the lowest
+// and highest value of everything that is drawn.
+const FLIGHTS = { list: [], now: null, show: -1 };        // show: index, -1 = the newest
+function flightsUpdate(armed) {
+  if (armed && !FLIGHTS.now) { FLIGHTS.now = { no: FLIGHTS.list.length + 1, ext: {} }; FLIGHTS.list.push(FLIGHTS.now); FLIGHTS.show = -1; if (FLIGHTS.list.length > 50) FLIGHTS.list.shift(); }
+  if (!armed) FLIGHTS.now = null;
+}
+function flightShown() { const L = FLIGHTS.list; return L[FLIGHTS.show < 0 ? L.length - 1 : Math.min(FLIGHTS.show, L.length - 1)] || null; }
+function flightStep(d) { const L = FLIGHTS.list, i = (FLIGHTS.show < 0 ? L.length - 1 : FLIGHTS.show) + d; FLIGHTS.show = i >= L.length - 1 ? -1 : Math.max(0, i); }
+// Under each graph: lowest and highest of the flight shown
+function chartExtremes(el, def) {
+  let box = el.nextElementSibling;
+  if (!box || !box.classList.contains("chart-ext")) {
+    box = document.createElement("div"); box.className = "chart-ext"; el.after(box);
+    box.onclick = (e) => { const b = e.target.closest("[data-fl]"); if (b) flightStep(+b.dataset.fl); };
+  }
+  const f = flightShown(), L = FLIGHTS.list, i = f ? L.indexOf(f) : 0, u = def.unit === "°" ? "°" : def.unit ? " " + def.unit : "";
+  const fmtX = (v) => { const a = Math.abs(v); return (a >= 1000 ? v.toFixed(0) : a >= 100 ? v.toFixed(1) : v.toFixed(a >= 10 ? 1 : 2)); };
+  const rows = f ? def.s.filter(([k, , , dash]) => f.ext[k]).map(([k, label, col]) => `<span><i style="background:${col}"></i>${label} <b>min ${fmtX(f.ext[k][0])}${u}</b> <b>max ${fmtX(f.ext[k][1])}${u}</b></span>`).join("") : "";
+  const html = !f ? `<span class="muted">min and max of each flight appear here once armed</span>`
+    : `<span class="fl"><button data-fl="-1" title="Earlier flight" ${i <= 0 ? "disabled" : ""}>‹</button>Flight ${f.no}${f === FLIGHTS.now ? " (now)" : ""}<button data-fl="1" title="Later flight" ${i >= L.length - 1 ? "disabled" : ""}>›</button></span>${rows || `<span class="muted">nothing recorded</span>`}`;
+  if (box.innerHTML !== html && !box.matches(":active")) box.innerHTML = html;
 }
 
 // ===========================================================================
@@ -204,6 +229,7 @@ function airspeedAvailable() {
 // ===========================================================================
 function onState(st) {
   rwyFeed(st);
+  { const y = st.msgs && st.msgs.SYS; if (y) flightsUpdate(!!y.armed); }
   S.msgs = st.msgs || {};
   S.age = st.age || {};
   S.link = st.link || {};
@@ -436,7 +462,7 @@ async function startSim() {
   closeModal();
   try { sim = await BrowserSim.create(simLine, (e) => { S.simCrash = e.text; consoleLine("SIM: " + e.text, "bad"); }); }
   catch (e) { S.demo = false; toast("Could not start the simulator: " + e.message); return; }
-  S.simCrash = null;
+  S.simCrash = null; fieldInit();
   Object.keys(local.latest).forEach((k) => delete local.latest[k]);
   $("#demo-pill").classList.remove("hidden");
   $("#btn-sim").classList.remove("hidden");
@@ -1040,7 +1066,7 @@ function renderDev() {
 
   const panel = $(".panel.on"); if (!panel) return;
   // charts in the visible panel only
-  $$(".chart[data-chart]", panel).forEach((el) => drawChart(el, CHARTS[el.dataset.chart]));
+  $$(".chart[data-chart]", panel).forEach((el) => { drawChart(el, CHARTS[el.dataset.chart]); chartExtremes(el, CHARTS[el.dataset.chart]); });
   const mi = motorInfo();
   switch (curTab) {
     case "overview":
@@ -1081,6 +1107,7 @@ function renderDev() {
         ["Barometer healthy", sen ? (sen.baro_ok ? "yes" : "NO") : "—"]]));
       break;
     case "range":
+      setText("range-type", rangeName());
       setText("range-kv", kv([["Distance (slant)", fmt(alt && alt.range_m, 2, "m")], ["Reading valid", alt ? (alt.range_valid ? "yes" : "no (out of range or tilted)") : "—"],
         ["Device healthy", sen ? (sen.range_ok ? "yes" : "no / not fitted") : "—"], ["AGL used by autopilot", fmt(alt && alt.agl, 2, "m")]]));
       break;
@@ -1167,6 +1194,8 @@ function renderTakeoff() {
   const len = $("#rwy-len"); if (len && document.activeElement !== len && !len.dataset.touched) len.value = k.runway;
 }
 function fmtP(v, d, unit) { return v == null ? "—" : (+v).toFixed(d) + unit; }
+// Which rangefinder: the simulator's choice, else the fitted one (hardware.md)
+function rangeName() { return S.demo && sim && sim.opts.rangeType === "tfluna" ? "TF-Luna lidar" : "VL53L1X time of flight"; }
 function paramValue(name) { return S.params && S.params[name] ? S.params[name].value : null; }
 
 // Redundant sensors: which one flies, health, cross-checks, compass procedures.
@@ -1270,10 +1299,8 @@ function drawMap() {
   if (S.demo && sim && !mapTrack.length) { drawTruthMap(ctx, w, h); return; }
   if (!mapTrack.length) { ctx.fillStyle = cssVar("--muted"); ctx.font = "13px " + cssVar("--sans"); ctx.textAlign = "center"; ctx.fillText("No GPS position yet", w / 2, h / 2); return; }
   let r = 30; for (const [n, e] of mapTrack) r = Math.max(r, Math.abs(n) * 1.15, Math.abs(e) * 1.15);
-  const sc = Math.min(w, h) / 2 / r, X = (e) => w / 2 + e * sc, Y = (n) => h / 2 - n * sc;
-  ctx.strokeStyle = cssVar("--line"); ctx.lineWidth = 1; ctx.font = "11px " + cssVar("--mono"); ctx.fillStyle = cssVar("--muted");
-  const st = niceStep(r / 2);
-  for (let v = -Math.floor(r / st) * st; v <= r; v += st) { ctx.beginPath(); ctx.moveTo(X(v), 0); ctx.lineTo(X(v), h); ctx.moveTo(0, Y(v)); ctx.lineTo(w, Y(v)); ctx.stroke(); }
+  const ax = mapAxes(ctx.canvas, w, h, r), { sc, X, Y } = ax, st = mapGrid(ctx, w, h, ax);
+  ctx.font = "11px " + cssVar("--mono"); ctx.fillStyle = cssVar("--muted");
   ctx.fillText(`grid ${st} m · N up`, 6, 14);
   paintRunway(ctx, X, Y, takeoffHeading(mapTrack));
   ctx.strokeStyle = COLORS.a; ctx.lineWidth = 2; ctx.beginPath();
@@ -1285,18 +1312,16 @@ function drawMap() {
 }
 // Simulator only: the true track (the real plane cannot know this without GPS)
 function drawTruthMap(ctx, w, h) {
-  const tr = sim.track, obs = sim.obstacles(), t = sim.truth();
+  const tr = sim.track, t = sim.truth();
   let r = 60; for (const [n, e] of tr) r = Math.max(r, Math.abs(n) * 1.15, Math.abs(e) * 1.15);
-  const sc = Math.min(w, h) / 2 / r, X = (e) => w / 2 + e * sc, Y = (n) => h / 2 - n * sc;
-  ctx.strokeStyle = cssVar("--line"); ctx.lineWidth = 1;
-  const st = niceStep(r / 2);
-  for (let v = -Math.floor(r / st) * st; v <= r; v += st) { ctx.beginPath(); ctx.moveTo(X(v), 0); ctx.lineTo(X(v), h); ctx.moveTo(0, Y(v)); ctx.lineTo(w, Y(v)); ctx.stroke(); }
+  const ax = mapAxes(ctx.canvas, w, h, r), { sc, X, Y } = ax, og = sim.origin || [0, 0];
+  drawFieldMap(ctx, X, Y, sc, 0, 0, 0.9);
+  const st = mapGrid(ctx, w, h, ax);
   ctx.fillStyle = cssVar("--muted"); ctx.font = "11px " + cssVar("--mono");
   ctx.fillText(`SIMULATOR TRUTH (no GPS on the plane) · grid ${st} m · north up`, 6, 14);
   paintRunway(ctx, X, Y);
-  for (const o of obs) { ctx.fillStyle = o.cls === "tree" ? "#3fb950" : "#8b98a8"; ctx.beginPath(); ctx.arc(X(o.e), Y(o.n), Math.max(4, o.r * sc), 0, 7); ctx.fill(); }
   ctx.strokeStyle = COLORS.a; ctx.lineWidth = 2; ctx.setLineDash([4, 3]); ctx.beginPath();
-  tr.forEach(([n, e], i) => (i ? ctx.lineTo(X(e), Y(n)) : ctx.moveTo(X(e), Y(n)))); ctx.stroke(); ctx.setLineDash([]);
+  tr.forEach(([n, e], i) => (i ? ctx.lineTo(X(e + og[1]), Y(n + og[0])) : ctx.moveTo(X(e + og[1]), Y(n + og[0])))); ctx.stroke(); ctx.setLineDash([]);
   ctx.fillStyle = "#ffd33d"; ctx.save(); ctx.translate(X(t.pos[1]), Y(t.pos[0])); ctx.rotate(t.yaw * Math.PI / 180);
   ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(7, 8); ctx.lineTo(0, 4); ctx.lineTo(-7, 8); ctx.closePath(); ctx.fill(); ctx.restore();
   ctx.fillStyle = COLORS.c; ctx.fillRect(X(0) - 3, Y(0) - 3, 6, 6);
@@ -1553,6 +1578,82 @@ const RUNWAY = {
     return out;
   },
 };
+// The simulated field in perspective, far things first: ground in tiles (with
+// its hills), roads, water, crops, the runway, then what stands on it.
+function drawSimWorld(ctx, w, h, f, P) {
+  const F = sim.field, q = sim.ac.q, pos = sim.ac.pos, list = [], cam = FDM.qRot(q, [1, 0, 0]), hilly = !!F.h;
+  const H = (n, e) => F.height(n, e);
+  // A flat polygon on the ground, cut at 0.3 m in front of the camera
+  const poly = (pts, fill, lift = 0) => {
+    const c = pts.map(([n, e, z]) => FDM.qRotT(q, [n - pos[0], e - pos[1], -(z ?? H(n, e)) - lift - pos[2]])), out = [];
+    for (let i = 0; i < c.length; i++) {
+      const a = c[i], b = c[(i + 1) % c.length], ina = a[0] >= 0.3, inb = b[0] >= 0.3;
+      if (ina) out.push(a);
+      if (ina !== inb) { const t = (0.3 - a[0]) / (b[0] - a[0]); out.push([0.3, a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])]); }
+    }
+    if (out.length < 3) return;
+    ctx.fillStyle = fill; ctx.beginPath(); out.forEach((p, i) => { const x = w / 2 + f * p[1] / p[0], y = h / 2 + f * p[2] / p[0]; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.closePath(); ctx.fill();
+  };
+  const ahead = (n, e, r) => { const dn = n - pos[0], de = e - pos[1], d = Math.hypot(dn, de); return d < r + 15 || (dn * cam[0] + de * cam[1]) > d * 0.3 - r; };
+  const S0 = 20, REACH = hilly ? 260 : 200, cn = Math.round(pos[0] / S0) * S0, ce = Math.round(pos[1] / S0) * S0;
+  for (let i = -REACH; i <= REACH; i += S0) for (let j = -REACH; j <= REACH; j += S0) {
+    const n = cn + i, e = ce + j; if (!ahead(n, e, S0)) continue;
+    const g = F.slope(n, e), light = 1 + 1.3 * (0.6 * g.n - 0.8 * g.e) + ((((n / S0) ^ (e / S0)) & 1) ? 0.03 : -0.03), c = (v) => Math.round(Math.max(0, Math.min(255, v * light)));
+    list.push([Math.hypot(n - pos[0], e - pos[1]) + 14, () => poly([[n - 10.3, e - 10.3], [n + 10.3, e - 10.3], [n + 10.3, e + 10.3], [n - 10.3, e + 10.3]], `rgb(${c(104)},${c(142)},${c(78)})`)]);
+  }
+  for (const p of F.patches) {
+    if (Math.hypot(p.n - pos[0], p.e - pos[1]) > 420) continue;
+    const co = Math.cos(p.rot || 0), si = Math.sin(p.rot || 0), at = (x, y) => [p.n + x * co - y * si, p.e + x * si + y * co];
+    if (p.kind === "pond") { const pts = Array.from({ length: 20 }, (_, i) => at(p.rn * Math.cos(i * 0.314), p.re * Math.sin(i * 0.314))); list.push([Math.max(0, Math.hypot(p.n - pos[0], p.e - pos[1]) - p.rn), () => poly(pts.map((q) => [q[0], q[1], (p.z || 0) + 0.05]), "#4d7fa8")]); continue; }
+    const k = 4, col = p.shade > 8 ? "#c9b458" : p.shade > -4 ? "#7fa04a" : "#8a6a45";
+    for (let a = 0; a < k; a++) for (let b = 0; b < k; b++) { const x0 = -p.rn + 2 * p.rn * a / k, x1 = x0 + 2 * p.rn / k, y0 = -p.re + 2 * p.re * b / k, y1 = y0 + 2 * p.re / k, m = at((x0 + x1) / 2, (y0 + y1) / 2); if (!ahead(m[0], m[1], p.rn / 2)) continue; list.push([Math.hypot(m[0] - pos[0], m[1] - pos[1]) - 1, () => poly([at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)], col, 0.04)]); }
+  }
+  for (const r of F.roads) {
+    const L = Math.hypot(r.n2 - r.n1, r.e2 - r.e1), k = Math.max(1, Math.ceil(L / 25)), un = (r.n2 - r.n1) / L, ue = (r.e2 - r.e1) / L;
+    for (let i = 0; i < k; i++) { const a = L * i / k, b = L * (i + 1) / k, n = r.n1 + un * (a + b) / 2, e = r.e1 + ue * (a + b) / 2, d = Math.hypot(n - pos[0], e - pos[1]); if (d > 330 || !ahead(n, e, 15)) continue; const c = (s, y) => [r.n1 + un * s - ue * y, r.e1 + ue * s + un * y]; list.push([d - 2, () => poly([c(a, -r.w / 2), c(b, -r.w / 2), c(b, r.w / 2), c(a, r.w / 2)], r.kind === "road" ? "#6b6d70" : "#b7a078", 0.06)]); }
+  }
+  // the runway lies flat: all of it at the distance of its nearest point
+  const rn = Math.max(RUNWAY.n0, Math.min(RUNWAY.n1, pos[0]));
+  const strip = { asphalt: "#5d5f61", concrete: "#a5a6a2", short: "#7fa25c", long: "#7c9a4c" }[sim.opts.runwaySurface] || "#5d5f61";
+  list.push([Math.max(0, Math.hypot(rn - pos[0], pos[1]) - RUNWAY.half - 4), () => { RUNWAY.paint().forEach((r, i) => poly(r.pts, i ? r.fill : strip, 0.05)); }]);
+  for (const o of F.walls) {
+    const d = Math.hypot((o.n1 + o.n2) / 2 - pos[0], (o.e1 + o.e2) / 2 - pos[1]); if (d > 300) continue;
+    const z1 = H(o.n1, o.e1), z2 = H(o.n2, o.e2);
+    if (o.cls === "hedge") list.push([d, () => poly([[o.n1, o.e1, z1], [o.n2, o.e2, z2], [o.n2, o.e2, z2 + o.h], [o.n1, o.e1, z1 + o.h]], "#3f6b32")]);
+    else list.push([d, () => { for (const z of [0.45, 0.95]) poly([[o.n1, o.e1, z1 + z], [o.n2, o.e2, z2 + z], [o.n2, o.e2, z2 + z + 0.13], [o.n1, o.e1, z1 + z + 0.13]], "#8a6f4d"); }]);
+  }
+  const things = F.objects.concat(sim.opts.fitDongle && sim.opts.obstacles !== "none" ? [sim.tower()] : []);
+  for (const o of things) {
+    const d = Math.hypot(o.n - pos[0], o.e - pos[1]), z = o.z || 0; if (d > 550 || !ahead(o.n, o.e, o.r)) continue;
+    list.push([d, () => {
+      const base = P(o.n, o.e, -z), crown = P(o.n, o.e, -z - o.h * 0.68), top = P(o.n, o.e, -z - o.h);
+      if (!base || !crown || !top) return;
+      if (o.cls === "tree") {
+        const tt = P(o.n, o.e, -z - o.h * 0.45) || crown;
+        ctx.strokeStyle = "#5b3a1e"; ctx.lineWidth = Math.max(1, f * 0.4 / base[2]); ctx.beginPath(); ctx.moveTo(base[0], base[1]); ctx.lineTo(tt[0], tt[1]); ctx.stroke();
+        const rad = f * o.r / crown[2], ry = f * o.h * 0.33 / crown[2];
+        ctx.fillStyle = "#2f6b2a"; ctx.beginPath(); ctx.ellipse(crown[0], crown[1], Math.max(1, rad), Math.max(1, ry), 0, 0, 7); ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,.08)"; ctx.beginPath(); ctx.ellipse(crown[0] - rad * 0.3, crown[1] - ry * 0.3, Math.max(1, rad * 0.5), Math.max(1, ry * 0.5), 0, 0, 7); ctx.fill();
+      } else if (o.cls === "pole") {
+        ctx.strokeStyle = "#6a5a48"; ctx.lineWidth = Math.max(1, f * 0.25 / base[2]); ctx.beginPath(); ctx.moveTo(base[0], base[1]); ctx.lineTo(top[0], top[1]); ctx.stroke();
+      } else if (o.cls === "tower") {                        // the dongle: a 2 m control tower with a small dish
+        const at = (hh) => P(o.n, o.e, -z - hh), cab = at(1.45), roof = at(1.75), k = f / base[2]; if (!cab || !roof) return;
+        const upx = roof[0] - base[0], upy = roof[1] - base[1], L = Math.hypot(upx, upy) || 1, sx = -upy / L * k, sy = upx / L * k;
+        const quad = (a, b, r1, r2, col) => { ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(a[0] - sx * r1, a[1] - sy * r1); ctx.lineTo(a[0] + sx * r1, a[1] + sy * r1); ctx.lineTo(b[0] + sx * r2, b[1] + sy * r2); ctx.lineTo(b[0] - sx * r2, b[1] - sy * r2); ctx.closePath(); ctx.fill(); };
+        quad(base, cab, 0.16, 0.12, "#d9dde2"); quad(cab, roof, 0.3, 0.36, "#5fb0d9"); quad(roof, at(1.82) || roof, 0.4, 0.34, "#c0392b");
+        ctx.strokeStyle = "#e8ecf0"; ctx.lineWidth = Math.max(1, 0.05 * k); ctx.beginPath(); ctx.moveTo(roof[0], roof[1]); ctx.lineTo(top[0], top[1]); ctx.stroke();
+        ctx.fillStyle = "#f2f4f6"; ctx.beginPath(); ctx.arc(top[0], top[1], Math.max(1, 0.14 * k), 0, 7); ctx.fill();
+      } else {
+        const pts = []; for (const dn of [-o.r, o.r]) for (const de of [-o.r * 0.8, o.r * 0.8]) for (const dd of [0, -o.h]) { const p = P(o.n + dn, o.e + de, dd - z); if (p) pts.push(p); }
+        if (pts.length < 8) return;
+        const hl = hull(pts.map((p) => [p[0], p[1]])), g = o.shade == null ? 0.4 : o.shade;
+        ctx.fillStyle = `hsl(${20 + 25 * g},${18 + 14 * g}%,${50 + 18 * g}%)`; ctx.beginPath(); hl.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = "#6b625a"; ctx.lineWidth = 1; ctx.stroke();
+      }
+    }]);
+  }
+  list.sort((a, b) => b[0] - a[0]); for (const x of list) x[1]();
+}
 function drawDemoCamera(cv) {
   const ctx = cv.getContext("2d"), w = cv.width, h = cv.height;
   if (!sim) return;
@@ -1569,55 +1670,7 @@ function drawDemoCamera(cv) {
   const gr = ctx.createLinearGradient(0, 0, 0, h * 1.5); gr.addColorStop(0, "#8aa36f"); gr.addColorStop(1, "#4d7a35");
   ctx.fillStyle = gr; ctx.fillRect(-w * 2, 0, w * 4, h * 3);
   ctx.restore();
-  // ground grid every 25 m around the plane
-  ctx.strokeStyle = "rgba(40,70,25,.35)"; ctx.lineWidth = 1;
-  const gn = Math.round(pos[0] / 25) * 25, ge = Math.round(pos[1] / 25) * 25;
-  for (let k = -12; k <= 12; k++) for (const along of [0, 1]) {
-    ctx.beginPath(); let pen = false;
-    for (let m = -300; m <= 300; m += 10) {
-      const n = along ? gn + k * 25 : gn + m, e = along ? ge + m : ge + k * 25;
-      const p = P(n, e, 0);
-      if (!p) { pen = false; continue; }
-      if (pen) ctx.lineTo(p[0], p[1]); else { ctx.moveTo(p[0], p[1]); pen = true; }
-    }
-    ctx.stroke();
-  }
-  // runway (take-off point, heading north): clipped at the camera so it
-  // still shows while the plane is standing on it
-  const toCam = (n, e) => FDM.qRotT(q, [n - pos[0], e - pos[1], -pos[2]]);
-  const quad = (pts, fill) => {
-    let poly = pts.map(([n, e]) => toCam(n, e)), out = [];
-    for (let i = 0; i < poly.length; i++) {       // keep the part at least 0.3 m in front
-      const a = poly[i], b = poly[(i + 1) % poly.length], ina = a[0] >= 0.3, inb = b[0] >= 0.3;
-      if (ina) out.push(a);
-      if (ina !== inb) { const t = (0.3 - a[0]) / (b[0] - a[0]); out.push([0.3, a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])]); }
-    }
-    if (out.length < 3) return;
-    ctx.fillStyle = fill; ctx.beginPath();
-    out.forEach((c, i) => { const x = w / 2 + f * c[1] / c[0], y = h / 2 + f * c[2] / c[0]; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
-    ctx.closePath(); ctx.fill();
-  };
-  for (const r of RUNWAY.paint()) quad(r.pts, r.fill);
-  // obstacles, far to near
-  const obs = sim.obstacles().map((o) => ({ ...o, d: Math.hypot(o.n - pos[0], o.e - pos[1]) })).sort((a, b) => b.d - a.d);
-  for (const o of obs) {
-    if (o.cls === "tree") {
-      const base = P(o.n, o.e, 0), topT = P(o.n, o.e, -o.h * 0.45), crown = P(o.n, o.e, -o.h * 0.68);
-      if (!base || !topT || !crown) continue;
-      ctx.strokeStyle = "#5b3a1e"; ctx.lineWidth = Math.max(1, f * 0.4 / base[2]);
-      ctx.beginPath(); ctx.moveTo(base[0], base[1]); ctx.lineTo(topT[0], topT[1]); ctx.stroke();
-      const rad = f * o.r / crown[2], ry = f * o.h * 0.33 / crown[2];
-      ctx.fillStyle = "#2f6b2a"; ctx.beginPath(); ctx.ellipse(crown[0], crown[1], Math.max(1, rad), Math.max(1, ry), 0, 0, 7); ctx.fill();
-      ctx.fillStyle = "rgba(255,255,255,.08)"; ctx.beginPath(); ctx.ellipse(crown[0] - rad * 0.3, crown[1] - ry * 0.3, Math.max(1, rad * 0.5), Math.max(1, ry * 0.5), 0, 0, 7); ctx.fill();
-    } else {
-      const pts = [];
-      for (const dn of [-o.r, o.r]) for (const de of [-o.r * 0.8, o.r * 0.8]) for (const dd of [0, -o.h]) { const p = P(o.n + dn, o.e + de, dd); if (p) pts.push(p); }
-      if (pts.length < 8) continue;
-      const hl = hull(pts.map((p) => [p[0], p[1]]));
-      ctx.fillStyle = "#9a8f84"; ctx.beginPath(); hl.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); ctx.fill();
-      ctx.strokeStyle = "#6b625a"; ctx.stroke();
-    }
-  }
+  drawSimWorld(ctx, w, h, f, P);
   drawDetections(ctx, w, h);
   ctx.fillStyle = "rgba(0,0,0,.5)"; ctx.fillRect(0, h - 18, w, 18);
   ctx.fillStyle = "#fff"; ctx.font = "11px monospace";
@@ -1976,7 +2029,7 @@ function alignTables() {
 function frame() {
   if (S.demo) cmdRetry();
   try {
-    updateTrack(); updateDetections(); navUpdate(); rwyUpdate();
+    updateTrack(); updateDetections(); navUpdate(); rwyUpdate(); fieldTick();
     renderTop(); renderWarnings(); renderCamera(); renderSimPanel();
     if (S.mode === "dev" && curTab === "calibration") renderCalibration();
     if (S.mode === "dev" && curTab === "deadreckon") renderDeadReckoning();

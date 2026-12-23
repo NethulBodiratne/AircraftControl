@@ -99,13 +99,15 @@
     // which is what the plane's drifting position needs)
     constructor(cap) { this.cap = cap; this.w = new Float32Array(N * N); this.v = new Float32Array(N * N); this.n = 0; }
     // at: {n, e, h (m above ground), roll, pitch, yaw, sd (m, position error)}
-    add(img, at, hfovDeg) {
+    // skip: {n, e, r}, ground not to look at (the dongle's tower)
+    add(img, at, hfovDeg, skip) {
       if (!(at.h > 2.5) || at.h > 60 || Math.abs(at.roll) > 45 * D2R) return false;
       const A = axes(at.roll, at.pitch, at.yaw), f = focal(img, hfovDeg), R = Math.min(70, at.h / Math.tan(MIN_DEP));
       const cells = [], ratio = [], q = 1 / (1 + (at.sd || 0) ** 2 / 9), i0 = Math.max(1, Math.ceil(at.n - R + C)), i1 = Math.min(N - 2, Math.floor(at.n + R + C));
       const j0 = Math.max(1, Math.ceil(at.e - R + C)), j1 = Math.min(N - 2, Math.floor(at.e + R + C));
       for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
         const dn = i - C - at.n, de = j - C - at.e, d2 = dn * dn + de * de; if (d2 > R * R) continue;
+        if (skip && Math.abs(i - C - skip.n) < skip.r && Math.abs(j - C - skip.e) < skip.r) continue;
         const v = sample(img, A, f, dn, de, at.h); if (Number.isNaN(v)) continue;
         const k = i * N + j; cells.push(k, v, q * at.h * at.h / (d2 + at.h * at.h));
         if (this.w[k] > 0.05) ratio.push(this.v[k] / Math.max(1, v));
@@ -291,8 +293,11 @@
       }
       const n = s.airborne && this.map && a.rate < 28 ? this._navAt(t) : null, l = this.m.ALT; if (!n || !l) return;
       if (!this.parts.length || t - this.partT > PART_MS) { if (this.parts.length) this.map.join(this.parts[this.parts.length - 1]); this.parts.push(new Mosaic(1e9)); if (this.parts.length > PARTS) this.parts.shift(); this.partT = t; }
-      this.parts[this.parts.length - 1].add(img, { ...a, n: n.n, e: n.e, h: l.agl }, this.opts.hfov);
+      this.parts[this.parts.length - 1].add(img, { ...a, n: n.n, e: n.e, h: l.agl }, this.opts.hfov, this._tower());
     }
+    // The dongle may stand on a small tower. The runway is recognised without
+    // it: it can be somewhere else next time. (Known once the radio located it.)
+    _tower() { const d = this._dongle(); return d ? { n: d.n, e: d.e, r: Math.min(25, 5 + 1.5 * d.sd) } : null; }
     _dongle() { const l = this.m.LNK; return l && l.dl_st === 3 ? { n: l.dl_n, e: l.dl_e, sd: l.dl_sd } : null; }
     // Where the runway should be by the dongle alone
     _byDongle() { const d = this._dongle(), r = this.ref && this.ref.rel; return d && r && !this.isRef ? { n: d.n + r.n, e: d.e + r.e, sd: Math.hypot(d.sd, r.sd), hdg: this.ref.hdg } : null; }
@@ -354,6 +359,8 @@
       }
       if (!this.ref.rel && d && r.found) this.ref.rel = { n: r.n - d.n, e: r.e - d.e, sd: Math.hypot(d.sd, r.sd) };
       if (!this.ref.sky && r.how === "here") this.ref.sky = this.still;
+      const t = this.ref.rel, k = this.ref.sky;             // its direction from the runway, out of the skyline kept
+      if (this.isRef && k && t) { const a = wrap(Math.atan2(-t.e, -t.n) - k.yaw) / D2R / AZ, w = Math.atan2(5 + 1.5 * t.sd, Math.hypot(t.n, t.e)) / D2R / AZ; k.top = k.top.map((v, i) => (Math.abs(i - k.half - a) < w ? NaN : v)); }
     }
 
     confirm(yes = true) { this.confirmed = yes; }
@@ -362,10 +369,11 @@
     needsConfirm() { const r = this.runway(); return !!r && this.wasArmed && this.opts.land === "original" && !this._ok(r) && (r.how === "standing" || !!this._dongle()); }
     // Next console command for the plane, or null
     command() {
-      const s = this.m.SYS, w = this.m.RWY; if (!s || !this.wasArmed || this.opts.land !== "original") return null;
+      const s = this.m.SYS, w = this.m.RWY; if (!s || !this.wasArmed) return null;
+      const land = this.opts.land === "original";       // otherwise only told where it is, for a glide with the motor off
       if (/APPRCH|FLARE|ROLLOUT/.test(s.phase)) return null;   // gliding down: too late to move it
       const r = this.runway(), d = this._dongle(); if (!r) return null;
-      const ok = this._ok(r), near = r.how === "here" || r.how === "standing"; if (near ? !ok : !d) return null;
+      const ok = land && this._ok(r), near = r.how === "here" || r.how === "standing"; if (near ? !ok : !d) return null;
       const n = near ? 0 : r.n - d.n, e = near ? 0 : r.e - d.e, p = this.sent;
       const c = near ? "runway here" : `runway ${n.toFixed(1)} ${e.toFixed(1)} ${(r.hdg / D2R).toFixed(1)}${ok ? " ok" : ""}`;
       const moved = !p || p.near !== near || p.ok !== ok || Math.hypot(p.n - n, p.e - e) > 1.5;

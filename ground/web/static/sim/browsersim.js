@@ -29,18 +29,7 @@
     2: { h: [0.08, 0.05, -0.04], s: [0.98, 1.0, 1.04], c: [2.0e-3, -1.5e-3, 1.5e-3], noise: 0.003 },
   };
   const ORIGIN = [45.0, -75.0];                  // simulated field position for the GPS
-  // Obstacles: {n, e (m from the take-off point), h height, r radius / half-size, cls}
-  // Around the field: west of the runway and beyond the ends of the
-  // circuit (the circuit flies east of the runway, north -230..+320 m).
-  const FIELD = [
-    { n: 40, e: -45, h: 14, r: 4, cls: "tree" }, { n: 110, e: -60, h: 18, r: 5, cls: "tree" },
-    { n: 190, e: -50, h: 15, r: 4, cls: "tree" }, { n: -60, e: -70, h: 16, r: 5, cls: "tree" },
-    { n: -20, e: -110, h: 12, r: 9, cls: "building" }, { n: 420, e: 40, h: 18, r: 5, cls: "tree" },
-    { n: -330, e: 50, h: 10, r: 10, cls: "building" }, { n: 250, e: -90, h: 13, r: 4, cls: "tree" },
-  ];
-
-  // "On the flight path": a tall tree straight ahead on the climb-out.
-  const PATH = [{ n: 105, e: 0, h: 17, r: 4, cls: "tree" }];
+  // Obstacles, ground and surfaces: field.js
   const CAM = { hfov: 90, aspect: 16 / 9, range: 150 };  // wide-angle camera, 640x360
 
   // ---- Simulated Pi Zero running VIO (port of sim/vio_sim.py) -------------
@@ -158,7 +147,12 @@ class BrowserSim {
       this.onSimEvent = onSimEvent;  // crash etc.
       this.opts = {
         timeScale: 1, wind: 0, windDir: 270, turbulence: 0, batteryMah: 1000, cells: 3,
-        fitAirspeed: true, fitCurrent: true, fitRange: true, rangeType: "vl53l1x", fitImu2: true, fitMags: true, fitPitotBaro: true, fitGps: false, fitEsc: false, detector: true, obstacles: "field",
+        fitAirspeed: true, fitCurrent: true, fitRange: true, rangeType: "vl53l1x", fitImu2: true, fitMags: true, fitPitotBaro: true, fitGps: false, fitEsc: false, detector: true,
+        // The field (field.js): "random" with fieldSeed, a preloaded one,
+        // "none" or "path" (the simple field + a tree on the climb-out).
+        // fieldNew: a new random one never, or after every flight.
+        obstacles: "field", fieldSeed: 1, fieldNew: "session",
+        runwaySurface: "asphalt", grass: "short", wet: false,
         // Navigation hardware: the Pi running VIO, and the ESP32 dongle on the
         // laptop (link tiers, long-range mode, FTM and signal-strength ranges).
         fitPi: true, fitDongle: true, rssiP0: -30, ftmRange: 150,
@@ -256,10 +250,12 @@ class BrowserSim {
     }
     resetAircraft() {
       const o = this.opts;
+      this._field();
       this.ac = new FDM.Aircraft(o.tailWheel ? TAIL_MODEL() : window.AIRCRAFT, {
         massScale: o.massScale, cgShift: o.cgShift, ailEffect: o.ailEffect, elevEffect: o.elevEffect,
         rollAsym: o.rollAsym, wind: o.wind, windDir: o.windDir, turbulence: o.turbulence,
         batteryMah: o.batteryMah, cells: o.cells, motorFail: o.fail.motor, heading: 0,
+        ground: this.field, surface: (n, e) => this.field.surface(n, e, this.opts),
       });
       if (this.t == null) this.t = 0;
       this.origin = [0, 0];
@@ -279,8 +275,20 @@ class BrowserSim {
       this.fc.X.fc_radio_enable(this.opts.fitDongle ? 1 : 0, this.opts.ftmRange, Math.floor(Math.random() * 1e6));
       this._radioConfig();
     }
+    // Builds the field when its settings changed; true if it did
+    _field() {
+      const o = this.opts, key = [o.obstacles, o.obstacles === "random" ? o.fieldSeed : 0, o.dongleN, o.dongleE].join();
+      if (this.fieldKey === key) return false;
+      this.fieldKey = key; this.field = Fields.build(o.obstacles, o.fieldSeed, [o.dongleN, o.dongleE]);
+      if (this.ac) { this.ac.opts.ground = this.field; if (this.ac.parked && !this.ac.crashed) this.ac.pos[2] = -this.ac.restH - this.field.height(this.ac.pos[0], this.ac.pos[1]); }
+      return true;
+    }
     setOptions(p) {
       Object.assign(this.opts, p);
+      if (p.obstacles !== undefined || p.fieldSeed !== undefined || p.dongleN !== undefined || p.dongleE !== undefined) this._field();
+      if (p.runwaySurface !== undefined || p.wet !== undefined) {   // the pilot enters it for the take-off distance
+        this._param("runway_mu"); if (this.pidx.runway_mu >= 0) this.fc.X.fc_param_set_at(this.pidx.runway_mu, this.field.surface(0, 0, this.opts).roll);
+      }
       if (p.fail) this.opts.fail = Object.assign({}, this.opts.fail, p.fail);
       const o = this.opts, a = this.ac.opts;
       Object.assign(a, { massScale: o.massScale, cgShift: o.cgShift, ailEffect: o.ailEffect, elevEffect: o.elevEffect,
@@ -365,7 +373,7 @@ class BrowserSim {
       if (!this.ac.crashed) {
         const ac = this.ac, hgt = -ac.pos[2];
         for (const o of this.obstacles()) {
-          if (Math.hypot(ac.pos[0] - o.n, ac.pos[1] - o.e) < o.r + 0.4 && hgt < o.h) {
+          if (Math.abs(ac.pos[0] - o.n) < o.r + 0.4 && Math.hypot(ac.pos[0] - o.n, ac.pos[1] - o.e) < o.r + 0.4 && hgt < (o.z || 0) + o.h) {
             ac.crashed = `flew into a ${o.cls} (${o.h} m tall)`;
             break;
           }
@@ -438,7 +446,7 @@ class BrowserSim {
         const rs = (ac.m.sim && ac.m.sim.range_sensor) || [ac.m.cg[0] - 0.10, 0, ac.m.cg[2] - 0.02];
         const bx = -(rs[0] - ac.m.cg[0]), by = rs[1], bz = -(rs[2] - ac.m.cg[2]);
         const down = -Math.sin(pitch) * bx + Math.sin(roll) * Math.cos(pitch) * by + cosT * bz;
-        const hs = -ac.pos[2] - down;
+        const hs = -ac.pos[2] - ac.groundZ() - down;
         const slant = hs / Math.max(cosT, 0.05);
         const ok = slant >= (tof ? 0.04 : 0.2) && slant <= (tof ? 1.3 : 8) && cosT > Math.cos(40 * D2R);
         let isNew = 0;
@@ -501,7 +509,7 @@ class BrowserSim {
     _radio(t) {
       const o = this.opts, X = this.fc.X, ac = this.ac;
       if (!o.fitDongle) { this.heard = true; this.lr = false; return; }
-      const slant = Math.hypot(ac.pos[0] - o.dongleN, ac.pos[1] - o.dongleE, -ac.pos[2] - 1);
+      const slant = Math.hypot(ac.pos[0] - o.dongleN, ac.pos[1] - o.dongleE, -ac.pos[2] - this.antennaZ());
       const rssi = o.fail.dongle ? -200 : o.rssiP0 - 22 * Math.log10(Math.max(slant, 1));
       const r = X.fc_radio_step(Math.floor(t * 1000), slant, rssi, ac.euler()[0]);
       this.heard = (r & 1) === 1; this.lr = (r & 2) === 2;
@@ -530,7 +538,7 @@ class BrowserSim {
         dongle: [o.dongleN - og[0], o.dongleE - og[1]], fromRunway: Math.hypot(ac.pos[0], ac.pos[1]),
         dl: { st: X.fc_nav_at(10), n: X.fc_nav_at(11), e: X.fc_nav_at(12), sd: X.fc_nav_at(13), r0: X.fc_nav_at(14) },
         bw: X.fc_radio_at(5), apBw: X.fc_radio_at(10), bwSwitches: X.fc_radio_at(7), bwFallbacks: X.fc_radio_at(8), tainted: X.fc_radio_at(9),
-        slant: Math.hypot(ac.pos[0] - o.dongleN, ac.pos[1] - o.dongleE, -ac.pos[2] - 1), heard: this.heard, lr: this.lr, track: this.track, navTrack: this.navTrack,
+        slant: Math.hypot(ac.pos[0] - o.dongleN, ac.pos[1] - o.dongleE, -ac.pos[2] - this.antennaZ()), heard: this.heard, lr: this.lr, track: this.track, navTrack: this.navTrack,
         ftm: this.ftmLog, sessions: X.fc_radio_at(0), sessionsOk: X.fc_radio_at(1), t: this.t, pi: this.pi };
     }
     // Backup IMU (100 Hz), two magnetometers (50 Hz), pitot barometer (50 Hz)
@@ -600,9 +608,9 @@ class BrowserSim {
         const vfov = 2 * Math.atan(Math.tan(CAM.hfov / 2 * D2R) / CAM.aspect) / D2R;
         for (const ob of this.obstacles()) {
           const dn = ob.n - ac.pos[0], de = ob.e - ac.pos[1], d = Math.hypot(dn, de);
-          if (d < 3 || d > CAM.range) continue;
+          if (d < 3 || d > CAM.range || (ob.z || 0) + ob.h < hgt - 4) continue;   // far below: no obstacle
           const brg = ((Math.atan2(de, dn) - yaw) / D2R + 540) % 360 - 180;
-          const elev = Math.atan2(ob.h / 2 - hgt, d) / D2R, top = Math.atan2(ob.h - hgt, d) / D2R;
+          const z = ob.z || 0, elev = Math.atan2(z + ob.h / 2 - hgt, d) / D2R, top = Math.atan2(z + ob.h - hgt, d) / D2R;
           const width = 2 * Math.atan(ob.r / d) / D2R;
           // in the picture? (relative to where the camera points)
           if (Math.abs(brg) - width / 2 > CAM.hfov / 2 || Math.abs(elev - pitch / D2R) > vfov / 2 + 10) continue;
@@ -656,8 +664,19 @@ class BrowserSim {
         battV: ac.battV, soc: ac.soc(), crashed: ac.crashed, onGround: ac.onGround, load: Math.hypot(...ac.specificForce) / G };
     }
     obstacles() {
-      const o = this.opts.obstacles;
-      return o === "none" ? [] : o === "path" ? FIELD.concat(PATH) : FIELD;
+      if (!this.solid || this.solid.of !== this.field) {
+        this.solid = this.field.solids().slice(); this.solid.of = this.field;
+        // the dongle's little tower stands there and can be hit
+        if (this.opts.fitDongle && this.opts.obstacles !== "none" && this.field.kind(this.opts.dongleN, this.opts.dongleE) !== "runway") this.solid.push(this.tower());
+      }
+      return this.solid;
+    }
+    // The dongle: a 2 m radio tower with its antenna on top
+    tower() { const o = this.opts; return { n: o.dongleN, e: o.dongleE, z: this.field.height(o.dongleN, o.dongleE), h: Fields.TOWER_H, r: 0.4, cls: "tower" }; }
+    antennaZ() { return this.field.height(this.opts.dongleN, this.opts.dongleE) + (this.opts.obstacles === "none" ? 1 : Fields.TOWER_H); }
+    // Another random field (fieldNew "flight", or the page's button)
+    newField(seed = 1 + Math.floor(Math.random() * 9999)) {
+      this.setOptions({ obstacles: "random", fieldSeed: seed }); return this.field;
     }
     camera() { return CAM; }
   }

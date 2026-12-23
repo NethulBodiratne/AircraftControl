@@ -21,6 +21,12 @@ function modelNumbers() {
 // Simulator panel (floating)
 // =============================================================================
 const SIMFIELDS = [
+  ["Field", [
+    ["obstacles", "Field", "select", ["random", "park", "farm", "suburb", "lake", "hills", "field", "path", "none"],
+      ["Random", "Large park", "Farmland", "Edge of a suburb", "Lakeside", "Hill country", "Simple: flat, eight obstacles", "Simple + a tree on the climb-out", "Nothing at all"]],
+    ["fieldNew", "New random field", "select", ["session", "flight"], ["when I ask for one", "after every flight (plane carried back)"]],
+    ["runwaySurface", "Runway", "select", ["asphalt", "concrete", "short", "long"], ["Asphalt", "Concrete", "Short grass", "Long grass"]],
+    ["grass", "Around it", "select", ["short", "long"], ["Short grass", "Long grass"]], ["wet", "Everything wet", "check"]]],
   ["Weather", [
     ["wind", "Wind (m/s)", "range", 0, 10, 0.5], ["windDir", "Wind from (°)", "range", 0, 359, 5],
     ["turbulence", "Turbulence (0–3)", "range", 0, 3, 1]]],
@@ -34,8 +40,7 @@ const SIMFIELDS = [
     ["dongleN", "Dongle really at: m north of take-off (not told to the plane)", "range", -150, 150, 5], ["dongleE", "… m east of take-off", "range", -150, 150, 5],
     ["multipath", "Ground reflections (extra FTM m at low elevation)", "range", 0, 5, 0.5], ["ftmOutliers", "FTM sessions taken off a reflection (%)", "range", 0, 20, 1],
     ["radioBw", "Channel width (radio_bw)", "select", [0, 1, 2], ["20 MHz only", "40 MHz when strong and FTM no worse", "40 MHz when the link allows"]],
-    ["ftm40Gain", "FTM noise at 40 MHz (× 20 MHz; >1 = worse)", "range", 0.3, 2.5, 0.1],
-    ["obstacles", "Obstacles", "select", ["none", "field", "path"], ["none", "around the field", "+ a tree on the climb-out"]]]],
+    ["ftm40Gain", "FTM noise at 40 MHz (× 20 MHz; >1 = worse)", "range", 0.3, 2.5, 0.1]]],
   ["Failures (inject now)", [
     ["fail.imu", "IMU", "check"], ["fail.baro", "Barometer", "check"], ["fail.range", "Rangefinder", "check"],
     ["fail.airspeed", "Airspeed", "check"], ["fail.gps", "GPS", "check"], ["fail.motor", "Motor", "check"],
@@ -55,6 +60,28 @@ function simSet(path, v) {
   if (path.startsWith("fail.")) sim.setOptions({ fail: { [path.slice(5)]: v } });
   else if (path === "cgShift") sim.setOptions({ cgShift: v / 100 });
   else sim.setOptions({ [path]: v });
+  if (["obstacles", "fieldNew", "runwaySurface", "grass", "wet"].includes(path)) fieldStore();
+  if (path === "obstacles") fieldChanged();
+}
+// The field is kept for the next visit, as the pilot left it.
+function fieldStore() { const o = sim.opts; store("simfield", { obstacles: o.obstacles, fieldSeed: o.fieldSeed, fieldNew: o.fieldNew, runwaySurface: o.runwaySurface, grass: o.grass, wet: o.wet }); }
+function fieldInit() {                                     // a new random one each session, unless something else was chosen
+  const s = load("simfield", {}); if (!s.obstacles || s.obstacles === "random") { s.obstacles = "random"; s.fieldSeed = 1 + Math.floor(Math.random() * 9999); }
+  sim.setOptions(s); fieldStore();
+}
+function fieldChanged() {                                  // another place: nothing seen before counts
+  RWY.ses = null; detections.length = 0; toast("Field: " + sim.field.name);
+}
+async function fieldNext(seed) {
+  sim.newField(seed); fieldStore(); await sim.resetPlane(); mapTrack.length = 0; S.simCrash = null; fieldChanged(); if (!$("#simpanel").classList.contains("hidden")) buildSimPanel();
+}
+// "after every flight": five seconds after it has landed
+const FIELD_T = { flown: false, at: 0 };
+function fieldTick() {
+  const s = msg("SYS"); if (!s || !sim) return;
+  if (s.armed) { FIELD_T.flown = FIELD_T.flown || !!s.airborne; FIELD_T.at = 0; return; }
+  if (!FIELD_T.flown || sim.opts.fieldNew !== "flight" || sim.opts.obstacles !== "random") { FIELD_T.flown = FIELD_T.flown && !!s.armed; return; }
+  if (!FIELD_T.at) FIELD_T.at = sim.t + 5; else if (sim.t > FIELD_T.at) { FIELD_T.flown = false; FIELD_T.at = 0; fieldNext(); }
 }
 function buildSimPanel() {
   const el = $("#simpanel");
@@ -66,6 +93,11 @@ function buildSimPanel() {
       <button id="sp-power" title="Like switching the plane off and on: unsaved parameters are lost">Power-cycle</button>
       <span class="muted">Speed</span>
       <div class="seg">${[1, 2, 4].map((s) => `<button data-ts="${s}" class="${sim.opts.timeScale === s ? "on" : ""}">${s}×</button>`).join("")}</div>
+    </div>
+    <div class="row" style="margin-bottom:6px;gap:6px">
+      <span class="muted" style="font-size:12px">${esc(sim.field.name)}</span>
+      <button class="small" id="sp-field">New random field</button>
+      <label class="muted" style="font-size:12px">or no. <input type="number" id="sp-seed" min="1" max="9999" style="width:70px" value="${sim.opts.obstacles === "random" ? sim.opts.fieldSeed : ""}"></label>
     </div>
     <div class="row" style="margin-bottom:6px;gap:6px">
       <span class="muted" style="font-size:12px">Try:</span>
@@ -91,6 +123,7 @@ function buildSimPanel() {
     const inp = e.target.closest("[data-sim]"); if (!inp) return;
     simSet(inp.dataset.sim, inp.type === "checkbox" ? inp.checked : inp.tagName === "SELECT" ? inp.value : +inp.value); sync();
   };
+  $("#sp-field").onclick = () => fieldNext(); $("#sp-seed").onchange = (e) => { const n = Math.round(+e.target.value); if (n >= 1 && n <= 9999) fieldNext(n); };
   $("#sp-close").onclick = () => el.classList.add("hidden");
   $("#sp-reset").onclick = async () => {
     await sim.resetPlane(); rwyMoved(); S.simCrash = null; mapTrack.length = 0; detections.length = 0;
@@ -102,9 +135,9 @@ function buildSimPanel() {
     const sc = { lowbatt: { batteryMah: 220 }, motor: { fail: { motor: true } }, gusty: { wind: 6, windDir: 240, turbulence: 2 },
       tailheavy: { cgShift: 0.035 }, weird: { ailEffect: 0.5, elevEffect: 0.6, rollAsym: 0.004 },
       tree: { obstacles: "path", detector: true },
-      normal: { wind: 0, turbulence: 0, batteryMah: 1000, cgShift: 0, massScale: 1, ailEffect: 1, elevEffect: 1, rollAsym: 0, obstacles: "field",
+      normal: { wind: 0, turbulence: 0, batteryMah: 1000, cgShift: 0, massScale: 1, ailEffect: 1, elevEffect: 1, rollAsym: 0,
         fail: { imu: false, baro: false, range: false, airspeed: false, gps: false, motor: false, link: false } } }[b.dataset.sc];
-    sim.setOptions(sc); sync(); toast("Simulator: " + b.textContent);
+    sim.setOptions(sc); if (sc.obstacles) fieldChanged(); sync(); toast("Simulator: " + b.textContent);
   }));
 }
 function renderSimPanel() {

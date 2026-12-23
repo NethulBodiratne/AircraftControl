@@ -225,7 +225,7 @@
     </div>
 
     <div class="panel grid2" data-tab="range">
-      <div class="card intro"><h3>Rangefinder — TF-Luna (optional) <span class="tag" id="range-tag">—</span></h3><p class="note">A downward laser measures the slant distance to the ground. It is used for take-off, flare and touchdown. Valid from about <b>0.2 to 8 m</b> and while the plane is tilted less than ~40°; outside that the flight controller ignores it and uses the barometer.</p></div>
+      <div class="card intro"><h3>Rangefinder — <span id="range-type">VL53L1X time of flight</span> <span class="tag" id="range-tag">—</span></h3><p class="note">A tiny laser in the belly hatch measures the slant distance to the ground from its time of flight, 25 times a second. The VL53L1X reads from about <b>4 cm to 1.3 m in sunlight</b> (up to 4 m in the dark), so it matters only in the last metre: lift-off, flare and touchdown. Higher up, or tilted more than ~40°, the flight controller uses the barometer. The firmware also accepts a TF-Luna lidar (0.2 to 8 m) in its place.</p></div>
       <div class="card"><h3>Distance (m)</h3><div class="chart tall" data-chart="range"></div></div>
       <div class="card"><h3>Values</h3><div class="kv" id="range-kv"></div></div>
     </div>
@@ -294,11 +294,13 @@
       <div class="card intro span-all"><h3>Navigation &amp; radio <span class="tag" id="nav-tag">—</span></h3><p class="note">Where the plane thinks it is without GPS, and how sure it is: camera navigation (VIO on the Pi), dead reckoning on heading, airspeed and wind when VIO is missing, and ranges to the ground dongle (FTM, or signal strength beyond FTM's reach) that hold the distance from home. One antenna gives a distance, not a direction: the bearing to the dongle comes from where the distance circles cross as the plane moves, and once the dongle is located from the two positions. The plane chooses the FTM frame count and burst period before every session. In the simulator the dashed grey track is the truth. Details: docs/radio-link.md, docs/vio.md.</p>
         <div class="navtiles" id="nav-tiles"></div></div>
       <div class="card"><h3>Map</h3><div style="position:relative;height:420px"><canvas class="fill" id="nav-map"></canvas></div></div>
+      <div class="card"><h3>Navigation values</h3><div class="kv" id="nav-kv"></div>
+        <h3 style="margin-top:14px">FTM sessions and link tier, last 60 s</h3><div style="position:relative;height:110px"><canvas class="fill" id="nav-ftm"></canvas></div></div>
+      <div class="card"><h3>Glide range <span class="tag" id="gl-tag">—</span></h3><div class="kv" id="gl-kv"></div>
+        <p class="note">Worked out all flight long from height, speed, wind and how well the plane glides. With the motor off or the battery critical it flies this path: to the original runway, else this flight's take-off point, else 35 m beside the dongle, else it circles down. On the map: the dashed line is how far it could glide straight ahead in each direction, the solid line the path it would take, turns included.</p></div>
       <div class="card"><h3>Original runway</h3><div class="kv" id="rwy-kv"></div>
         <div class="row" style="margin-top:8px"><span id="rwy-ask" class="hidden"><button class="warnbtn" id="btn-rwy-ok2">Confirm: land there</button></span><button class="small" id="btn-rwy-take">Take it afresh (this or the next take-off)</button></div>
         <p class="note">The first take-off of the session is the original runway. Later flights compare the camera picture with it: the skyline while standing, the ground from above in flight. Where to land and whether to ask first: Settings.</p></div>
-      <div class="card"><h3>Navigation values</h3><div class="kv" id="nav-kv"></div>
-        <h3 style="margin-top:14px">FTM sessions and link tier, last 60 s</h3><div style="position:relative;height:110px"><canvas class="fill" id="nav-ftm"></canvas></div></div>
       <div class="card"><h3>Position uncertainty (m)</h3><div class="chart" data-chart="navsd"></div></div>
       <div class="card"><h3>Distance to the dongle (m)</h3><div class="chart" data-chart="navdist"></div></div>
       <div class="card"><h3>Signal at the plane (dBm)</h3><div class="chart" data-chart="rssi"></div></div>
@@ -394,15 +396,18 @@
 <script src="static/sim/protocol.js"></script>
 <script src="static/sim/fdm.js"></script>
 <script src="static/sim/deadreckon.js"></script>
+<script src="static/sim/field.js"></script>
 <script src="static/sim/browsersim.js"></script>
 <script src="static/sim/camsim.js"></script>
 <script src="static/planner.js"></script>
+<script src="static/mapview.js"></script>
 <script src="static/warnings.js"></script>
 <script src="static/panels.js"></script>
 <script src="static/navproject.js"></script>
 <script src="static/navpanel.js"></script>
 <script src="static/runway.js"></script>
 <script src="static/runwaypanel.js"></script>
+<script src="static/glidepanel.js"></script>
 <script src="static/app.js"></script>
 </body>
 </html>
