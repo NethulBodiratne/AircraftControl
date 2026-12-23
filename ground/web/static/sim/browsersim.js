@@ -14,7 +14,7 @@
   // name, MsgId, interval s (USB profile), interval s (power saving) - as tlm::Scheduler
   const TLM = [["SYS", 0, 0.25, 1.0], ["ATT", 1, 0.04, 0.25], ["ALT", 2, 0.1, 0.5], ["OUT", 3, 0.1, 1.0],
     ["IMU", 4, 0.04, 2.0], ["RC", 5, 0.2, 2.0], ["SEN", 6, 0.5, 4.0], ["CAL", 7, 0.5, 4.0], ["SPD", 8, 1.0, 4.0], ["RED", 9, 0.5, 4.0], ["TKO", 10, 0.5, 4.0],
-    ["NAV", 11, 0.1, 2.0], ["PI", 12, 0.5, 4.0], ["LNK", 13, 0.5, 2.0], ["DLC", 14, 1.0, 4.0], ["RNG", 15, 0.25, 2.0], ["DFT", 16, 1.0, 4.0], ["RDY", 17, 0.25, 2.0], ["RWY", 18, 0.5, 2.0]];
+    ["NAV", 11, 0.1, 2.0], ["PI", 12, 0.5, 4.0], ["LNK", 13, 0.5, 2.0], ["DLC", 14, 1.0, 4.0], ["RNG", 15, 0.25, 2.0], ["DFT", 16, 1.0, 4.0], ["RDY", 17, 0.25, 2.0], ["RWY", 18, 0.5, 2.0], ["GLD", 19, 0.5, 4.0], ["GLP", 20, 0.5, 9.0]];
   // Sensor periods (s), normal / power saving - as app.cpp kRatesNormal / kRatesSave
   const RATES = { normal: { baro: 0.02, range: 0.01, aspd: 0.02, imu2: 0.01 }, save: { baro: 0.1, range: 0.1, aspd: 0.1, imu2: 0.1 },
     // on the ground with nothing to do: just above the health timeouts

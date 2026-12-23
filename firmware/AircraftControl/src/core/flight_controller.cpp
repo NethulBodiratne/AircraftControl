@@ -1189,7 +1189,218 @@ void FlightController::enterEmergencyLand() {
   resetControllers();
   setPhase(FC_PHASE_EMERGENCY_LAND);
   if (p_.glide_failsafe > 0.5f || glideForced_) emit(EV_GLIDE_DOWN);
+#if FC_NAV
+  gl_.active = 0;
+  glSide_ = glLearnT_ = 0.0f;
+#endif
 }
+
+#if FC_NAV
+bool FlightController::glideState(glide::State* s) const {
+  const NavOutput& no = nav_.out();
+  if (!guidedPossible() || !(baroHealthy_ || aglFromRange_)) return false;
+  const float vg = sqrtf(no.vN * no.vN + no.vE * no.vE), w = sqrtf(no.wN * no.wN + no.wE * no.wE);
+  s->n = no.pN;
+  s->e = no.pE;
+  s->chi = vg > 3.0f ? atan2f(no.vE, no.vN) : att_.yaw();
+  // Above the take-off point, where the runway is, not above whatever hill
+  // is below the plane now.
+  s->h = (baroHealthy_ ? alt_.altitude() : agl_) - p_.flare_agl_m;
+  s->va = p_.glide_speed_mps;
+  s->wN = no.wN;
+  s->wE = no.wE;
+  s->ld = gl_.ld;
+  s->r = clampf(sqf(s->va + w) / (kGravity * 0.466f), 28.0f, 90.0f);  // 25 deg of bank
+  return true;
+}
+
+// Fills gl_: the first of runway, take-off point and beside the dongle that is
+// in reach with the height margin.
+void FlightController::planGlide(float margin) {
+  glide::State s;
+  gl_.src = 0;
+  gl_.need = gl_.len = 0.0f;
+  if (!glideState(&s)) {
+    gl_.have = 0.0f;
+    return;
+  }
+  gl_.have = s.h;
+  const NavOutput& no = nav_.out();
+  const bool dl = no.dlState == DL_LOCKED;
+  float missing = glide::kNever;
+  for (uint8_t src = 1; src <= 3; ++src) {
+    float n = 0.0f, e = 0.0f, hdg = headingRef_;
+    int ways = src == 2 ? 10 : 2;  // the take-off point: across it as well, if neither runway direction works
+    float len = p_.runway_length_m;
+    if (src == 1) {
+      if (!rwyKnown_ || rwyHere_ || !dl) continue;
+      n = no.dlN + rwyDN_;
+      e = no.dlE + rwyDE_;
+      hdg = rwyHdg_;
+    } else if (src == 3) {
+      // Someone stands at the dongle: pass it 35 m to the side, facing the wind.
+      if (!dl) continue;
+      hdg = sqf(s.wN) + sqf(s.wE) > 1.0f ? atan2f(-s.wE, -s.wN) : atan2f(no.dlE - s.e, no.dlN - s.n);
+      ways = 2;
+      len = 0.0f;
+    }
+    glide::Path pick;
+    float pickNeed = glide::kNever, pickTail = 0.0f;
+    for (int w = 0; w < ways; ++w) {
+      if (w >= 2 && w % 2 == 0 && pickNeed < glide::kNever) break;
+      float h = hdg, tn = n, te = e;
+      if (src == 3) {
+        const float side = w ? -35.0f : 35.0f;
+        tn = no.dlN - side * sinf(hdg);
+        te = no.dlE + side * cosf(hdg);
+      } else if (w >= 2) {
+        h = wrapPi(hdg + (w % 2 ? kPi : 0.0f) + 0.628f * static_cast<float>(w / 2));
+      } else if (w) {
+        h = wrapPi(hdg + kPi);
+        tn = n + len * cosf(hdg);
+        te = e + len * sinf(hdg);
+      }
+      const float tail = s.wN * cosf(h) + s.wE * sinf(h);
+      const float fl = kGlideFloatS * maxf(glide::groundSpeed(s, h), 3.0f);
+      const glide::Path p = glide::shortest(s, tn - fl * cosf(h), te - fl * sinf(h), h);
+      if (!p.ok || p.need * margin > s.h) {
+        missing = minf(missing, p.need * margin - s.h);
+        continue;
+      }
+      // Into the wind if both ends are in reach.
+      if (pickNeed >= glide::kNever || tail < pickTail) {
+        pick = p;
+        pickNeed = p.need;
+        pickTail = tail;
+      }
+    }
+    if (pickNeed < glide::kNever) {
+      gl_.src = src;
+      pick = glide::fit(s, pick.n, pick.e, pick.hdg, margin);
+      gl_.path = pick;
+      gl_.need = pick.need;
+      gl_.len = pick.len;
+      return;
+    }
+  }
+  if (missing < glide::kNever * 0.5f) gl_.need = s.h + missing;
+}
+
+// The glide ratio this plane really has today: air distance flown against
+// height (and speed) given up, over 4 s stretches; the share of a bank taken off.
+void FlightController::learnGlide(float dt) {
+  const NavOutput& no = nav_.out();
+  if (!baroHealthy_) {
+    glLearnT_ = 0.0f;
+    return;
+  }
+  const float va = airspeedHealthy_ ? airspeed_ : no.va;
+  const float eh = alt_.altitude() + va * va / (2.0f * kGravity);
+  if (glLearnT_ <= 0.0f) {
+    glLearnT_ = glLearnS_ = glLearnK_ = 0.0f;
+    glLearnH_ = eh;
+  }
+  glLearnT_ += dt;
+  glLearnS_ += va * dt;
+  glLearnK_ += (1.0f + (glide::kTurnSink - 1.0f) * sqf(att_.roll() / 0.436f)) * dt;
+  if (glLearnT_ > 4.0f) {
+    const float drop = glLearnH_ - eh;
+    if (drop > 0.5f) gl_.ld += 0.4f * (clampf(glLearnS_ * glLearnK_ / (glLearnT_ * drop), 4.0f, 16.0f) - gl_.ld);
+    glLearnT_ = 0.0f;
+  }
+}
+
+// Under way: the same landing worked out again from here. Fails: a little low,
+// the old path still leads closer than circling down would.
+void FlightController::keepGlide() {
+  glide::State s;
+  if (!glideState(&s)) return;
+  gl_.have = s.h;
+  const glide::Path p = glide::fit(s, gl_.path.n, gl_.path.e, gl_.path.hdg, 1.0f);
+  if (!p.ok) return;
+  gl_.path = p;
+  gl_.need = p.need;
+  gl_.len = p.len;
+}
+
+// Motor off: along the planned path. false = nothing in reach, circle down.
+bool FlightController::flyGlide(float dt) {
+  if (p_.glide_home < 0.5f) return false;
+  learnGlide(dt);
+  // Circling down: another heading may bring a spot into reach, look on.
+  if (gl_.active == 5 && nowMs_ - glPlanMs_ >= 400) {
+    glPlanMs_ = nowMs_;
+    planGlide(1.08f);
+    if (gl_.src) {
+      emit(EV_GLIDE_HOME, gl_.src);
+      gl_.active = gl_.path.a1 > 0.12f ? 1 : 2;
+    }
+  }
+  if (gl_.active == 5) return false;
+  glide::State s;
+  if (!glideState(&s)) {
+    if (gl_.active == 4) return true;  // short final: hold what it has
+    gl_.active = 0;
+    return false;
+  }
+  const float vg = maxf(sqrtf(sqf(nav_.out().vN) + sqf(nav_.out().vE)), 3.0f);
+  // Up to the turn onto final the path is worked out again five times a
+  // second from where the plane is.
+  if (gl_.active == 0 || (gl_.active <= 2 && nowMs_ - glPlanMs_ >= 200)) {
+    glPlanMs_ = nowMs_;
+    const bool first = gl_.active == 0;
+    if (first) planGlide(1.08f);
+    else keepGlide();
+    if (!gl_.src) {
+      emit(EV_GLIDE_SHORT, maxf(gl_.need - gl_.have, 0.0f));
+      gl_.active = 5;
+      return false;
+    }
+    if (first) emit(EV_GLIDE_HOME, gl_.src);
+    gl_.active = gl_.path.a1 > 0.12f ? 1 : 2;
+  }
+  const glide::Path& p = gl_.path;
+  gl_.have = s.h;
+  if (gl_.active <= 2) {
+    const float left = (p.t2N - s.n) * cosf(p.psi) + (p.t2E - s.e) * sinf(p.psi);
+    // More height than any path uses up: swing out to the side, the way home
+    // grows until it fits.
+    const float over = s.h - p.need;
+    if (over > (glSide_ == 0.0f ? 3.5f : 2.5f) && s.h > 5.0f) {
+      if (glSide_ == 0.0f) glSide_ = -p.s2;
+      rollSp_ = lineRoll(0.0f, p.psi + glSide_ * clampf(0.15f * over, 0.3f, 1.5f), 25.0f);
+      return true;
+    }
+    glSide_ = 0.0f;
+    if (gl_.active == 1) rollSp_ = circleRoll(p.c1N, p.c1E, s.r, p.s1);
+    else rollSp_ = lineRoll(0.0f, p.psi, 25.0f);
+    if (gl_.active == 2 && left < 0.6f * vg) gl_.active = 3;
+  }
+  if (gl_.active == 3) {
+    rollSp_ = circleRoll(p.c2N, p.c2E, s.r, p.s2);
+    // Off the circle when it points at the final, unless there is still a
+    // whole circle's height to lose.
+    const float turn = glide::norm2pi(p.s2 * wrapPi(p.hdg - s.chi));
+    const float final = glide::lossStraight(s, p.lf, p.hdg);
+    const float circle = glide::lossTurn(s, p.hdg, 2.0f * kPi, p.s2);
+    if ((turn < 0.45f || turn > 6.0f) && s.h < final * 1.05f + circle) gl_.active = 4;
+  }
+  if (gl_.active == 4) {
+    const float c = cosf(p.hdg), sn = sinf(p.hdg), dN = s.n - p.n, dE = s.e - p.e;
+    const float x = dN * c + dE * sn, y = -dN * sn + dE * c;
+    const bool low = s.h < 3.0f;
+    rollSp_ = lineRoll(y, p.hdg, s.h < 1.5f ? 8.0f : 25.0f, low ? 0.05f : 1.05f);
+    // Too high: a steeper, faster glide costs height over the same ground.
+    const float over = s.h - glide::lossStraight(s, maxf(-x, 0.0f), p.hdg);
+    if (over > 0.5f && s.h > 2.0f) pitchSp_ -= clampf(0.03f * over, 0.0f, 0.14f);
+    gl_.need = glide::lossStraight(s, maxf(-x, 0.0f), p.hdg);
+    gl_.len = maxf(-x, 0.0f);
+    landHdg_ = p.hdg;
+  }
+  hdgSp_ = landHdg_;
+  return true;
+}
+#endif
 
 #if FC_NAV
 // Geofence (fence_r_m from the take-off point, fence_range_m radio range to
@@ -1688,6 +1899,7 @@ void FlightController::setRunwayHere() {
 
 const float FlightController::kFloatS = 3.2f;
 const float FlightController::kSlowS = 3.0f;
+const float FlightController::kGlideFloatS = 4.2f;  // flare to touchdown, motor off
 
 bool FlightController::guidedPossible() const {
   const NavOutput& no = nav_.out();
@@ -2083,6 +2295,7 @@ bool FlightController::tryArm(const FcSensorFrame& s) {
   armPitch_ = att_.pitch();
   landHdg_ = headingRef_;
   landChosen_ = false;
+  gl_ = GlideInfo{0, 0, 0.0f, 0.0f, p_.glide_ld, 0.0f, glide::Path()};
   guided_ = rwyKnown_ = rwyHere_ = rwyOk_ = rwyWait_ = false;  // cold start: the ground station names it again
   gAround_ = bounces_ = 0;
   bounceSinceMs_ = 0;
@@ -3105,7 +3318,7 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       break;
     }
 
-    case FC_PHASE_EMERGENCY_LAND:
+    case FC_PHASE_EMERGENCY_LAND: {
       controlsActive_ = true;
       yawMode_ = YAW_DAMPER;
       rollSp_ = p_.efail_bank_deg * kDegToRad;
@@ -3125,6 +3338,7 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
         }
       }
 #endif
+      bool gliding = false;  // along a path to a landing spot
       if (p_.glide_failsafe > 0.5f || glideForced_) {
         // Glide down: motor off, wide circle, pitch holds the glide speed
         // (or a fixed glide attitude without a pitot). Needs no power, no
@@ -3133,6 +3347,9 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
         thrTarget_ = 0.0f;
         thrCur_ = 0.0f;
         glidePitch();
+#if FC_NAV
+        gliding = flyGlide(dt);
+#endif
       } else if (baroHealthy_ || aglFromRange_) {
         useVz_ = true;
         powerForSink_ = true;
@@ -3143,7 +3360,7 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       }
       // Roll out of the circle before the flare: a tail dragger landing in a
       // 15 degree bank can put a wingtip down. Below 3 m the wings go level.
-      if ((aglFromRange_ ? agl_ : (baroHealthy_ ? alt : 99.0f)) < 3.0f) rollSp_ = 0.0f;
+      if ((aglFromRange_ ? agl_ : (baroHealthy_ ? alt : 99.0f)) < 3.0f && !(gliding && gl_.active == 4)) rollSp_ = 0.0f;
       if (aglFromRange_ ? agl_ <= p_.flare_agl_m
                         : (baroHealthy_ && alt < p_.flare_agl_m + 0.6f)) {
         setPhase(FC_PHASE_FLARE);
@@ -3166,6 +3383,7 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
         }
       }
       break;
+    }
 
     case FC_PHASE_GLIDE_FAILSAFE:
       // No attitude information: motor off, surfaces neutral (trim).
@@ -3559,6 +3777,12 @@ bool FlightController::vioHeightUsable() const {
 
 void FlightController::runNav(float dt) {
   (void)dt;
+  // Glide range, twice a second in the air (while gliding flyGlide does it).
+  if (airborne_ && phase_ != FC_PHASE_EMERGENCY_LAND && phase_ != FC_PHASE_FLARE && nowMs_ - glPlanMs_ >= 500) {
+    glPlanMs_ = nowMs_;
+    gl_.active = 0;
+    planGlide(1.12f);
+  }
   // Pi health events.
   const bool alive = piAlive();
   if (alive != piWasAlive_) {

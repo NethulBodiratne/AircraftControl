@@ -184,6 +184,8 @@ FC_EXPORT int fc_tlm_frame(void* h, int msg, const FcSensorFrame* f,
       return static_cast<int>(tlm::encodeRdy(buf, c, st, d));
     }
     case tlm::MSG_RWY: return o->armed ? static_cast<int>(tlm::encodeRwy(buf, c, st, s->fc.runwayInfo())) : 0;
+    case tlm::MSG_GLD: return s->fc.inFlight() ? static_cast<int>(tlm::encodeGld(buf, c, st, s->fc)) : 0;
+    case tlm::MSG_GLP: return s->fc.inFlight() ? static_cast<int>(tlm::encodeGlp(buf, c, st, s->fc)) : 0;
     default: return 0;
   }
 }

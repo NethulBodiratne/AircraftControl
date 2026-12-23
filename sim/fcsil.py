@@ -340,7 +340,7 @@ class FlightCore:
 
 # --- Ground-station link (same C++ encoder/parser as the firmware) ----------
 TLM_MSGS = ["SYS", "ATT", "ALT", "OUT", "IMU", "RC", "SEN", "CAL", "SPD", "RED", "TKO", "NAV",
-            "PI", "LNK", "DLC", "RNG", "DFT", "RDY", "RWY"]
+            "PI", "LNK", "DLC", "RNG", "DFT", "RDY", "RWY", "GLD", "GLP"]
 GCS_KINDS = {1: "HB", 2: "MAN", 3: "CMD"}
 
 

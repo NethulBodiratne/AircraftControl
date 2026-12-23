@@ -887,6 +887,12 @@ void pollTelemetry() {
     case tlm::MSG_RWY:
       if (gOut.armed) n = tlm::encodeRwy(buf, sizeof(buf), s, gFc.runwayInfo());
       break;
+    case tlm::MSG_GLD:
+      if (gFc.inFlight()) n = tlm::encodeGld(buf, sizeof(buf), s, gFc);
+      break;
+    case tlm::MSG_GLP:
+      if (gFc.inFlight()) n = tlm::encodeGlp(buf, sizeof(buf), s, gFc);
+      break;
 #endif
     default: break;
   }

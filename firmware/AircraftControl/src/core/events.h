@@ -138,6 +138,8 @@
   X(EV_LAND_AROUND, 1, "going around: not lined up with the runway, m off") \
   X(EV_RWY_WAIT, 1, "circling: waiting for the runway to be found or confirmed") \
   X(EV_RWY_OK, 0, "runway confirmed: landing there") \
+  X(EV_GLIDE_HOME, 1, "gliding to land; 1 runway 2 take-off point 3 beside the dongle:") \
+  X(EV_GLIDE_SHORT, 1, "nothing in glide range: circling down; height missing, m") \
   X(EV_BOUNCE, 1, "bounced: flaring again, height m")
 
 namespace fc {

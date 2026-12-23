@@ -432,6 +432,8 @@ EXPORT int fc_tlm(int msg, float cpuPct) {
       return static_cast<int>(tlm::encodeRdy(gIo, c, st, d));
     }
     case tlm::MSG_RWY: return gOut.armed ? static_cast<int>(tlm::encodeRwy(gIo, c, st, gFc.runwayInfo())) : 0;
+    case tlm::MSG_GLD: return gFc.inFlight() ? static_cast<int>(tlm::encodeGld(gIo, c, st, gFc)) : 0;
+    case tlm::MSG_GLP: return gFc.inFlight() ? static_cast<int>(tlm::encodeGlp(gIo, c, st, gFc)) : 0;
     default: return 0;
   }
 }

@@ -45,11 +45,13 @@ AIRCRAFT_MESSAGES = {
     "DFT": ["t_ms", "ok", "n", "e", "major", "minor", "ang", "mirror", "bias", "used", "locked", "check"],
     "RDY": ["t_ms", "stage", "unmet", "skipped", "left_s", "pi_pwr", "pi_hold_s"],
     "RWY": ["t_ms", "src", "known", "ok", "wait", "stage", "n", "e", "hdg", "off", "togo"],
+    "GLD": ["t_ms", "src", "active", "have", "need", "ld", "len", "n", "e", "hdg", "v"],
     "EVT": ["t_ms", "level", "text"],
     "ACK": ["cmd", "ok", "text"],
     # DLC (candidate dongle positions: t_ms, n, then n x north, east, weight
     # %) has a variable length and is passed on raw. So is RNG (t_ms, n,
-    # then n x seq, kind*10+status, north, east, range, low, high).
+    # then n x seq, kind*10+status, north, east, range, low, high) and
+    # GLP (glide path: t_ms, n, then n x north, east).
     # Reserved for hardware that is not fitted yet. The ground station shows
     # these automatically as soon as they arrive.
     "GPS": ["t_ms", "fix", "sats", "lat", "lon", "alt_msl", "gs", "track"],

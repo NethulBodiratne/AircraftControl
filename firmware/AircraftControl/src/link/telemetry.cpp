@@ -574,6 +574,49 @@ size_t encodeDft(char* buf, size_t cap, const FcStatus& s, const DftInfo& d) {
 }
 
 #if FC_NAV
+size_t encodeGld(char* buf, size_t cap, const FcStatus& s, const fc::FlightController& f) {
+  const fc::FlightController::GlideInfo& g = f.glideInfo();
+  FrameWriter w(buf, cap);
+  w.begin("GLD");
+  w.addUInt(s.time_ms);
+  w.addUInt(g.src);
+  w.addUInt(g.active);
+  w.addFloat(g.have, 1);
+  w.addFloat(g.need, 1);
+  w.addFloat(g.ld, 1);
+  w.addFloat(g.len, 0);
+  w.addFloat(g.src ? g.path.n : 0.0f, 0);
+  w.addFloat(g.src ? g.path.e : 0.0f, 0);
+  w.addFloat(g.src ? g.path.hdg * kRadToDeg : 0.0f, 0);
+  w.addFloat(f.params().glide_speed_mps, 1);
+  return w.finish();
+}
+
+size_t encodeGlp(char* buf, size_t cap, const FcStatus& s, const fc::FlightController& f) {
+  const fc::FlightController::GlideInfo& g = f.glideInfo();
+  if (!g.src || g.active >= 3) return 0;  // on the last turn and final: GLD says enough
+  const fc::glide::Path& p = g.path;
+  FrameWriter w(buf, cap);
+  w.begin("GLP");
+  w.addUInt(s.time_ms);
+  w.addUInt(10);
+  const float r = sqrtf((p.t1N - p.c1N) * (p.t1N - p.c1N) + (p.t1E - p.c1E) * (p.t1E - p.c1E));
+  for (int k = 0; k < 10; ++k) {
+    float n = p.n, e = p.e;
+    if (k < 9) {
+      const bool one = k < 4;
+      const float side = one ? p.s1 : p.s2, back = one ? p.a1 * static_cast<float>(3 - k) / 3.0f
+                                                       : -(p.a2 > 6.2832f ? 6.2832f : p.a2) * static_cast<float>(k - 4) / 4.0f;
+      const float dir = p.psi - side * back;
+      n = (one ? p.c1N : p.c2N) + side * r * sinf(dir);
+      e = (one ? p.c1E : p.c2E) - side * r * cosf(dir);
+    }
+    w.addFloat(n, 0);
+    w.addFloat(e, 0);
+  }
+  return w.finish();
+}
+
 size_t encodeRwy(char* buf, size_t cap, const FcStatus& s, const fc::FlightController::RunwayInfo& r) {
   FrameWriter w(buf, cap);
   w.begin("RWY");
@@ -619,11 +662,11 @@ Scheduler::Scheduler() {
 
 void Scheduler::setProfile(Profile p) {
   // 0 = not sent in this profile.
-  //                              SYS  ATT  ALT  OUT  IMU   RC   SEN   CAL   SPD   RED   TKO   NAV    PI   LNK   DLC   RNG   DFT   RDY   RWY
-  static const uint16_t radio[] = {500, 100, 200, 200, 200, 500, 1000, 1000, 2000, 1000, 1000,  500, 1000, 1000, 2000,  500, 2000,  500, 1000};
-  static const uint16_t usb[]   = {250,  40, 100, 100,  40, 200,  500,  500, 1000,  500,  500,  100,  500,  500, 1000,  250, 1000,  250,  500};
-  static const uint16_t save[]  = {1000, 250, 500, 1000, 2000, 2000, 4000, 4000, 4000, 4000, 4000, 2000, 4000, 2000,    0, 2000,    0, 2000, 2000};
-  static const uint16_t slim[]  = {1000, 250, 500,    0,    0,    0,    0,    0,    0,    0,    0, 2000,    0, 1000,    0,    0,    0, 1000, 2000};
+  //                              SYS  ATT  ALT  OUT  IMU   RC   SEN   CAL   SPD   RED   TKO   NAV    PI   LNK   DLC   RNG   DFT   RDY   RWY   GLD   GLP
+  static const uint16_t radio[] = {500, 100, 200, 200, 200, 500, 1000, 1000, 2000, 1000, 1000,  500, 1000, 1000, 2000,  500, 2000,  500, 1000, 1000, 2000};
+  static const uint16_t usb[]   = {250,  40, 100, 100,  40, 200,  500,  500, 1000,  500,  500,  100,  500,  500, 1000,  250, 1000,  250,  500,  500,  500};
+  static const uint16_t save[]  = {1000, 250, 500, 1000, 2000, 2000, 4000, 4000, 4000, 4000, 4000, 2000, 4000, 2000,    0, 2000,    0, 2000, 2000, 4000,    0};
+  static const uint16_t slim[]  = {1000, 250, 500,    0,    0,    0,    0,    0,    0,    0,    0, 2000,    0, 1000,    0,    0,    0, 1000, 2000, 2000,    0};
   const uint16_t* t = (p == PROFILE_USB) ? usb : (p == PROFILE_SAVE) ? save : (p == PROFILE_SLIM) ? slim : radio;
   for (int i = 0; i < MSG_COUNT; ++i) interval_[i] = t[i];
 }

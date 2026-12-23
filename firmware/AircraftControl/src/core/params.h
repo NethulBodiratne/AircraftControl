@@ -121,6 +121,8 @@
   X(glide_failsafe, 1.0f, 0.0f, 1.0f, "failsafe landing: 1 glide with the motor off, 0 powered descent") \
   X(glide_speed_mps, 11.0f, 5.0f, 30.0f, "airspeed held by pitch while gliding (pitot fitted)") \
   X(glide_pitch_deg, -3.0f, -12.0f, 5.0f, "pitch held while gliding without a pitot") \
+  X(glide_ld, 9.0f, 3.0f, 25.0f, "glide ratio, motor off: m forward per m down in still air (corrected during a glide)") \
+  X(glide_home, 1.0f, 0.0f, 1.0f, "motor off: 1 = glide to the runway, the take-off point or beside the dongle if in reach, 0 = circle down") \
   X(power_save, 0.0f, 0.0f, 1.0f, "1 = poll slow sensors and send telemetry at minimum rates") \
   X(as_src, 0.0f, 0.0f, 1.0f, "airspeed from: 0 differential sensor, 1 pitot barometer minus static barometer") \
   X(as_zero_pa, 0.0f, -2000.0f, 2000.0f, "pitot minus static barometer at zero airspeed (aszero)") \

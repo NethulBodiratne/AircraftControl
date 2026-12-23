@@ -14,6 +14,7 @@
 #include "attitude_estimator.h"
 #include "events.h"
 #include "fc_types.h"
+#include "glide_plan.h"
 #include "inflight_cal.h"
 #include "mixer.h"
 #include "nav_filter.h"
@@ -41,6 +42,7 @@ class FlightController {
   void begin();
 
   Params& params() { return p_; }
+  const Params& params() const { return p_; }
   // Re-check parameters after editing them (console / simulator).
   bool applyParams();
 
@@ -90,6 +92,17 @@ class FlightController {
     float off, togo;  // m right of the centre line, m to the landing point
   };
   RunwayInfo runwayInfo() const;
+  // Could the plane glide to a landing now? Worked out all flight long; flown
+  // once the motor is off (failed, "glide", failsafe or battery critical).
+  struct GlideInfo {
+    uint8_t src;      // best reachable: 1 original runway, 2 take-off point, 3 beside the dongle; 0 = none in reach
+    uint8_t active;   // gliding along it: 1 first turn, 2 straight, 3 turn to final, 4 final; 5 circling down
+    float have, need; // m of height above the flare, m the path costs (0 = no path)
+    float ld;         // glide ratio in use
+    float len;        // m along the path
+    glide::Path path;
+  };
+  const GlideInfo& glideInfo() const { return gl_; }
   // Ground-station "glide": motor off, circle down and land, now.
   bool requestGlide();
   // Retractable gear, pilot command (manual flying only, or "down" any time).
@@ -239,12 +252,21 @@ class FlightController {
   void runGuidedCircuit();
   void landTimed();
   bool finalGearCheck();
-  static const float kFloatS, kSlowS;
+  static const float kFloatS, kSlowS, kGlideFloatS;
   bool guided_ = false;          // this landing is flown by position
   bool rwyKnown_ = false, rwyHere_ = false, rwyOk_ = false, rwyWait_ = false;
   float rwyDN_ = 0.0f, rwyDE_ = 0.0f, rwyHdg_ = 0.0f;
   float gN_ = 0.0f, gE_ = 0.0f, gR_ = 60.0f, gSide_ = 1.0f;
   uint8_t gSrc_ = 0, gAround_ = 0;
+  bool glideState(glide::State* s) const;
+  void planGlide(float margin);
+  void keepGlide();
+  bool flyGlide(float dt);
+  void learnGlide(float dt);
+  GlideInfo gl_ = {0, 0, 0.0f, 0.0f, 9.0f, 0.0f, glide::Path()};
+  uint32_t glPlanMs_ = 0;
+  float glSide_ = 0.0f;          // swinging out to lose height: +1 right, -1 left
+  float glLearnS_ = 0.0f, glLearnH_ = 0.0f, glLearnT_ = 0.0f, glLearnK_ = 0.0f;
   void enterEmergencyLand();
   void enterLinkRecover(bool fence = false);
 #if FC_NAV

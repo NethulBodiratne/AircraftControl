@@ -2407,7 +2407,53 @@ static void testRingFit() {
   CHECK(h.count() == 1);
 }
 
+// The glide planner: does following its path end on the landing point facing
+// the right way, and does the height add up?
+static void testGlidePlan() {
+  namespace g = fc::glide;
+  int fits = 0, reach = 0;
+  for (int i = 0; i < 400; ++i) {
+    const float a = 0.37f * static_cast<float>(i);
+    g::State s;
+    s.n = 90.0f * sinf(a); s.e = 110.0f * cosf(1.7f * a); s.chi = 2.3f * a - 6.0f * floorf(2.3f * a / 6.0f);
+    s.h = 10.0f + 0.1f * static_cast<float>(i); s.va = 11.0f; s.ld = 10.0f; s.r = 30.0f;
+    s.wN = 2.5f * sinf(3.1f * a); s.wE = 2.5f * cosf(2.9f * a);
+    const float hdg = 0.9f * a - 6.0f * floorf(0.9f * a / 6.0f);
+    const g::Path q = g::shortest(s, 10.0f, -5.0f, hdg);
+    const g::Path p = g::fit(s, 10.0f, -5.0f, hdg, 1.1f);
+    CHECK(q.ok);
+    CHECK(p.ok == (q.need * 1.1f <= s.h));
+    if (!p.ok) continue;
+    ++reach;
+    CHECK(p.need <= s.h / 1.1f + 1e-3f && p.need >= q.need - 1e-3f);
+    if (p.need > 0.85f * s.h / 1.1f) ++fits;
+    // walk it: turn, straight, turn, final
+    float n = s.n, e = s.e, c = s.chi, need = 0.0f;
+    const float mid = sqrtf((p.t2N - p.t1N) * (p.t2N - p.t1N) + (p.t2E - p.t1E) * (p.t2E - p.t1E));
+    const float len[4] = {p.a1 * s.r, mid, p.a2 * s.r, p.lf}, side[4] = {p.s1, 0.0f, p.s2, 0.0f};
+    for (int k = 0; k < 4; ++k) {
+      const int m = 200;
+      const float d = len[k] / static_cast<float>(m);
+      for (int j = 0; j < m; ++j) {
+        const float dc = side[k] * d / s.r;
+        const float dir = c + 0.5f * dc;
+        n += d * cosf(dir); e += d * sinf(dir); c += dc;
+        need += d / g::groundSpeed(s, dir) * s.va / s.ld * (side[k] != 0.0f ? g::kTurnSink : 1.0f);
+      }
+    }
+    CHECK(fabsf(n - 10.0f) < 3.5f && fabsf(e + 5.0f) < 3.5f);
+    CHECK(cosf(c - hdg) > 0.995f);
+    CHECK(fabsf(need - p.need) < 0.06f * p.need + 0.3f);
+  }
+  CHECK(reach > 100 && fits > reach / 2);
+  // More wind than airspeed: nowhere.
+  g::State s = {0.0f, 0.0f, 0.0f, 50.0f, 11.0f, -20.0f, 0.0f, 10.0f, 30.0f};
+  CHECK(!g::shortest(s, 100.0f, 0.0f, 0.0f).ok);
+  printf("Glide plan: %d of 400 in reach, %d of those use the height within 15 %%\n", reach, fits);
+}
+
 int main() {
+  testGlidePlan();
   testRingFit();
   testFtmReach();
   testRangeGeometry();

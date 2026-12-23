@@ -49,13 +49,15 @@ def main():
         mtype, data = protocol.parse_line(line)
         got[mtype] = data
     check(set(got) == {"ATT", "IMU", "ALT", "SEN", "OUT", "SYS", "RC", "EVT",
-                       "ACK", "CAL", "SPD", "RED", "TKO", "NAV", "PI", "LNK", "DLC", "RNG", "DFT", "RDY", "RWY"}, f"message set {sorted(got)}")
+                       "ACK", "CAL", "SPD", "RED", "TKO", "NAV", "PI", "LNK", "DLC", "RNG", "DFT", "RDY", "RWY", "GLD"}, f"message set {sorted(got)}")
     rd = got["RDY"]
     check(rd["stage"] == 1 and rd["unmet"] == 9 and rd["left_s"] == 41.5 and rd["pi_pwr"] == 1 and rd["pi_hold_s"] == 540,
           f"RDY {rd}")
     rw = got["RWY"]
     check(rw["src"] == 2 and rw["ok"] == 1 and rw["wait"] == 0 and rw["stage"] == 4 and rw["n"] == -41.6 and rw["hdg"] == -28.6 and
           rw["off"] == 1.4 and rw["togo"] == 88, f"RWY {rw}")
+    gd = got["GLD"]
+    check(gd["src"] == 0 and gd["active"] == 0 and gd["ld"] == 9 and gd["v"] == 11, f"GLD {gd}")
     df = got["DFT"]
     check(df["ok"] == 1 and df["n"] == -33.4 and df["e"] == 28.1 and df["major"] == 6.2 and df["mirror"] == 42 and
           df["used"] == 12 and df["check"] == 2, f"DFT {df}")
