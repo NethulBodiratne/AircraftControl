@@ -15,6 +15,19 @@ original runway"). Open:
 * A strip seen without a match (the fallback) fires rarely and always asks the
   pilot.
 
+## Fields, friction and glides: what is left
+
+* **Friction figures are estimates** ([simulation.md](simulation.md)). Measure
+  the real wheels on the real runway, then set `runway_mu` and the simulators'
+  table (`field.js`, `sil.py`).
+* The PC simulator's ground is flat; hills, buildings and trees exist in the
+  browser simulator only.
+* **Low circuits are not checked against the ground**: at the default 8 m, 2 of
+  120 simulated flights over the new fields were blown into a building or tree
+  in 3 m/s of wind with automatic avoidance off (none at 25 m).
+* **Landing before the dongle is located, wind turned, no pitot**: 1 of 80
+  landings ended about 100 m off (the regression allows one in nine).
+
 ## Antenna pattern of the plane's module
 
 The ESP32-S3-WROOM-1's measured 3D pattern is in the OTA antenna report

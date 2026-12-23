@@ -49,6 +49,7 @@ jobs:
           sudo apt-get install -y clang lld
           sim/wasm/build.sh
           node tests/test_runway.js & runway=$!
+          node tests/test_field.js
           node tests/test_browser_sim.js
           wait $runway
 

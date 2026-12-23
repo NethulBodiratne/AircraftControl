@@ -18,7 +18,7 @@ const PHASES = {
   ORBIT: ["Circling", "Constant-bank orbit, holding altitude"],
   APPRCH: ["Approach", "Descending to land"], FLARE: ["Flare", "About to touch down"],
   ROLLOUT: ["Roll-out", "Slowing down after landing"], RECOVER: ["Recovering", "Levelling after an upset"],
-  EMLAND: ["EMERGENCY LANDING", "Gliding down in circles with the motor off (or a powered descending orbit if glide_failsafe = 0)"],
+  EMLAND: ["EMERGENCY LANDING", "Motor off: gliding to a landing place in reach, else down in circles (powered descending orbit if glide_failsafe = 0)"],
   GLIDEFS: ["IMU FAILED - GLIDING", "Motor off, surfaces at trim"],
   MANUAL: ["Manual control", "A pilot is flying"], LANDED: ["Landed", ""],
   TUNE: ["Calibrating in flight", "Racetrack while learning trims and gains"],
@@ -294,8 +294,9 @@ function onState(st) {
 
   // Flight timer
   const armed = !!(m.SYS && m.SYS.armed);
-  if (armed && !S.wasArmed) S.flightStart = t;
-  if (armed && S.flightStart != null) S.flightTime = t - S.flightStart;
+  const tp = m.SYS && m.SYS.t_ms > 0 ? m.SYS.t_ms / 1000 : t;   // the plane's own clock (right at any simulator speed)
+  if (armed && !S.wasArmed) S.flightStart = tp;
+  if (armed && S.flightStart != null) S.flightTime = Math.max(0, tp - S.flightStart);
   if (!armed) S.flightStart = null;
   S.wasArmed = armed;
 }

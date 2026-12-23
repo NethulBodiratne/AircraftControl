@@ -346,6 +346,34 @@ def parse_failures(items):
     return out
 
 
+# What the wheels roll on: rolling resistance, sideways grip of a main wheel
+# (static, sliding) and of the tail wheel (sliding; a third more static). Same figures as the browser
+# simulator (ground/web/static/sim/field.js); estimates for our 20 mm wheels
+# (docs/simulation.md), to be measured on the real plane.
+SURFACES = {"asphalt": (0.03, 0.85, 0.7, 0.8), "concrete": (0.025, 0.9, 0.75, 0.85),
+            "short": (0.10, 0.8, 0.6, 1.2), "long": (0.20, 0.7, 0.5, 1.2)}
+STRIP_N, STRIP_HALF = (-60.0, 130.0), 8.0   # the runway, m along and beside the take-off heading
+
+
+def surface_at(args, ne):
+    """The surface under the plane: the runway, or the grass off it."""
+    h = math.radians(args.runway_heading)
+    along, side = ne[0] * math.cos(h) + ne[1] * math.sin(h), ne[1] * math.cos(h) - ne[0] * math.sin(h)
+    name = args.surface if STRIP_N[0] < along < STRIP_N[1] and abs(side) < STRIP_HALF else args.grass
+    roll, stat, slide, tail = SURFACES[name]
+    if args.wet:
+        hard = name in ("asphalt", "concrete")
+        roll, stat, slide, tail = roll * (1.15 if hard else 1.3), stat * 0.65, slide * 0.65, tail * (0.65 if hard else 0.75)
+    return roll, stat, slide, tail
+
+
+def set_surface(fdm, s):
+    for i in range(3):
+        fdm[f"gear/unit[{i}]/rolling_friction_coeff"] = s[0]
+        fdm[f"gear/unit[{i}]/static_friction_coeff"] = s[1] if i < 2 else s[3] * 4 / 3
+        fdm[f"gear/unit[{i}]/dynamic_friction_coeff"] = s[2] if i < 2 else s[3]
+
+
 def setup_fdm(args):
     root = os.path.join(HERE, "jsbsim")
     fdm = jsbsim.FGFDMExec(root, None)
@@ -492,6 +520,7 @@ def run(args):
     # True position north/east of the start, integrated from the NED
     # velocity (JSBSim's distance-from-start properties are unsigned).
     true_ne = [0.0, 0.0]
+    on_surface = None
     wall0 = time.time()
     out = core.out
     st = core.status
@@ -620,6 +649,11 @@ def run(args):
             # Parked (disarmed, nearly still, motor off): it stays where it
             # was put, as a real plane sitting in grass does.
             fdm["forces/hold-down"] = hold
+            if AIRCRAFT[args.aircraft]["params"].get("tail_dragger"):
+                sf = surface_at(args, true_ne)
+                if sf != on_surface:
+                    on_surface = sf
+                    set_surface(fdm, sf)
             # Reverse thrust: the propeller stops and turns backwards
             # (~0.3 s), then pushes about half as hard as forwards.
             want = 0.0
@@ -990,6 +1024,9 @@ def build_parser():
     ap.add_argument("--fdm-rate", type=float, default=400.0, help="physics Hz")
     ap.add_argument("--log-rate", type=float, default=50.0)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--surface", choices=list(SURFACES), default="asphalt", help="the runway")
+    ap.add_argument("--grass", choices=list(SURFACES), default="short", help="the ground off the runway")
+    ap.add_argument("--wet", action="store_true", help="wet ground: less grip, a little more drag")
     ap.add_argument("--runway-heading", type=float, default=0.0)
     ap.add_argument("--wind-shift", default=None, metavar="T:DEG",
                     help="at T seconds the wind swings to blow from DEG (same strength)")

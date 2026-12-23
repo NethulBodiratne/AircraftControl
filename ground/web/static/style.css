@@ -283,3 +283,4 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
 .chart-ext b { color: var(--text); font-weight: 600; font-family: var(--mono); margin-left: 5px; }
 .chart-ext i { display: inline-block; width: 10px; height: 3px; margin-right: 5px; vertical-align: middle; }
 .chart-ext .fl button { min-width: 22px; height: 20px; padding: 0 5px; margin: 0 4px; font-size: 13px; line-height: 1; }
+#simpanel .simgrid > * { min-width: 0; } #simpanel .simgrid select { width: 100%; min-width: 0; }

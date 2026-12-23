@@ -374,7 +374,7 @@ class BrowserSim {
         const ac = this.ac, hgt = -ac.pos[2];
         for (const o of this.obstacles()) {
           if (Math.abs(ac.pos[0] - o.n) < o.r + 0.4 && Math.hypot(ac.pos[0] - o.n, ac.pos[1] - o.e) < o.r + 0.4 && hgt < (o.z || 0) + o.h) {
-            ac.crashed = `flew into a ${o.cls} (${o.h} m tall)`;
+            ac.crashed = `flew into a ${o.cls} (${Math.round(o.h)} m tall)`;
             break;
           }
         }

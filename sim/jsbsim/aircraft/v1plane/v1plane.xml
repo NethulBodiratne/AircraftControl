@@ -62,7 +62,9 @@
 
   <ground_reactions>
     <!-- Folding main legs: 3 mm carbon rod in a printed fairing, 0.61 mm/N
-         per leg (1640 N/m), 20 mm TPU wheels, 191 mm track. Retractable:
+         per leg (1640 N/m), 20 mm TPU wheels, 191 mm track. Friction here is
+         short grass; sil.py sets it from the surface under the wheels
+         (options surface, grass, wet; asphalt runway by default). Retractable:
          gear/gear-cmd-norm 1 = down, 0 = up (sil.py drives it). -->
     <contact type="BOGEY" name="LEFT_MAIN">
       <location unit="M"> <x> 0.275 </x> <y> -0.0955 </y> <z> -0.141 </z> </location>

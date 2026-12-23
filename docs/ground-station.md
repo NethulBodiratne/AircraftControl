@@ -123,10 +123,10 @@ the weight & balance calculator.
 
 | Alert | Level | Condition (airborne unless noted) | Callout / sound |
 |---|---|---|---|
-| STALL | warning | airspeed < 1.05 × stall speed (corrected for bank), or LOW_ENERGY from the flight controller (no pitot) | "Stall, stall" + stick shaker |
-| AIRSPEED LOW | caution | airspeed < 1.25 × stall speed | "Airspeed low" |
+| STALL | warning | airspeed < 1.05 × stall speed (corrected for bank; 0.97 × on the approach, silent from the flare on), or LOW_ENERGY from the flight controller (no pitot) | "Stall, stall" + stick shaker |
+| AIRSPEED LOW | caution | airspeed < 1.25 × stall speed (1.08 × on the approach, silent from the flare on) | "Airspeed low" |
 | OVERSPEED | warning | airspeed > Vne | "Overspeed" + clacker |
-| PULL UP | warning | sinking > 1.5 m/s with < 4 s (2 s on approach) to the ground | whoop-whoop "Pull up" |
+| PULL UP | warning | sinking > 1.5 m/s with < 4 s to the ground (on the approach > 2.2 m/s and < 2 s) | whoop-whoop "Pull up" |
 | TERRAIN | warning | rangefinder shows the ground rising > 2 m/s below 8 m | "Terrain, terrain" |
 | TOO LOW | caution | < 3 m above ground outside take-off/landing | "Too low, terrain" |
 | SINK RATE | caution | sink > limit (3 m/s) below 50 m | "Sink rate" |
@@ -147,6 +147,11 @@ the weight & balance calculator.
 | CPU busy | caution | flight computer > 80 % of each cycle | chime |
 | Advisories | info | no pitot (limited stall warning), calibration running, you are flying, recording | — |
 
+**Landings are judged as landings.** Low, slow and sinking is how a landing
+should look, so speed, height and terrain alerts stay silent while the
+approach is flown as planned and come back when it leaves that: slower than
+the approach should be, sinking too fast, gear not down, a sensor failing.
+
 Every alert is spoken with the browser's speech voice. Browsers only allow
 sound after a click on the page; until then an advisory says so. **🔊 Test
 alerts** plays a chime and a callout to check the speakers.
@@ -162,7 +167,9 @@ battery is critical.
 ## Glide down and power saving
 
 **Glide down** (command bar, or the console command `glide`) stops the motor
-and makes the plane circle down gently and land where it is: pitch holds
+and makes the plane glide to a landing place, if one is in reach, or circle
+down gently where it is ([takeoff-landing.md](takeoff-landing.md),
+"Glide range"): pitch holds
 `glide_speed_mps` when airspeed is known, otherwise `glide_pitch_deg`; it
 flares with the rangefinder or barometer and disarms after touchdown. The
 flight controller does the same by itself when it has no better option:
@@ -265,6 +272,14 @@ The **🧪 Simulator** button opens the controls:
 
 * time ×1 / ×2 / ×4, reset the plane to the runway, power-cycle the flight
   computer;
+* the **field**: a new random one each session (it has a number: type it in to
+  fly there again; **New random field** for another, or one after every
+  flight), or a large park, farmland, the edge of a suburb, a lakeside, hill
+  country, or the old simple one. They have trees, hedges, houses, barns,
+  poles, fences, roads, ponds, crops and hills that the plane can fly into,
+  roll over and see. The circuit side is kept flat and free of tall things;
+* what the **runway** and the ground round it are made of, and wet or dry
+  ([simulation.md](simulation.md) has the figures);
 * wind, direction, turbulence;
 * which sensors are fitted (pitot, rangefinder, GPS, ESC telemetry, camera
   with obstacle detector, the Pi running VIO, the ground dongle), the
@@ -281,6 +296,13 @@ The **🧪 Simulator** button opens the controls:
   effectiveness, warped wing, battery size, link delay;
 * one-click scenarios: low battery, motor failure, gusty day, tail-heavy, weak
   controls + warped wing.
+
+The dongle stands on a small control tower, 2 m tall with a radio dish. The
+camera shows it, the obstacle detector reports it and the plane can hit it.
+The runway recognition leaves it out (its direction in the skyline, the ground
+under it in the map), so the way home still rests on the radio ranges, the
+camera navigation and the runway itself (`tests/test_field.js` checks this with
+the tower moved and with the same tower at another place).
 
 The simulated Pi answers the flight computer the way the PC simulator's
 does (`sim/vio_sim.py`): VIO in its own frame with a scale error and drift,
@@ -571,13 +593,27 @@ grass runways, wind 2 m/s): runway shown 4–8 m off (median of a day), 90 %
 within 5–12 m; stops 0–14 m beside the original centre line. Standing within
 5 m: never "not on it"; at 30–50 m: "not" or "unsure".
 
+## Maps and graphs
+
+Every map zooms: mouse wheel, pinch, double click or the + and − buttons; drag
+to move it, **Fit** to follow the plane again.
+
+Under every graph stand the lowest and highest value of each line in the flight,
+from arming to disarming. ‹ and › step through the earlier flights of this
+session (up to 50; they are gone when the page is closed, the logs are not).
+
+On the navigation map the orange dashed line is how far the plane could glide
+straight ahead in each direction right now, wind included; the solid orange line
+the path it would fly to its landing place. The **Glide range** card has the
+numbers.
+
 ## Files
 
 ```
 ground/gcs.py            program: links, logging, camera, WebSocket server
 ground/protocol.py       telemetry encoder/decoder (matches the firmware)
 ground/web/index.html    the screen
-ground/web/static/       app.js (screen logic), runway.js (runway recognition), sim/ (demo plane), style.css
+ground/web/static/       app.js (screen logic), runway.js (runway recognition), mapview.js (map zoom), glidepanel.js (glide range), sim/ (demo plane), style.css
 ground/logs/             telemetry logs (*.tlm), CSV exports
 ground/media/            photos and videos
 ground/settings.json     your settings (battery, motor/prop, camera URLs)

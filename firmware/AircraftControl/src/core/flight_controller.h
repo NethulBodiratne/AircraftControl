@@ -260,6 +260,7 @@ class FlightController {
   uint8_t gSrc_ = 0, gAround_ = 0;
   bool glideState(glide::State* s) const;
   void planGlide(float margin);
+  bool stretchHome();
   void keepGlide();
   bool flyGlide(float dt);
   void learnGlide(float dt);
@@ -288,6 +289,7 @@ class FlightController {
   uint32_t boundSinceMs_ = 0;    // a lower bound beyond the estimate since
   // Geofence and homing helpers
   uint32_t fenceSinceMs_ = 0;
+  uint32_t critReachMs_ = 0;     // battery critical: flying on into glide range since then (0 = not)
   bool fenceReturn_ = false;     // LINK_RECOVER phase flown because of the fence
   bool fenceToDongle_ = false;   // that breach was the radio range: home = the dongle
   bool manualBlock_ = false;     // the plane took over: manual needs the switch released first

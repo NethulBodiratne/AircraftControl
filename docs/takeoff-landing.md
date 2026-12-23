@@ -218,6 +218,40 @@ the position estimate. A 10 m strip still needs the pilot.
   rotation and no acceleration along the runway for 1.5 s, with the gravity
   part of the sitting pitch taken off.
 
+### Glide range
+
+All flight long, twice a second, the flight controller works out from its
+height, speed, the wind and its glide ratio what it could reach with the motor
+off, turns included, and shows it on the map. It acts on it when the motor
+fails, on **Glide down**, on a failsafe landing and when the battery is
+critical. It takes the first of these whose whole path (turn, straight, turn,
+final) needs less height than it has:
+
+1. the original runway, when the ground station knows where it is and the
+   dongle is located;
+2. this flight's take-off point, along the runway either way, else across it;
+3. a spot 35 m to the side of the dongle, facing the wind (never at the
+   dongle: someone may be standing there);
+4. none: it circles down where it is, facing the wind for the last 14 m, and
+   keeps looking for a place that comes into reach.
+
+With height to spare it swings out to the side; the path is worked out again
+five times a second until the last turn. `glide_ld` (9) is the glide ratio it
+starts with, measured again in every glide; `glide_home` 0 switches all this
+off (circling down only).
+
+**Battery critical a little short of the range:** the motor still runs then,
+so the plane flies on towards home for up to 20 s until a landing place is in
+reach, and glides from there. Not when 20 s would not be enough, nor when the
+voltage falls 0.45 V below `batt_crit_v`.
+
+In the simulator: 192 motor-off glides from 25 and 40 m in 0 and 3 m/s of wind
+without a crash. From 40 m nearly all reach a landing place, from 25 m most in
+calm air and a third to a half in 3 m/s. Touchdown is mostly within 10 m of the
+line, with single misses beyond 50 m. Of 22 critical batteries on 22 fields
+all landed unharmed, most within 60 m of the take-off point (before the 20 s
+were added, 2 of 10 flew into trees).
+
 ### Landing direction
 
 The plane lands on the take-off heading, or on its reciprocal when the wind

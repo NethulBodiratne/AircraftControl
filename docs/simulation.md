@@ -68,6 +68,7 @@ speed and surfaces).
 | `--turbulence 0..3` | MIL‑spec turbulence (2 = moderate) |
 | `--mass 1.25` | take-off mass, kg (1.0–1.25; default 1.1) |
 | `--cg-shift 0.008` | CG moved aft by 8 mm (needs a mass above 1.0 kg) |
+| `--surface asphalt` / `--grass short` / `--wet` | what the wheels roll on: the runway (190 × 16 m along the take-off heading) and the ground off it; `asphalt`, `concrete`, `short`, `long` (default: asphalt runway, short grass round it) |
 | `--runway 25` | usable runway, m (default 25: the 1.1 kg plane needs about 14.5 m) |
 | `--gear-type 2` | folding main gear with servo feedback (default: fixed) |
 | `--rangefinder tfluna` | 0.2–8 m lidar instead of the VL53L1X |
@@ -212,9 +213,31 @@ and only then write the same values to the aircraft (`set NAME VALUE` +
 * Crosswind on the ground: with a 191 mm track and a 2 m span a tip touches
   at about 11° of bank. `landing_wind.py` lands in up to 4 m/s from every
   direction without a strike; stronger winds are untested.
-* The ground is short grass: rolling friction 0.10 on all wheels, tail-wheel
-  sideways grip 1.6 (an estimate; at 0.8 a crosswind swung the parked plane
-  40°). A parked, disarmed plane is held still by its brakes once it has
+* **Friction is estimated, not measured.** Until Dec 22 every surface, the
+  runway included, rolled like short grass (0.10). Both simulators now use:
+
+  | Surface | Rolling | Main wheels sideways (sliding) | Tail wheel sideways (sliding) |
+  |---|---|---|---|
+  | asphalt | 0.03 | 0.7 | 0.8 |
+  | concrete | 0.025 | 0.75 | 0.85 |
+  | short grass | 0.10 | 0.6 | 1.2 |
+  | long grass | 0.20 | 0.5 | 1.2 |
+
+  Wet: rolling × 1.15 (hard) or × 1.3 (grass), grip × 0.65–0.75. Published
+  figures for full-size aircraft are 0.02 for dry pavement, 0.04–0.06 for firm
+  short grass and 0.08–0.12 for long or wet grass (Embry-Riddle,
+  *Introduction to Aerospace Flight Vehicles*, ch. 52); ours are higher because
+  a 20 mm wheel sinks into and climbs over what a big tyre rolls across. The
+  plane rolls on from 6 m/s without brakes for 41 m on asphalt, 46 m on
+  concrete, 20 m on short and 12 m on long grass. To measure it: let the
+  finished plane roll out from a known speed, or pull it with a luggage scale
+  (force / weight = the rolling figure; set `runway_mu` to it).
+* **Asphalt grips the tail wheel less than grass**, so wind turns the plane
+  while it waits for the motor: from 3 m/s of wind at 45–90° (turbulence 1)
+  the simulated take-off is called off ("the plane was moved"); on short grass
+  from 3 m/s at 90°, 4 m/s at 45°. Point it into the wind or hold the tail
+  until the motor starts.
+* A parked, disarmed plane is held still by its brakes once it has
   settled (after 1 s; the wind starts then too): without that JSBSim lets it
   creep downwind ~20 m in 30 s. While held, the simulated accelerometer
   reads plain gravity. Measure the real plane on its field and adjust.
@@ -229,5 +252,6 @@ The same flight core also runs in the ground-station page, compiled to
 WebAssembly (`sim/wasm/build.sh`), flying a JavaScript port of the aircraft
 model (`sim/wasm/export_aircraft.py` exports the JSBSim coefficients). See
 [ground-station.md](ground-station.md#simulator-in-the-browser). Check:
-`node tests/test_browser_sim.js`; runway recognition with a simulated camera
+`node tests/test_browser_sim.js`; the simulated fields, glides, landing alerts
+and surfaces: `node tests/test_field.js`; runway recognition with a simulated camera
 (`sim/camsim.js`): `node tests/test_runway.js`.

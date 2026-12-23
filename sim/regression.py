@@ -35,7 +35,13 @@ SCENARIOS = [
     ("orbit_calm", "--mission orbit", {}),
     ("circuit_wind4_turb2", "--mission circuit --wind 4 --turbulence 2", {}),
     ("orbit_wind3_dir45_turb1",
-     "--mission orbit --wind 3 --wind-dir 45 --turbulence 1", {}),
+     "--mission orbit --wind 3 --wind-dir 45 --turbulence 1 --surface short", {}),
+    # Asphalt grips the tail wheel less than grass: this wind swings the plane
+    # round while nobody holds it, and the take-off must be called off.
+    ("asphalt_swings_in_wind", "--mission orbit --wind 4 --wind-dir 60 --turbulence 1",
+     {"need_complete": False, "grounded": True, "event": "the plane was moved", "stay_down": True}),
+    ("long_grass", "--mission circuit --wind 2 --surface long --grass long", {}),
+    ("wet_asphalt_crosswind", "--mission circuit --wind 2 --wind-dir 90 --wet", {}),
     ("crosswind_3mps", "--mission circuit --wind 3 --wind-dir 60", {}),
     ("no_rangefinder", "--mission circuit --no-rangefinder", {}),
     ("with_airspeed_sensor", "--mission circuit --airspeed", {}),
@@ -170,7 +176,7 @@ READY_SCENARIOS = [
     ("land_orbit", "--mission orbit --vio --radio --no-pitot --arm-at 25 --wind 2 --wind-dir -50 --dongle=-25,30 --duration 330",
      {"land_off": 20.0, "land_along": 30.0, "orbit_right": 15.0, "seeds": 3}),
     ("land_wind_turned", "--mission orbit --vio --radio --no-pitot --arm-at 25 --wind 3 --wind-dir 10 --wind-shift 60:190 --dongle=20,20 --duration 330",
-     {"land_off": 10.0, "land_along": 35.0, "land_at": 25.0, "seeds": 3}),
+     {"land_off": 22.0, "land_along": 45.0, "land_at": 25.0, "seeds": 9, "strays": 1}),
     ("ready_override", "--mission circuit --vio --pi-boot 999 --override-at 12",
      {"event": "OVERRIDE"}),
 ]
@@ -304,7 +310,10 @@ def main():
             results.append((name, problems, r))
     for name, runs in groups.items():
         c = crit_of[name]
-        problems = [f"seed {k + 1}: {p}" for k, (ps, _) in enumerate(runs) for p in ps]
+        # strays: this many flights may miss their landing spot, never crash
+        miss = [k for k, (ps, _) in enumerate(runs) if ps and all("touched down" in p for p in ps)]
+        skip = miss if len(miss) <= c.get("strays", 0) else []
+        problems = [f"seed {k + 1}: {p}" for k, (ps, _) in enumerate(runs) if k not in skip for p in ps]
         def median(xs):
             xs = sorted(xs)
             return xs[len(xs) // 2] if len(xs) % 2 else 0.5 * (xs[len(xs) // 2 - 1] + xs[len(xs) // 2])

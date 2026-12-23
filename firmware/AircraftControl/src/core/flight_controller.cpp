@@ -1049,6 +1049,7 @@ void FlightController::runSafetyChecks(const FcSensorFrame& s) {
     manual_ = true;
     manualWasActive_ = true;
     linkRecoverUsed_ = false;
+  critReachMs_ = 0;
     emit(EV_MANUAL_ON);
     setPhase(FC_PHASE_MANUAL);
   } else if (manual_ && !wantManual && armed_) {
@@ -1116,7 +1117,10 @@ void FlightController::runSafetyChecks(const FcSensorFrame& s) {
       }
     } else if (phase_ != FC_PHASE_EMERGENCY_LAND && phase_ != FC_PHASE_FLARE &&
                phase_ != FC_PHASE_APPROACH && phase_ != FC_PHASE_RECOVERY) {
-      enterEmergencyLand();
+#if FC_NAV
+      if (!stretchHome())
+#endif
+        enterEmergencyLand();
     }
   }
   if ((faults_ & FC_FAULT_BATTERY_LOW) && airborne_) missionTimeUp_ = true;
@@ -1323,6 +1327,29 @@ void FlightController::keepGlide() {
   gl_.len = p.len;
 }
 
+// Battery critical, but no landing place in glide range yet: the last of the
+// battery is worth more flying towards home than circling down where it is.
+// For kStretchMs at most, only when that is enough to get in range, and only
+// while the pack still holds up. true = still flying there.
+bool FlightController::stretchHome() {
+  const uint32_t kStretchMs = 20000u;
+  if (p_.glide_home < 0.5f || manual_ || glideForced_ || (faults_ & FC_FAULT_MOTOR) || !(batteryV_ > p_.batt_crit_v - 0.45f)) return false;
+  if (gl_.src || !(gl_.need > 0.0f)) return false;  // in range: motor off now; or no idea where home is
+  float home;
+  if (!homeHeading(&home)) return false;
+  if (!critReachMs_) {
+    if ((gl_.need * 1.12f - gl_.have) * p_.glide_ld > 0.001f * kStretchMs * p_.cruise_speed_mps) return false;  // too far for that
+    critReachMs_ = nowMs_ ? nowMs_ : 1;
+    emit(EV_BATT_REACH, gl_.need - gl_.have);
+    fenceReturn_ = true;  // straight home, no waiting for a link
+    fenceToDongle_ = false;
+    altSp_ = clampf(alt_.altitude(), 5.0f, p_.max_alt_m - 1.0f);
+    resetControllers();
+    setPhase(FC_PHASE_LINK_RECOVER);
+  }
+  return phase_ == FC_PHASE_LINK_RECOVER && nowMs_ - critReachMs_ < kStretchMs;
+}
+
 // Motor off: along the planned path. false = nothing in reach, circle down.
 bool FlightController::flyGlide(float dt) {
   if (p_.glide_home < 0.5f) return false;
@@ -1438,6 +1465,7 @@ void FlightController::checkFence() {
   const bool rangeFresh = no.measRange > 0.0f && no.measAgeMs < 3000u && (no.measSrc == 1 || no.measSrc == 3);
   const bool outHome = p_.fence_r_m > 0.0f && posOk && d > p_.fence_r_m;
   const bool outRange = p_.fence_range_m > 0.0f && rangeFresh && no.measRange > p_.fence_range_m;
+  if (critReachMs_ && phase_ == FC_PHASE_LINK_RECOVER) return;  // battery critical, on the way into glide range
   if (fenceReturn_ && phase_ == FC_PHASE_LINK_RECOVER) {
     // Flying back: inside again with a margin -> hand-off orbit.
     const bool inHome = p_.fence_r_m <= 0.0f || !posOk || d < 0.8f * p_.fence_r_m;

@@ -100,7 +100,7 @@
       this.usedAs = 0; this.battV = o.cells * 4.18; this.current = 0;
       this.gust = [0, 0, 0];
       this.specificForce = [0, 0, -G];
-      this.crashed = null; this.onGround = true; this.maxSinkAtTouch = 0; this.parked = true;
+      this.crashed = null; this.onGround = true; this.maxSinkAtTouch = 0; this.parked = this.held = true;
       this.t = 0;
       this.aero = { V: 0, alpha: 0, beta: 0, qbar: 0, CL: 0, thrust: 0, rpm: 0 };
     }
@@ -225,7 +225,8 @@
         const Fn = Math.max(0, c.k * depth + c.c * vc[2]);
         const sf = this.opts.surface && c.type === "BOGEY" ? this.opts.surface(pn[0], pn[1]) : null;
         // Held still by hand once disarmed, but nobody grabs it while it still rolls
-        const held = this.parked && Math.hypot(this.vel[0], this.vel[1]) < 0.5;
+        // (once stopped it stays held, gusts included)
+        const held = this.held = this.parked && (this.held || Math.hypot(this.vel[0], this.vel[1]) < 0.5);
         let Fh = [0, 0];
         if (c.type === "BOGEY") {
           anyWheel = true;
@@ -237,7 +238,7 @@
           const vf = vc[0] * fh[0] + vc[1] * fh[1], vs = vc[0] * sh[0] + vc[1] * sh[1];
           // Disarmed = someone is holding the plane (or it is chocked).
           const mu = held ? 0.8 : sf ? sf.roll : c.roll;
-          const ff = -mu * Fn * Math.tanh(vf / (held ? 0.02 : 0.2)), fs = -(held ? 1.2 : sf ? (Math.abs(c.pos[1]) > 1e-3 ? sf.side : sf.tail) : c.mu || 0.6) * Fn * Math.tanh(vs / 0.05);   // sideways grip of this wheel
+          const ff = -mu * Fn * Math.tanh(vf / (held ? 0.02 : 0.2)), fs = -(sf && !held ? (Math.abs(c.pos[1]) > 1e-3 ? sf.side : sf.tail) : c.mu || 0.6) * Fn * Math.tanh(vs / 0.05);   // sideways grip of this wheel
           Fh = [ff * fh[0] + fs * sh[0], ff * fh[1] + fs * sh[1]];
         } else {
           if (c.name === "BELLY") this.bellyContact = true;

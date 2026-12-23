@@ -284,13 +284,14 @@ function drawNavMap(cv, compact) {
   if (!compact) {
     const showRej = !!S.settings.map_rings_rejected, nMax = Math.max(0, +S.settings.map_rings || 0);
     const rings = NAVM.rings.filter((g) => g.kind >= 1 && g.kind <= 3 && (g.st === 0 || showRej)).slice(-nMax);
+    const bands = rings.filter((g) => g.kind === 2).length, soft = Math.min(1, 3 / Math.max(1, bands));   // many bands: each fainter, the map stays readable
     for (const g of rings) {
       const cx = X(g.e), cy = Y(g.n), used = g.st === 0;
       if (g.kind === 3) {   // weak or lost signal: at least this far (dashed)
         ctx.strokeStyle = used ? COLORS.b : COLORS.e; ctx.lineWidth = 1; ctx.globalAlpha = used ? 0.6 : 0.4; ctx.setLineDash([3, 4]);
         ctx.beginPath(); ctx.arc(cx, cy, g.r * sc, 0, 2 * Math.PI); ctx.stroke(); ctx.setLineDash([]);
       } else if (g.kind === 2) {
-        ctx.fillStyle = used ? COLORS.b : COLORS.e; ctx.globalAlpha = used ? 0.10 : 0.06;
+        ctx.fillStyle = used ? COLORS.b : COLORS.e; ctx.globalAlpha = (used ? 0.10 : 0.06) * soft;
         ctx.beginPath(); ctx.arc(cx, cy, Math.max(0, g.hi) * sc, 0, 2 * Math.PI); ctx.arc(cx, cy, Math.max(0, g.lo) * sc, 2 * Math.PI, 0, true); ctx.fill("evenodd");
       } else {
         ctx.strokeStyle = used ? COLORS.c : COLORS.e; ctx.lineWidth = 1; ctx.globalAlpha = used ? 0.7 : 0.5;
