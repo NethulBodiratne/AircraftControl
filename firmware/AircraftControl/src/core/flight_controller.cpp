@@ -1321,7 +1321,13 @@ void FlightController::keepGlide() {
   if (!glideState(&s)) return;
   gl_.have = s.h;
   const glide::Path p = glide::fit(s, gl_.path.n, gl_.path.e, gl_.path.hdg, 1.0f);
-  if (!p.ok) return;
+  if (!p.ok) {  // a little short now: keep flying the path, but say what it costs from here
+    if (p.need < glide::kNever * 0.5f) {
+      gl_.need = p.need;
+      gl_.len = p.len;
+    }
+    return;
+  }
   gl_.path = p;
   gl_.need = p.need;
   gl_.len = p.len;
