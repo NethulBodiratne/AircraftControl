@@ -2166,6 +2166,10 @@ bool FlightController::flyFinal() {
   // than land in front of it.
   const bool early = d > 0.5f * vg;
   if (h < 0.6f) vzSp_ = clampf(vzSp_, -p_.land_sink_mps - 0.15f - 0.5f * h, h < 0.25f && !early ? -0.6f * p_.land_sink_mps : 0.0f);
+  // Never onto the grass: with the edge still ahead, sink no faster than
+  // brings the wheels down 0.4 m behind it.
+  const float toEdge = 0.4f - p_.tail_edge_m - x;
+  if (h < 1.0f && toEdge > 0.0f) vzSp_ = maxf(vzSp_, -maxf(h - 0.02f, 0.0f) * vg / toEdge);
   if (early && want - h > 0.1f) vzSp_ = minf(vzSp_ + 0.8f * (want - h - 0.1f), 0.3f);
   // How rough the air is: what the sink rate misses by, over the last 4 s.
   gustLp_ += 0.005f / 4.0f * (absf(vzSp_ - climbRateForControl()) - gustLp_);

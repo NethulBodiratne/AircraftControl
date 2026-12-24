@@ -98,14 +98,12 @@ units and 30 s live charts:
   and the true errors are drawn too. The Health list carries the same rows, and warnings sound for a Pi
   that stops answering, dead reckoning and a lost position.
 * IMU, Altitude & barometer, Rangefinder, Airspeed, Battery, GPS & map,
-  Camera & vision: picture, obstacles, and the **vision pipeline**: for each
-  processor (camera, Pi CPU, Pi video encoder, ESP32, dongle, this computer's CPU,
-  GPU and NPU) its job, what goes in, what comes out, how often and how long. Below
-  it the pictures themselves: what the Pi compares, with the runway laid over
-  it, the runway it learned from above, its last answers and how far off they
-  were, and the ground station's own picture and map. The pictures show in the
-  simulator only: on the real plane they stay on the Pi, the radio carries its
-  answers
+  Camera & vision: picture, obstacles, the pictures the Pi and the ground station
+  work on (the runway laid over it, the learned runway from above, the last answers),
+  and at the bottom the **vision pipeline**: which processor does what and how the
+  data flows between them, live. The Pi's own pictures show in the simulator only: on
+  the real plane they stay on the Pi. Nothing here depends on the computer the page
+  runs on
 * Motor & ESC, Control surfaces, RC & manual input
 * Settings → **Geofence**: the furthest distance from the take-off point
   and the furthest radio range from the dongle (0 = off); both are drawn on

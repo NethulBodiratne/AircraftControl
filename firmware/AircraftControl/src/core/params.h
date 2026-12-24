@@ -91,7 +91,7 @@
   X(ref_pitch_eff, 2.7f, 0.1f, 50.0f, "pitch rate per effort the gains suit") \
   /* ---- Landing ---- */                                                    \
   X(land_at, 1.0f, 0.0f, 2.0f, "land: 0 on headings and timers, 1 at this flight's take-off point, 2 on the runway the ground station names") \
-  X(land_aim_m, 1.3f, 0.0f, 20.0f, "touchdown aimed this far past the runway's first edge, m (a little more in wind)") \
+  X(land_aim_m, 1.6f, 0.0f, 20.0f, "touchdown aimed this far past the runway's first edge, m (a little more in wind)") \
   X(tail_edge_m, 0.65f, 0.0f, 5.0f, "main wheels to the runway's first edge when lined up for take-off, m (tail wheel on the edge)") \
   X(land_vtd, 1.06f, 1.0f, 1.5f, "airspeed aimed at for touchdown, x stall speed") \
   X(land_vapp, 1.2f, 1.1f, 2.0f, "airspeed on the final approach, x stall speed") \

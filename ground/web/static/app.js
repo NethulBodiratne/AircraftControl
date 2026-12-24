@@ -463,7 +463,7 @@ async function startSim() {
   closeModal();
   try { sim = await BrowserSim.create(simLine, (e) => { S.simCrash = e.text; consoleLine("SIM: " + e.text, "bad"); }); }
   catch (e) { S.demo = false; toast("Could not start the simulator: " + e.message); return; }
-  S.simCrash = null; fieldInit();
+  S.simCrash = null; sim.onCarry = () => { rwyMoved(); mapTrack.length = 0; }; fieldInit();
   Object.keys(local.latest).forEach((k) => delete local.latest[k]);
   $("#demo-pill").classList.remove("hidden");
   $("#btn-sim").classList.remove("hidden");
@@ -947,7 +947,21 @@ function renderTop() {
 }
 
 // What the take-off waits for, the countdown, and the Pi's power.
-const READY = { lastBeep: null };
+const READY = { beeps: null };
+// The only sound before a take-off: short, short, long, and as the long one
+// ends the motor starts. left: s until then; null: called off, be quiet.
+function countdownBeeps(left) {
+  if (left == null) { if (READY.beeps) { try { READY.beeps.disconnect(); } catch (e) { /* gone */ } READY.beeps = null; } return; }
+  if (READY.beeps || S.muted || !S.gesture) return;
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const out = READY.beeps = audioCtx.createGain(); out.gain.value = 0.08; out.connect(audioCtx.destination);
+    for (const [before, dur] of [[3, 0.15], [2, 0.15], [1, 1]]) {
+      const at = left - before; if (at + dur < 0.05) continue;
+      const o = audioCtx.createOscillator(), t = audioCtx.currentTime + Math.max(0, at); o.type = "square"; o.frequency.value = 880; o.connect(out); o.start(t); o.stop(audioCtx.currentTime + at + dur);
+    }
+  } catch (e) { /* audio unavailable */ }
+}
 function renderReady(ph) {
   const r = fresh("RDY", 5) ? msg("RDY") : null, pi = fresh("PI", 5) ? msg("PI") : null;
   const pw = r ? r.pi_pwr : 3, box = $("#ready-panel");
@@ -956,17 +970,14 @@ function renderReady(ph) {
   $("#btn-prepare").disabled = pw === 3 && !S.demo;
   const on = !!r && r.stage > 0 && (ph === "WAITRDY" || ph === "ARMING");
   box.classList.toggle("hidden", !on);
-  if (!on) { READY.lastBeep = null; return; }
+  if (!on) { if (ph !== "TOROLL") countdownBeeps(null); return; }
   const left = Math.max(0, r.left_s), items = READY_ITEMS.filter((_, i) => r.unmet & (1 << i));
   if ((r.unmet & 1) && (mode & 0x80)) items[0] = "Pi: camera or its calibration missing";
   setText("ready-title", r.stage === 2 ? `TAKE-OFF in ${Math.ceil(left)} s: keep clear of the propeller` : "Waiting, motor off");
   setText("ready-sub", r.stage === 2 ? (r.skipped ? "Override: not waiting for the items listed. " : "") + "DISARM stops it." : `Gives up in ${Math.ceil(left)} s. DISARM stops it.`);
   setText("ready-list", items.map((t) => `<li class="warn">${esc(t)}</li>`).join("") || `<li class="ok">Everything ready</li>`);
   $("#btn-override").classList.toggle("hidden", r.stage !== 1);
-  if (r.stage === 2) {  // one beep a second, higher for the last two
-    const n = Math.ceil(left);
-    if (n !== READY.lastBeep) { READY.lastBeep = n; beep(n <= 2 ? 1320 : 880, 0.15, 1); }
-  } else READY.lastBeep = null;
+  if (r.stage !== 2) countdownBeeps(null); else if (left > 0.3 && left < 3.4) countdownBeeps(left - (S.age.RDY || 0));
 }
 
 function renderSimple() {
@@ -1603,16 +1614,20 @@ const RUNWAY = {
 };
 // The simulated field in perspective, far things first: ground in tiles (with
 // its hills), roads, water, crops, the runway, then what stands on it.
+const camAt = () => [sim.ac.pos[0], sim.ac.pos[1], sim.ac.pos[2] - 0.1];   // the camera, 0.1 m above the centre of gravity (camsim.js has it there too)
 function drawSimWorld(ctx, w, h, f, P) {
-  const F = sim.field, q = sim.ac.q, pos = sim.ac.pos, list = [], cam = FDM.qRot(q, [1, 0, 0]), hilly = !!F.h;
+  const F = sim.field, q = sim.ac.q, pos = camAt(), list = [], cam = FDM.qRot(q, [1, 0, 0]), hilly = !!F.h;
   const H = (n, e) => F.height(n, e);
-  // A flat polygon on the ground, cut at 0.3 m in front of the camera
+  // A flat polygon on the ground, cut just in front of the camera. (Standing,
+  // the camera is 0.2 m up: cut at 0.3 m the runway ended in front of it, like
+  // its near edge.)
+  const NEAR = 0.03;
   const poly = (pts, fill, lift = 0) => {
     const c = pts.map(([n, e, z]) => FDM.qRotT(q, [n - pos[0], e - pos[1], -(z ?? H(n, e)) - lift - pos[2]])), out = [];
     for (let i = 0; i < c.length; i++) {
-      const a = c[i], b = c[(i + 1) % c.length], ina = a[0] >= 0.3, inb = b[0] >= 0.3;
+      const a = c[i], b = c[(i + 1) % c.length], ina = a[0] >= NEAR, inb = b[0] >= NEAR;
       if (ina) out.push(a);
-      if (ina !== inb) { const t = (0.3 - a[0]) / (b[0] - a[0]); out.push([0.3, a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])]); }
+      if (ina !== inb) { const t = (NEAR - a[0]) / (b[0] - a[0]); out.push([NEAR, a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])]); }
     }
     if (out.length < 3) return;
     ctx.fillStyle = fill; ctx.beginPath(); out.forEach((p, i) => { const x = w / 2 + f * p[1] / p[0], y = h / 2 + f * p[2] / p[0]; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.closePath(); ctx.fill();
@@ -1644,7 +1659,7 @@ function drawSimWorld(ctx, w, h, f, P) {
   // the runway lies flat: all of it at the distance of its nearest point
   const rn = Math.max(RUNWAY.n0, Math.min(RUNWAY.n1, pos[0]));
   const strip = { asphalt: "#5d5f61", concrete: "#a5a6a2", short: "#7fa25c", long: "#7c9a4c" }[sim.opts.runwaySurface] || "#5d5f61";
-  list.push([Math.max(0, Math.hypot(rn - pos[0], pos[1]) - RUNWAY.half - 4), () => { RUNWAY.paint().forEach((r, i) => poly(r.pts, i ? r.fill : strip, 0.05)); }]);
+  list.push([Math.max(0, Math.hypot(rn - pos[0], pos[1]) - RUNWAY.half - 4), () => { RUNWAY.paint().forEach((r, i) => poly(r.pts, i ? r.fill : strip)); }]);
   for (const o of F.walls) {
     const d = Math.hypot((o.n1 + o.n2) / 2 - pos[0], (o.e1 + o.e2) / 2 - pos[1]); if (d > 300) continue;
     const z1 = H(o.n1, o.e1), z2 = H(o.n2, o.e2);
@@ -1686,7 +1701,7 @@ function drawSimWorld(ctx, w, h, f, P) {
 function drawDemoCamera(cv) {
   const ctx = cv.getContext("2d"), w = cv.width, h = cv.height;
   if (!sim) return;
-  const D2R = Math.PI / 180, tr = sim.truth(), cam = sim.camera(), q = sim.ac.q, pos = sim.ac.pos;
+  const D2R = Math.PI / 180, tr = sim.truth(), cam = sim.camera(), q = sim.ac.q, pos = camAt();
   const f = (w / 2) / Math.tan(cam.hfov / 2 * D2R);
   const P = (n, e, d) => {
     const b = FDM.qRotT(q, [n - pos[0], e - pos[1], d - pos[2]]);
@@ -1988,7 +2003,7 @@ function setupUI() {
     btn.addEventListener("pointerdown", () => { holdT = performance.now(); tick(); });
     ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => btn.addEventListener(ev, cancel));
   };
-  holdButton($("#btn-arm"), () => { sendCmd("arm yes"); beep(520, 0.25, 2); });
+  holdButton($("#btn-arm"), () => { sendCmd("arm yes"); });
   holdButton($("#btn-override"), () => sendCmd("arm override"));
   // camera
   $("#btn-photo").onclick = $("#btn-photo2").onclick = () => cameraAction("photo");

@@ -6,18 +6,8 @@
  * Globals from app.js, navpanel.js, runwaypanel.js.
  */
 "use strict";
-const VIS = { looks: -1, at: null, map: null, mapAt: -1e9, mapLooks: -1, idle: -1e9, fixes: 0, rate: [], gpu: undefined, ground: { n: 0, ms: 0, pic: null, at: 0, rate: [] }, last: 0 };
+const VIS = { looks: -1, at: null, map: null, mapAt: -1e9, mapLooks: -1, idle: -1e9, fixes: 0, rate: [], flowAt: -1e9, fixN: -1, ground: { n: 0, ms: 0, pic: null, at: 0, rate: [] }, last: 0 };
 
-function visGpu() {                                      // which graphics chip draws this page
-  if (VIS.gpu !== undefined) return VIS.gpu;
-  VIS.gpu = null;
-  try {
-    const gl = document.createElement("canvas").getContext("webgl"), x = gl && gl.getExtension("WEBGL_debug_renderer_info");
-    if (gl) VIS.gpu = String(gl.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : gl.RENDERER)).replace(/^ANGLE \((.*)\)$/, "$1");
-    const lose = gl && gl.getExtension("WEBGL_lose_context"); if (lose) lose.loseContext();
-  } catch (e) { /* none */ }
-  return VIS.gpu;
-}
 // Called by runwaypanel.js for every picture the ground station works on
 function visGround(pic) {
   const g = VIS.ground, A = window.RunwayFinder && RunwayFinder.Session.prototype;
@@ -91,48 +81,71 @@ function visDrawMosaic(cv, s) {
   const ctx = visGrey(cv, d, W, W); ctx.fillStyle = COLORS.b; ctx.beginPath(); ctx.arc(R + n.pe - ce, R - n.pn + cn, 2, 0, 7); ctx.fill(); return true;
 }
 
-// ---- the tab ---------------------------------------------------------------
-const VS = (st, text) => `<span class="tag ${st}">${text}</span>`;
-const vf = (v, d = 1, u = "") => (num(v) ? v.toFixed(d) + u : "—");
-function visRow(where, chip, job, state, input, output, rate, time) {
-  return `<tr><td><b>${where}</b><div class="muted">${chip}</div></td><td>${job}<div style="margin-top:3px">${state}</div></td><td>${input}</td><td>${output}</td><td class="num">${rate}</td><td class="num">${time}</td></tr>`;
+// ---- the data path: boxes and arrows, drawn once, only the words change ------
+const VF = {
+  // id: [x, y, title, where it runs]
+  boxes: {
+    cam: [14, 196, "Camera", "Pi camera"], vio: [272, 40, "Motion tracking", "Pi CPU"], rec: [272, 196, "Runway recognition", "Pi CPU"], enc: [272, 366, "Video compression", "Pi video chip"],
+    fc: [560, 118, "Flight control", "ESP32"], gnd: [930, 40, "Runway finder", "ground station CPU"], det: [930, 196, "Obstacle detector", "ground station NPU, GPU or CPU"], show: [930, 366, "Live picture", "ground station GPU or CPU"],
+  }, W: 204, H: 92,
+  // id: [path, words, x, y, where they start]
+  arrows: {
+    cv: ["M116 196 V86 H270", "grey picture", 126, 76], cr: ["M218 242 H270", "grey", 222, 234], ce: ["M116 288 V412 H270", "colour video", 126, 404],
+    vr: ["M340 132 V194", "position, attitude", 348, 168], vf: ["M476 70 H640 V116", "position, speed", 486, 62], rf: ["M476 250 H640 V212", "place on the runway", 486, 268], iv: ["M600 118 V96 H478", "gyro, accelerometer", 486, 112],
+    ed: ["M476 396 H850 V250 H928", "video over Wi-Fi", 486, 388], es: ["M476 430 H928", "", 0, 0], eg: ["M850 270 V112 H928", "grey copy", 858, 104],
+    fg: ["M764 146 H820 V70 H928", "telemetry", 832, 62], df: ["M928 222 H800 V190 H766", "avoid", 806, 214],
+  },
+};
+function visFlow() {                                     // the drawing, once
+  const V = VF, box = Object.entries(V.boxes).map(([id, [x, y, t, w]]) => `<g id="vf-${id}" class="vf-box"><rect x="${x}" y="${y}" width="${V.W}" height="${V.H}" rx="8"/><circle cx="${x + V.W - 14}" cy="${y + 16}" r="5"/><text class="t" x="${x + 12}" y="${y + 21}">${t}</text><text class="w" x="${x + 12}" y="${y + 37}">${w}</text><text class="v" x="${x + 12}" y="${y + 60}"></text><text class="v" x="${x + 12}" y="${y + 78}"></text></g>`).join("");
+  const arr = Object.entries(V.arrows).map(([id, [d, t, x, y]]) => `<g id="va-${id}" class="vf-arrow"><path d="${d}" marker-end="url(#vf-m)"/><text x="${x}" y="${y}">${t}</text></g>`).join("");
+  document.getElementById("vis-flow").innerHTML = `<svg viewBox="0 0 1148 476" role="img" aria-label="How pictures and results travel from the camera to the flight computer and the ground station"><defs><marker id="vf-m" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L8 4 L0 8 z" fill="context-stroke"/></marker></defs>
+    <rect class="lane" x="2" y="2" width="778" height="472" rx="10"/><text class="lane-t" x="14" y="22">ON THE PLANE</text><rect class="lane" x="912" y="2" width="234" height="472" rx="10"/><text class="lane-t" x="926" y="22">GROUND STATION</text>${arr}${box}</svg>`;
 }
+const visPut = (el, v) => { if (el.textContent !== v) el.textContent = v; };
+function visBox(id, on, a, b) { const g = document.getElementById("vf-" + id), v = g.querySelectorAll(".v"), c = "vf-box " + on; if (g.getAttribute("class") !== c) g.setAttribute("class", c); visPut(v[0], a || ""); visPut(v[1], b || ""); }
+function visArrow(id, on, t) { const g = document.getElementById("va-" + id), c = "vf-arrow" + (on ? " on" : ""); if (g.getAttribute("class") !== c) g.setAttribute("class", c); if (t) visPut(g.querySelector("text"), t); }
+
+// ---- the tab ---------------------------------------------------------------
+const vf = (v, d = 1, u = "") => (num(v) ? v.toFixed(d) + u : "—");
+const vSide = (v) => `${vf(Math.abs(v))} m ${v > 0 ? "right" : "left"}`;
 function renderVision() {
   if (S.mode !== "dev" || curTab !== "camera") return;
   const t = now(); if (t - VIS.last < 0.19) return; VIS.last = t;   // 5 a second are enough
-  const demo = S.demo && sim, pi = demo ? sim.pi : null, V = demo ? sim.vision : null, X = V && V.X, sys = msg("SYS"), nav = fresh("NAV", 3) ? msg("NAV") : null, alt = msg("ALT"), out = msg("OUT"), P = fresh("PI", 5) ? msg("PI") : null, rwy = fresh("RWY", 5) ? msg("RWY") : null;
+  const demo = S.demo && sim, pi = demo ? sim.pi : null, V = demo ? sim.vision : null, X = V && V.X, sys = msg("SYS"), nav = fresh("NAV", 3) ? msg("NAV") : null, P = fresh("PI", 5) ? msg("PI") : null, rwy = fresh("RWY", 5) ? msg("RWY") : null;
   const v = pi && pi.view, live = v && sim.t - v.t < 1.2, landing = sys && /APPRCH|FLARE/.test(sys.phase), on = demo ? pi.runSince != null : !!(P && P.vio_req === 2);
-  const ready = X && X.rw_ready(), o = ready ? { edge: -0.65, len: X.rw_length() > 1 ? X.rw_length() : 40, half: X.rw_width() / 2, slope: X.rm_slope(), centre: X.rm_centre() } : null;
-  // rates
+  const edge = -0.65, ready = X && X.rw_ready(), o = ready ? { edge, len: X.rw_length() > 1 ? X.rw_length() : 40, half: X.rw_width() / 2, slope: X.rm_slope(), centre: X.rm_centre() } : null;
   if (pi && VIS.looks !== (pi.looks || 0)) { if ((pi.looks || 0) > VIS.looks) for (let i = Math.max(VIS.looks, 0); i < pi.looks && i < VIS.looks + 20; i++) VIS.rate.push(sim.t); VIS.looks = pi.looks || 0; }
   if (pi) VIS.rate = VIS.rate.filter((q) => q > sim.t - 3 && q <= sim.t);
-  const hz = VIS.rate.length / 3, F = pi ? pi.fixes : [], last = F[F.length - 1];
-  const vioTxt = nav ? `position ${vf(nav.pn)}, ${vf(nav.pe)} m (±${vf(nav.pos_sd)}), speed ${vf(Math.hypot(nav.vn, nav.ve))} m/s` : "—", feats = demo ? pi.features : nav && nav.features;
-  const rec = !on ? VS("", "camera off") : v && live ? (v.learning ? VS("ok", "learning the runway") : v.ok ? VS("ok", X.rw_following() ? "following it" : "found it") : VS("warn", "looking for it")) : landing ? VS("warn", "no picture compared") : VS("", ready ? "waits for the approach" : "waits for the take-off");
-  const g = VIS.ground, s = RWY.ses, gLive = g.pic && t - g.at < 3, gHz = g.rate.filter((q) => q > t - 4).length / 4, obs = fresh("OBS", 1.5), nObs = detections.length, gpu = visGpu();
-  const bits = !demo && S.camera && S.camera.live ? S.camera.live : null, streaming = demo ? on && !sim.opts.fail.link : S.camera && S.camera.status === "streaming";
-  const simNote = (q) => (demo ? `<span class="muted">${q}</span>` : "");
-  setText("vis-table", `<tr><th>Processor</th><th>Job</th><th>What goes in</th><th>What comes out</th><th>A second</th><th>Time each</th></tr>` + [
-    visRow("Plane: camera", "Camera Module 3 Wide, its own sensor and the Pi's image processor (ISP)", "take pictures", on ? VS("ok", "on") : VS("", "off (disarmed)"), "light", `grey picture ${V ? `${V.W} × ${V.H}` : "376 × 212"} for the two jobs below; colour 1280 × 720 for the video`, on ? "20" : "0", "2 ms exposure at most") ,
-    visRow("Plane: Pi, CPU", "4 × Cortex-A53; Basalt on two cores", "odometry: how the plane moves (VIO)", !on ? VS("", "off") : feats > 20 ? VS("ok", "tracking") : VS("warn", "starting or lost"), `grey pictures + 200 gyro and accelerometer readings a second from the ESP32`, `${feats ?? "—"} points followed → way flown, speed, heading ${simNote("(simulator: worked out from the true motion with its usual errors, not from the picture)")}`, on ? "20" : "0", demo ? "must stay under 50 ms; not measured yet" : P ? `lag ${vf(P.lag_ms, 0)} ms` : "—"),
-    visRow("Plane: Pi, CPU", "a third core, behind the odometry", "runway recognition: where the runway is", rec, "one grey picture + the odometry's place and attitude + the runway learned at take-off", !v ? "—" : v.learning ? `map of the ground; runway ${ready ? `${vf(X.rw_width())} m wide, ${X.rw_length() > 1 ? vf(X.rw_length()) + " m long" : "far end not seen"}` : "not made out yet"}` : last ? `plane at ${vf(last[1])} m along, ${vf(last[2])} m beside the runway (±${vf(last[3], 2)} / ${vf(last[4], 2)}); picture fits ${vf(100 * v.fit, 0)} %` : "not found yet", demo ? vf(hz) : landing ? "2 – 8" : "0", v ? `${vf(v.ms)} ms in this browser; the Pi about ten times that` : "—"),
-    visRow("Plane: Pi, video encoder", "a fixed circuit in its VideoCore GPU chip", "compress the video", streaming ? VS("ok", "sending") : VS("", "off"), "colour pictures", bits ? `${bits.codec === "h264" ? "H.264" : "MJPEG"}, ${vf(bits.kbps, 0)} kbit/s to the ground station` : `H.264, about 1 Mbit/s ${simNote("(simulator: not compressed)")}`, bits ? vf(S.camera.fps, 0) : streaming ? "15" : "0", "about 10 ms"),
-    visRow("Plane: ESP32-S3", "flight computer", "steer by it", sys && sys.armed ? VS("ok", landing ? "landing by it" : "flying") : VS("", "disarmed"), `odometry, runway position, rangefinder ${alt && alt.range_valid ? vf(alt.range_m, 2, " m") : "(out of range)"}, gyro, barometer`, `${vioTxt}; ${rwy && rwy.stage === 4 ? `${vf(rwy.togo, 0)} m to go, ${vf(Math.abs(rwy.off))} m ${rwy.off > 0 ? "right" : "left"} of the line; ` : ""}elevator ${vf(out && out.elev, 0)}°, throttle ${vf(out && out.throttle * 100, 0)} %`, "200", "0.05 ms, no pictures"),
-    visRow("Dongle: ESP32", "on the ground station's USB port", "radio only", VS("", "no vision work"), "telemetry frames", "the same frames; the video goes past it over Wi-Fi", "—", "—"),
-    visRow("Ground station: CPU", `this computer${navigator.hardwareConcurrency ? `, ${navigator.hardwareConcurrency} threads` : ""}`, "runway recognition outside the landing: is it the original runway, where is it", gLive ? VS("ok", sys && sys.airborne ? "building the map" : "watching the skyline") : VS("", streaming ? "waiting" : "no video"), g.pic ? `grey picture ${g.pic.w} × ${g.pic.h} + attitude and position from telemetry` : "small grey copy of the video", s ? rwyText(s, s.runway())[0] : "—", vf(gLive ? gHz : 0), g.n ? `${vf(g.ms)} ms` : "—"),
-    visRow("Ground station: CPU or GPU", "wherever the detector program runs: it is a program of its own", "obstacle detector", obs ? VS("ok", `${nObs} in view`) : VS("", "nothing reported"), "video pictures, 512 × 288 or larger", `${nObs ? esc(detections[0].cls) + ` ${vf(detections[0].dist_m, 0)} m away, ${vf(Math.abs(detections[0].bearing), 0)}° ${detections[0].bearing > 0 ? "right" : "left"}` : "kind, bearing, distance, size of each"} ${simNote("(simulator: from the true positions with a camera's errors; no picture and no chip used)")}`, obs ? "5" : "0", "5–15 ms on a GPU, 30–80 ms on a CPU"),
-    visRow("Ground station: GPU", gpu ? esc(gpu.slice(0, 90)) : "not found", "unpack and draw the video, draw this page", gpu ? (/swiftshader|llvmpipe|software/i.test(gpu) ? VS("warn", "software only: the CPU does it") : VS("ok", "in use")) : VS("warn", "none: the CPU draws"), demo ? "drawing commands" : "H.264 video", "the picture you see", demo ? "10" : bits ? vf(S.camera.fps, 0) : "10", "—"),
-    visRow("Ground station: NPU", "browsers do not tell whether there is one", "none", VS("", "not used"), "—", "—", "0", "—"),
-  ].join(""));
+  const F = pi ? pi.fixes : [], g = VIS.ground, s = RWY.ses;
 
   // --- the pictures
-  const box = document.getElementById("vis-pics"); if (!inView(box)) return;
+  const box = document.getElementById("vis-pics");
   document.getElementById("vis-real").classList.toggle("hidden", !!demo); box.classList.toggle("hidden", !demo);
-  if (!demo || !V) return;
+  if (demo && V && inView(box)) visPics(pi, V, X, v, live, on, o, F, g, s, sys);
+
+  // --- the data path: twice a second, so that it can be read
+  const flow = document.getElementById("vis-flow"); if (!inView(flow) || t - VIS.flowAt < 0.5) return; VIS.flowAt = t;
+  if (!flow.firstChild) visFlow();
+  const feats = demo ? pi.features : nav && nav.features, track = on && feats > 20, hz = Math.round(VIS.rate.length / 3), last = F[F.length - 1];
+  const video = demo ? on && !sim.opts.fail.link : S.camera && S.camera.status === "streaming", lv = !demo && S.camera ? S.camera.live : null, gLive = g.pic && t - g.at < 3, obs = fresh("OBS", 1.5) && detections.length, d0 = detections[0];
+  const st = (a, b) => (a ? (b ? "on" : "wait") : "off"), recOn = on && (demo ? !!live : landing);
+  visBox("cam", st(on, true), on ? "" : "off until armed");
+  visBox("vio", st(on, track), track ? `${feats} points followed` : on ? "waiting for movement" : "off", track && nav ? `${vf(Math.hypot(nav.vn, nav.ve))} m/s` : "");
+  visBox("rec", st(on, recOn && (!v || v.ok || v.learning)), !on ? "off" : !recOn ? (demo && !ready ? "waiting for the take-off" : "waiting for the approach") : v ? (v.learning ? "learning the runway" : v.ok ? `${vf(edge - v.now.x, 0)} m to the edge, ${vSide(v.now.y)}` : "looking for the runway") : "comparing pictures", recOn && v && !v.learning ? `fits ${vf(100 * v.fit, 0)} %, sure to ±${vf(v.sx)} m` : "");
+  visBox("enc", st(on, video), video ? (lv ? `${lv.codec === "h264" ? "H.264" : "MJPEG"}, ${vf(lv.kbps, 0)} kbit/s` : "H.264") : "off");
+  visBox("fc", st(sys && sys.armed, true), landing && rwy ? `${vf(rwy.togo, 0)} m to go, ${vSide(rwy.off)}` : sys ? (PHASES[sys.phase] || [sys.phase])[0] : "—", landing ? "steers by the runway" : sys && sys.armed ? "steers by the tracking" : "");
+  visBox("gnd", st(video, gLive), gLive && s ? (rwyText(s, s.runway())[0] || "").replace(/ \(.*/, "").slice(0, 30) : "waiting for pictures", g.ms >= 0.5 ? `${vf(g.ms, 0)} ms a picture` : "");
+  visBox("det", st(video, obs), obs ? `${d0.cls}, ${vf(d0.dist_m, 0)} m, ${vf(Math.abs(d0.bearing), 0)}° ${d0.bearing > 0 ? "right" : "left"}` : "nothing in view", obs > 1 ? `and ${obs - 1} more` : "");
+  visBox("show", st(video, true), video ? "" : "no video", "");
+  visArrow("cv", on, "grey, 20 a second"); visArrow("cr", recOn, recOn && hz ? `grey ${hz}/s` : "grey"); visArrow("ce", video, "colour video"); visArrow("vr", recOn); visArrow("vf", track); visArrow("rf", landing && last && live, "place on the runway"); visArrow("iv", on);
+  visArrow("ed", video); visArrow("es", video); visArrow("eg", gLive); visArrow("fg", !!sys); visArrow("df", !!(obs && AUTO.on), "avoid");
+}
+function visPics(pi, V, X, v, live, on, o, F, g, s, sys) {
   const cv = document.getElementById("vis-in"), hf = sim.camera().hfov;
-  if (on && !live && sim.t - VIS.idle > 0.45) {          // nothing compared now: what the odometry gets
+  if (on && !live && sim.t - VIS.idle > 0.45) {          // nothing compared now: what the tracking gets
     VIS.idle = sim.t; const im = CamSim.render(sim.ac, sim.obstacles(), 320, 180, { hfov: hf }, sim.field.strip, 1, 4, sim.field); visGrey(cv, im.data, 320, 180); VIS.at = null;
-    setText("vis-in-t", "What the odometry gets now. The recognition compares pictures on take-off and on the way in.");
+    setText("vis-in-t", "Now used for motion tracking only.");
   } else if (live && VIS.at !== v.t) {
     VIS.at = v.t; const ctx = visGrey(cv, V.img(), V.W, V.H);
     if (o && !v.learning) {
@@ -140,12 +153,14 @@ function renderVision() {
       const none = document.createElement("canvas").getContext("2d");                     // where it is, before anything is drawn
       visZoom(ctx, V.W, V.H, visOutline(none, V.W, V.H, hf, v.now, o, "#000"), lines); lines(1);
     }
-    setText("vis-in-t", v.learning ? "Take-off: the ground in this picture goes onto the map." : `Dashed: where the runway would be by the odometry alone. Solid: moved until it covers the runway in the picture. The shift, ${vf(Math.hypot(v.now.x - v.odo.x, v.now.y - v.odo.y))} m, is the odometry's error.`);
+    setText("vis-in-t", v.learning ? "Take-off: learning the runway." : "Dashed: the runway by motion tracking alone. Green: as recognised in the picture.");
   }
   if (X && VIS.mapLooks !== pi.looks && sim.t - VIS.mapAt > (v && v.learning ? 0.7 : 1e9) || (X && !VIS.map) || (VIS.mapAt > sim.t)) { VIS.mapAt = sim.t; VIS.mapLooks = pi.looks; VIS.map = visMap(X); }
   visDrawMap(document.getElementById("vis-map"), o, F.slice(-40), v && v.now && !v.learning ? { x: v.now.x, y: v.now.y, sx: v.sx, sy: v.sy } : null);
-  setText("vis-fix", !F.length ? `<tr><td class="muted">no answers yet in this flight</td></tr>` : `<tr><th>To the edge</th><th>Beside the middle</th><th>Sure to ±</th><th>True error</th></tr>` + F.slice(-8).reverse().map((f) => `<tr><td class="num">${vf(-0.65 - f[1])} m</td><td class="num">${vf(Math.abs(f[2]))} m ${f[2] > 0 ? "right" : "left"}</td><td class="num">${vf(f[3], 2)} / ${vf(f[4], 2)} m</td><td class="num">${vf(f[1] - f[5], 2)} / ${vf(f[2] - f[6], 2)} m</td></tr>`).join(""));
-  if (X && pi.runSince != null) setText("vis-bel", kv([["Position off by", `${vf(X.rw_belief(0))} m along, ${vf(X.rw_belief(1))} m across`], ["Heading off by", `${vf(X.rw_belief(6) * 57.3, 1)}°`], ["Camera tilted by", `${vf(X.rw_belief(5) * 57.3, 1)}° up, ${vf(X.rw_belief(4) * 57.3, 1)}° sideways`], ["Metres too long by", `${vf(X.rw_belief(2) * 100)} %`], ["Height off by", `${vf(X.rw_belief(3), 2)} m`]]));
+  if (VIS.fixN !== F.length) {                            // always eight lines: nothing moves
+    VIS.fixN = F.length; const L = F.slice(-8).reverse(), row = (c) => `<tr>${c.map((x) => `<td class="num">${x}</td>`).join("")}</tr>`, E = -0.65;
+    setText("vis-fix", `<tr><th>To the edge</th><th>Beside the middle</th><th>Sure to ±</th><th>True error</th></tr>` + Array.from({ length: 8 }, (_, i) => { const f = L[i]; return f ? row([`${vf(E - f[1])} m`, vSide(f[2]), `${vf(f[3], 2)} / ${vf(f[4], 2)} m`, `${vf(f[1] - f[5], 2)} / ${vf(f[2] - f[6], 2)} m`]) : row(["—", "—", "—", "—"]); }).join(""));
+  }
   const gc = document.getElementById("vis-g-in"); if (g.pic && gc.dataset.n !== String(g.n)) { gc.dataset.n = g.n; visGrey(gc, g.pic.data, g.pic.w, g.pic.h); }
   if (s && sys && sys.airborne && VIS.gm !== g.n) { VIS.gm = g.n; visDrawMosaic(document.getElementById("vis-g-map"), s); }
 }

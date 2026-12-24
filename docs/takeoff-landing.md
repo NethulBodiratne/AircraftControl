@@ -15,8 +15,9 @@ sits in **WAITRDY**, disarmed with the motor off, until these are ready:
 | Ground link | heard, and not slim or in long-range mode | USB-only boards |
 | Flight log | a warning only, never waited for | |
 
-When all are ready it counts down 5 s (`arm_countdown_s`), with a beep a
-second on the ground station. The last 1.5 s of it are the ARMING phase. An
+When all are ready it counts down 5 s (`arm_countdown_s`). In its last 3 s the
+ground station beeps short, short, long; the motor starts as the long one ends.
+That is the only sound before a normal take-off. The last 1.5 s of it are the ARMING phase. An
 item that fails again during the countdown puts it back to waiting; in the
 last 1.5 s it cancels. Until the roll starts these cancel it: DISARM or the
 switch released, the link lost, the plane moved or tilted by 10°. A normal
@@ -178,7 +179,7 @@ not the way the plane happened to stand, and on the way in the camera corrects
 the position.
 
 **The touchdown** is aimed at the first metre behind the edge, and past it rather
-than short: `land_aim_m` (1.3 m from the edge for the glide path; the wheels touch
+than short: `land_aim_m` (1.6 m from the edge for the glide path; the wheels touch
 about 0.6 m earlier) + a little more in gusts, + 0.35 m at the far edge. When no
 picture has corrected the position on this approach it aims 3 m + 0.7 of the
 position's uncertainty further in, up to a third of the runway. The final approach
@@ -189,7 +190,8 @@ for every centimetre of height it is off, at 0.5 m/s only 0.17 m. (The legs take
 0.9 m/s.) The glide path is as steep as the plane sinks by itself at the
 approach speed (from the drag learned in this flight, its weight and span), at
 most `land_slope` (0.08). The speed comes down from `land_vapp` (1.2 VS) to
-`land_vtd` (1.06 VS) on the way. Pitch follows the curve, the throttle holds the
+`land_vtd` (1.06 VS) on the way. With the edge still ahead the plane never sinks faster than
+brings the wheels down 0.4 m behind it. Pitch follows the curve, the throttle holds the
 speed, and an angle-of-attack limit keeps gusts from stalling it. The elevator's
 gains rise as the speed falls: with the cruise gains the nose stayed 1.5° below
 what was asked all through the round-out, the largest single cause of short and
@@ -215,12 +217,15 @@ Simulator (the Pi's own code on rendered pictures, runway 20 x 3 m, random field
 
 | Wind | flights | from – to | in the first metre | short of the edge | beside the middle, worst |
 |---|---|---|---|---|---|
-| none | 60 | −0.3 – 1.2 m | 52 | 2 (0.2 and 0.3 m) | 1.0 m |
-| 2 m/s, nearly ahead | 16 | 0.4 – 1.2 m | 13 | none | 0.8 m |
-| 2 m/s across | 16 | −0.3 – 1.4 m | 9 | 2 (0.1 and 0.3 m) | 1.9 m |
-| 3 m/s ahead, gusty | 16 | −0.1 – 0.8 m | 15 | 1 (0.1 m) | 0.8 m |
-| 3 m/s from behind, lands from the far end | 16 | 0.6 – 1.1 m | 15 | none | 0.8 m |
+| none | 120 | 0.0 – 1.9 m | 59 | none | 1.3 m |
+| 2 m/s, nearly ahead | 24 | 0.3 – 1.6 m | 12 | none | 0.9 m |
+| 2 m/s across | 24 | 0.3 – 1.6 m | 14 | none | 2.2 m |
+| 3 m/s ahead, gusty | 24 | 0.4 – 1.3 m | 15 | none | 1.2 m |
+| 3 m/s from behind, lands from the far end | 24 | 0.7 – 1.7 m | 8 | none | 0.8 m |
 | none, camera recognition off | 24 | −3.4 – 5.9 m | 5 | 6 | 5.7 m |
+
+(Aimed 0.2–0.3 m shorter, four in five land in the first metre, but one in twenty-five
+touches the grass before the edge. Not touching the grass comes first.)
 
 (An earlier version of this table was wrong: it took the place where the flight
 computer *noticed* the touchdown, about 1.5 m after the wheels first touched. By

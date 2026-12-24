@@ -194,7 +194,7 @@ class BrowserSim {
       this.onSimEvent = onSimEvent;  // crash etc.
       this.opts = {
         timeScale: 1, wind: 0, windDir: 270, turbulence: 0, batteryMah: 1000, cells: 3,
-        fitAirspeed: true, fitCurrent: true, fitRange: true, rangeType: "vl53l1x", fitImu2: true, fitMags: true, fitPitotBaro: true, fitGps: false, fitEsc: false, detector: true,
+        fitAirspeed: true, fitCurrent: true, fitRange: true, rangeType: "vl53l1x", fitImu2: true, fitMags: true, fitPitotBaro: true, fitGps: false, fitEsc: false, detector: true, carryBack: true,
         // The field (field.js): "random" with fieldSeed, a preloaded one,
         // "none" or "path" (the simple field + a tree on the climb-out).
         // fieldNew: a new random one never, or after every flight.
@@ -297,6 +297,13 @@ class BrowserSim {
       this.queueIn = []; this.queueOut = [];
       this.resetAircraft();
     }
+    // As you would before every take-off: stand the plane with its tail on the
+    // runway's edge again. Its battery stays as used, its computer stays on.
+    _carryBack() {
+      const a = this.ac; if (a.crashed || Math.hypot(a.pos[0], a.pos[1]) < 0.5) return;
+      const b = new FDM.Aircraft(a.m, a.opts); a.pos = b.pos; a.vel = b.vel; a.q = b.q; a.w = b.w || a.w;
+      this.track = []; if (this.onCarry) this.onCarry();
+    }
     resetAircraft() {
       const o = this.opts;
       this._field();
@@ -381,6 +388,7 @@ class BrowserSim {
         // simulator keeps the telemetry coming so you can watch what the
         // plane does; the real link goes quiet both ways.)
         if (this.opts.fitDongle && !this.heard) continue;
+        if (/^arm (yes|override)/.test(line) && this.opts.carryBack && this.ac.parked) this._carryBack();
         this.fc.write(line.replace(/[\r\n]+$/, ""));
         this.fc.X.fc_rx(Math.floor(this.t * 1000));
       }

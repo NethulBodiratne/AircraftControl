@@ -261,6 +261,8 @@ it `camsim.js` draws the same one twenty times slower.
 
 **Runway size** and **Runway** in the simulator panel choose what the plane takes
 off from; the default is 20 x 3 m, little more than the shortest it needs. It
-starts with its tail wheel on the edge. After a landing press *Reset plane* to
-carry it back there. The simulated plane has a motor controller that can reverse
+starts with its tail wheel on the edge. Before each take-off the
+simulator stands it there again, as you would (*Before each take-off, tail on the
+runway's edge*; off, the plane starts where it stopped, takes that spot for the edge,
+and its map is off by as much). The simulated plane has a motor controller that can reverse
 (`esc_3d 1`); the firmware's default is 0, see [wiring.md](wiring.md).

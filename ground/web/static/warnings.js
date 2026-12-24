@@ -283,7 +283,7 @@ function collectAlerts() {
   if (phase === "GLIDEFS") add("glide", "warning", "IMU FAILED — motor off, gliding down", { say: "Gliding", every: 15 });
   if (phase === "WAITRDY" || phase === "ARMING") {
     const rd = fresh("RDY", 3) ? msg("RDY") : null;
-    if (rd && rd.stage === 2) add("tocount", "caution", "TAKE-OFF COUNTDOWN — keep clear of the propeller", { say: "Take off countdown. Stand clear.", every: 30 });
+    if (rd && rd.stage === 2) add("tocount", "caution", "TAKE-OFF COUNTDOWN — keep clear of the propeller", { quiet: true });
     else if (rd && rd.stage === 1) add("towait", "info", "Waiting until everything is ready (motor off)");
   }
   if (phase === "LNKWAIT") add("lnkwait", "warning", "LINK LOST while hand-flown — climbing and heading home; take control again, or it circles and lands",
@@ -329,7 +329,6 @@ function callouts() {
   const phase = sys.phase;
   if (W.prev.phase && W.prev.phase !== "MANUAL" && phase === "MANUAL") { SOUNDS.disconnect(); say("Autopilot disconnect", "apdisc", 2); }
   if (W.prev.phase === "CLIMB" && phase !== "CLIMB") W.calloutsDone.clear();
-  if (W.prev.phase !== "TOROLL" && phase === "TOROLL") say("Take off", "to", 5);
   W.prev.phase = phase;
   if (!S.settings.callouts && S.settings.callouts !== undefined) return;
   if (phase === "APPRCH" || phase === "FLARE") {
@@ -356,7 +355,7 @@ function renderWarnings() {
   for (const x of list) {
     if (x.sound === "shaker") shaker = true;
     if (x.sound === "clacker") clacker = true;
-    if (x.level === "info") continue;
+    if (x.level === "info" || x.quiet) continue;
     const isNew = !W.active.has(x.id);
     if (isNew) {
       if (x.level === "warning") SOUNDS.warning(); else SOUNDS.caution();

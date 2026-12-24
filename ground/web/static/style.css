@@ -285,8 +285,17 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
 .chart-ext .fl button { min-width: 22px; height: 20px; padding: 0 5px; margin: 0 4px; font-size: 13px; line-height: 1; }
 #simpanel .simgrid > * { min-width: 0; } #simpanel .simgrid select { width: 100%; min-width: 0; }
 
-/* Camera & vision: the pipeline */
-table.t.vis td { vertical-align: top; } table.t.vis td:nth-child(1) { min-width: 150px; } table.t.vis td:nth-child(3), table.t.vis td:nth-child(4) { min-width: 200px; } table.t.vis .muted { font-size: 12px; } table.t.vis td:last-child, table.t.vis th:last-child { white-space: normal; min-width: 120px; text-align: left; }
-.vispics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); gap: 10px; }
+/* Camera & vision: every box keeps its size whatever it shows */
+.obsbox { height: 170px; overflow: auto; }
+.vispics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 10px; }
+.vispics .card { min-width: 0; align-self: start; }
 .vispics canvas { width: 100%; display: block; background: #000; border-radius: 6px; }
-#vis-fix th, #vis-fix td { padding: 4px 5px; font-size: 12px; } .vispics .card { min-width: 0; align-self: start; }
+.vispics canvas.wide { aspect-ratio: 16 / 9; } .vispics canvas.map { aspect-ratio: 10 / 3; } .vispics canvas.sq { aspect-ratio: 1; max-width: 300px; }
+.vispics .two { min-height: 2.8em; }
+#vis-fix { table-layout: fixed; } #vis-fix th, #vis-fix td { padding: 4px 5px; font-size: 12px; white-space: nowrap; overflow: hidden; }
+.visflow { overflow-x: auto; } .visflow svg { display: block; width: 100%; min-width: 960px; font-family: var(--sans); }
+.visflow .lane { fill: none; stroke: var(--line); stroke-dasharray: 4 4; } .visflow .lane-t { fill: var(--muted); font-size: 11px; letter-spacing: .06em; }
+.vf-box rect { fill: var(--bg); stroke: var(--line); stroke-width: 1.5; } .vf-box.on rect { stroke: var(--ok); } .vf-box.wait rect { stroke: var(--warn); }
+.vf-box circle { fill: var(--line); } .vf-box.on circle { fill: var(--ok); } .vf-box.wait circle { fill: var(--warn); }
+.vf-box .t { fill: var(--text); font-size: 14px; font-weight: 700; } .vf-box .w { fill: var(--accent); font-size: 11.5px; } .vf-box .v { fill: var(--text); font-size: 12px; font-variant-numeric: tabular-nums; }
+.vf-arrow path { fill: none; stroke: var(--line); stroke-width: 2; } .vf-arrow.on path { stroke: var(--accent); } .vf-arrow text { fill: var(--muted); font-size: 11.5px; } .vf-arrow.on text { fill: var(--text); }

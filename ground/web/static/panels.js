@@ -27,7 +27,8 @@ const SIMFIELDS = [
     ["fieldNew", "New random field", "select", ["session", "flight"], ["when I ask for one", "after every flight (plane carried back)"]],
     ["runwaySurface", "Runway", "select", ["asphalt", "concrete", "short", "long"], ["Asphalt", "Concrete", "Short grass", "Long grass"]],
     ["runwaySize", "Runway size", "select", ["20x3", "25x5", "40x8", "60x10", "190x16"], ["20 × 3 m", "25 × 5 m", "40 × 8 m", "60 × 10 m", "190 × 16 m (airfield)"]],
-    ["grass", "Around it", "select", ["short", "long"], ["Short grass", "Long grass"]], ["wet", "Everything wet", "check"]]],
+    ["grass", "Around it", "select", ["short", "long"], ["Short grass", "Long grass"]], ["wet", "Everything wet", "check"],
+    ["carryBack", "Before each take-off, tail on the runway's edge", "check"]]],
   ["Weather", [
     ["wind", "Wind (m/s)", "range", 0, 10, 0.5], ["windDir", "Wind from (°)", "range", 0, 359, 5],
     ["turbulence", "Turbulence (0–3)", "range", 0, 3, 1]]],
