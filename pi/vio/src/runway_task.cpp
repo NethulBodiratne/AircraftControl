@@ -202,7 +202,7 @@ void RunwayTask::work() {
     rwy_.axis_rad = map_->slope();
     rwy_.centre_m = map_->centre();
     rwy_.width_m = map_->width();
-    rwy_.length_m = map_->length();
+    rwy_.length_m = watch_->length();
     if (ok) {
       haveFix_ = true;
       fixT_ = job.t;

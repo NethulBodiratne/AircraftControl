@@ -605,7 +605,7 @@ void NavFilter::processFix(const pilink::Fix& f, const NavInputs& in) {
   H[1][PN] = -s * sa; H[1][PE] = s * ca;
   // (The scale is not corrected from fixes: far from the take-off point a
   // small scale change would otherwise soak up the whole correction.)
-  const float sx = maxf(f.sd, 0.3f), sy = maxf(f.sd_y, 0.2f);
+  const float sx = maxf(f.sd, 0.15f), sy = maxf(f.sd_y, 0.1f);
   const float R[2] = {sx * sx, sy * sy};
   const float z[2] = {f.pos[0], f.pos[1]};
   // One fix after another makes the filter far too sure of itself: their
@@ -615,14 +615,23 @@ void NavFilter::processFix(const pilink::Fix& f, const NavInputs& in) {
   const float u[2][2] = {{ca, sa}, {-sa, ca}};
   for (int k = 0; k < 2; ++k) {
     const float a = u[k][0], b = u[k][1], have = a * a * P_[PN][PN] + 2.0f * a * b * P_[PN][PE] + b * b * P_[PE][PE];
-    const float add = R[k] - have;
+    const float add = 3.0f * R[k] - have;
     if (add <= 0.0f) continue;
     P_[PN][PN] += add * a * a;
     P_[PN][PE] += add * a * b;
     P_[PE][PN] += add * a * b;
     P_[PE][PE] += add * b * b;
   }
+  const float wasN = x_[PN], wasE = x_[PE];
   update(2, z, hx, H, R, 0.0f);
+  // The stored track moves along: a fix taken before this one arrived, still
+  // on its way, must not be answered with the same correction again.
+  const float cN = x_[PN] - wasN, cE = x_[PE] - wasE;
+  for (int k = 0; k < histCount_; ++k) {
+    Hist& q = hist_[(histHead_ - 1 - k + kHist) % kHist];
+    q.pN += cN;
+    q.pE += cE;
+  }
 }
 
 // Where the plane was at time t (for a late measurement): the stored

@@ -24,12 +24,13 @@ inline void insert(float* list, int n, float v) {
   list[n] = v;
 }
 
-const int kP = 10, kM = 8;  // x, y, h, roll, pitch, yaw, far end, half width; brightness, contrast
-// A x = b, symmetric positive definite; diag: the inverse's diagonal
-bool solve(float A[kP][kP], const float* b, float* x, float* diag) {
-  float L[kP][kP];
+const int kM = RunwayBelief::N, kP = kM + 2;  // the belief's errors; brightness, contrast
+// A x = b, symmetric positive definite, n x n; inv: the inverse
+template <int n>
+bool solve(float A[n][n], const float* b, float* x, float inv[n][n]) {
+  float L[n][n];
   memset(L, 0, sizeof(L));
-  for (int i = 0; i < kP; ++i)
+  for (int i = 0; i < n; ++i)
     for (int j = 0; j <= i; ++j) {
       float s = A[i][j];
       for (int k = 0; k < j; ++k) s -= L[i][k] * L[j][k];
@@ -40,24 +41,43 @@ bool solve(float A[kP][kP], const float* b, float* x, float* diag) {
         L[i][j] = s / L[j][j];
       }
     }
-  for (int c = -1; c < kP; ++c) {
-    float y[kP], z[kP];
-    for (int i = 0; i < kP; ++i) {
+  for (int c = -1; c < n; ++c) {
+    float y[n], z[n];
+    for (int i = 0; i < n; ++i) {
       float s = c < 0 ? b[i] : (i == c ? 1.0f : 0.0f);
       for (int k = 0; k < i; ++k) s -= L[i][k] * y[k];
       y[i] = s / L[i][i];
     }
-    for (int i = kP - 1; i >= 0; --i) {
+    for (int i = n - 1; i >= 0; --i) {
       float s = y[i];
-      for (int k = i + 1; k < kP; ++k) s -= L[k][i] * z[k];
+      for (int k = i + 1; k < n; ++k) s -= L[k][i] * z[k];
       z[i] = s / L[i][i];
     }
     if (c < 0) memcpy(x, z, sizeof(z));
-    else diag[c] = z[c];
+    else memcpy(inv[c], z, sizeof(z));
   }
   return true;
 }
 }  // namespace
+
+void RunwayBelief::reset() {
+  memset(this, 0, sizeof(*this));
+  const float sd[N] = {0.1f, 0.1f, 0.05f, 0.05f, 0.012f, 0.008f, 0.008f, 1.0f, 0.08f};
+  for (int i = 0; i < N; ++i) P[i][i] = sd[i] * sd[i];
+}
+
+float RunwayBelief::sd(int i) const { return sqrtf(P[i][i]); }
+
+RunwayPose RunwayBelief::at(const RunwayPose& o) const {
+  RunwayPose p = o;
+  p.x += s[X];
+  p.y += s[Y];
+  p.h = maxf(o.h * (1.0f + s[SCALE]) + s[HEIGHT], 0.12f);    // (T is in the odometry's metres, the height in true ones, and with it the width)
+  p.roll += s[ROLL];
+  p.pitch += s[PITCH];
+  p.yaw += s[YAW];
+  return p;
+}
 
 // Along: as far as the middle differs from both sides.
 void RunwayMap::follow(Outline* out, float from) const {
@@ -296,9 +316,10 @@ void RunwayMap::draw(const RunwayPose& p, float end, float half, int n, float* m
   }
 }
 
-bool RunwayMap::match(const uint8_t* raw, int rawStride, const RunwayPose& p0, float search, RunwayFix* out, float yawSd) {
+bool RunwayMap::match(const uint8_t* raw, int rawStride, const RunwayPose& odo, RunwayBelief* belief, float search, RunwayFix* out) {
   memset(out, 0, sizeof(*out));
   for (int i = 0; i < 8; ++i) dbg[i] = 0.0f;
+  const RunwayPose p0 = belief->at(odo);
   if (w_ == 0 || !out_.known || p0.h < 0.1f || p0.h > 70.0f) return false;
   // Smoothed a little (1 2 1 both ways): the camera's noise is as strong as
   // the pattern of plain grass.
@@ -309,11 +330,28 @@ bool RunwayMap::match(const uint8_t* raw, int rawStride, const RunwayPose& p0, f
       smooth_[v * w_ + u] = static_cast<uint8_t>((a[l] + 2 * a[u] + a[r] + 2 * (b[l] + 2 * b[u] + b[r]) + c[l] + 2 * c[u] + c[r] + 8) >> 4);
     }
   }
+  stepCoarse_ = stepFine_ = 2;
+  RunwayBelief post;
+  auto answer = [&](const RunwayBelief& b) {
+    const RunwayPose p = b.at(odo);
+    out->x = p.x;
+    out->y = p.y;
+    out->sdx = b.sd(RunwayBelief::X);
+    out->sdy = b.sd(RunwayBelief::Y);
+    out->dyaw = b.s[RunwayBelief::YAW] - belief->s[RunwayBelief::YAW];
+    out->sdyaw = b.sd(RunwayBelief::YAW);
+    *belief = b;
+    dbg[7] = out->sdx;
+    return true;
+  };
+  if (search <= 0.0f) {
+    dbg[4] = refine(odo, *belief, belief->s, &post);
+    return dbg[4] > 0.65f && answer(post);
+  }
   const uint8_t* img = smooth_;
   const float sign = out_.in > out_.out ? 1.0f : -1.0f;
   float top = -1.0f, second = -1.0f;
   int first = 0, other = 0;
-  stepCoarse_ = stepFine_ = 2;
 
   // Coarse: the outline drawn from every distance in the search range, and
   // moved over the picture sideways (position and heading) and up and down
@@ -380,29 +418,46 @@ bool RunwayMap::match(const uint8_t* raw, int rawStride, const RunwayPose& p0, f
   if (top < 0.55f) return false;
   // When something else looks much the same, both are fitted closely: the
   // runway then stands out, or nothing is said.
-  RunwayFix f2 = {0, 0, 0, 0, 0, 0};
-  const float fit = refine(p0, from[first], search, yawSd, out);
-  const float fit2 = second > top - 0.15f && second > 0.5f ? refine(p0, from[other], search, yawSd, &f2) : 0.0f;
+  auto start = [&](const RunwayPose& p, float* to) {
+    memcpy(to, belief->s, sizeof(belief->s));
+    to[RunwayBelief::X] += p.x - p0.x;
+    to[RunwayBelief::Y] += p.y - p0.y;
+    to[RunwayBelief::YAW] += p.yaw - p0.yaw;
+    to[RunwayBelief::PITCH] += p.pitch - p0.pitch;
+  };
+  float s1[RunwayBelief::N];
+  RunwayBelief b2;
+  start(from[first].p, s1);
+  const float fit = refine(odo, *belief, s1, &post);
+  float fit2 = 0.0f;
+  if (second > top - 0.15f && second > 0.5f) {
+    start(from[other].p, s1);
+    fit2 = refine(odo, *belief, s1, &b2);
+  }
   dbg[4] = fit;
   dbg[5] = fit2;
-  const bool same = fit2 > 0.0f && absf(f2.x - out->x) + absf(f2.y - out->y) < 1.0f;
-  const float most = maxf(fit, fit2), least = minf(fit, fit2);
-  if (fit2 > fit) *out = f2;
-  return most > 0.65f && (same || least < most - 0.06f);
+  const bool same = fit2 > 0.0f && fit > 0.0f && absf(b2.s[0] - post.s[0]) + absf(b2.s[1] - post.s[1]) < 1.0f;
+  if (maxf(fit, fit2) <= 0.65f || !(same || minf(fit, fit2) < maxf(fit, fit2) - 0.06f)) return false;
+  return answer(fit2 > fit ? b2 : post);
 }
 
-// Fine: least squares over pose, far end, width, brightness and contrast. What
-// is known of the pose counts too. Returns how well the picture agrees, 0 when
-// the answer cannot be right.
-float RunwayMap::refine(const RunwayPose& p0, const Start& start, float search, float yawSd, RunwayFix* out) {
+// Fine: least squares over the belief's errors, brightness and contrast, with
+// what was known before as one more measurement. Returns how well the picture
+// agrees, 0 when the answer cannot be right.
+float RunwayMap::refine(const RunwayPose& odo, const RunwayBelief& prior, const float* start, RunwayBelief* post) {
+  typedef RunwayBelief B;
   const uint8_t* img = smooth_;
-  const float sign = out_.in > out_.out ? 1.0f : -1.0f, bestNear = start.near;
-  const float prior[kP] = {0.4f * search + 0.7f + 0.01f * bestNear, 0.4f * search + 0.7f + 0.01f * bestNear, minf(0.08f + 0.04f * p0.h, 0.4f), 0.012f, 0.008f, yawSd, out_.open ? 0.05f : 1.0f, 0.03f + 0.03f * out_.half, 1e3f, 1e3f};
-  const float eps[kM] = {0.1f, 0.05f, 0.05f, 0.004f, 0.002f, 0.004f, 0.2f, 0.05f};
-  RunwayPose p = start.p;
-  float end = out_.end, half = out_.half, diag[kP], b = 0.0f, a = 0.0f, fit = 0.0f, rms = 10.0f;
+  const float sign = out_.in > out_.out ? 1.0f : -1.0f;
+  float info[kM][kM], C[kM][kM], zero[kM] = {0}, dummy[kM];
+  memcpy(C, prior.P, sizeof(C));
+  if (!solve<kM>(C, zero, dummy, info)) return 0.0f;
+  B b = prior;
+  memcpy(b.s, start, sizeof(b.s));
+  float inv[kP][kP], con = 0.0f, a = 0.0f, fit = 0.0f, rms = 10.0f;
   int n = 0;
   for (int it = 0; it < 7; ++it) {
+    const RunwayPose p = b.at(odo);
+    const float end = out_.end + b.s[B::END], half = maxf((out_.half + b.s[B::HALF]) * (1.0f + b.s[B::SCALE]), 0.2f);
     float R[9];
     rot(p, R);
     if (it % 2 == 0) n = window(p, R, kPix);
@@ -415,57 +470,70 @@ float RunwayMap::refine(const RunwayPose& p0, const Start& start, float search, 
     }
     const float vm = smm - sm * sm / n, vi = ss - s * s / n, cv = st - s * sm / n;
     if (vm < 2.0f || vi < 1.0f) return 0.0f;
-    b = cv / vm;
-    a = (s - b * sm) / n;
+    con = cv / vm;
+    a = (s - con * sm) / n;
     fit = sign * cv / sqrtf(vi * vm);
-    rms = sqrtf(maxf(vi - b * cv, 0.0f) / n) + 1.0f;
+    rms = sqrtf(maxf(vi - con * cv, 0.0f) / n) + 1.0f;
     if (it == 6) break;
-    const float at[kM] = {p.x - p0.x, p.y - p0.y, p.h - p0.h, p.roll - p0.roll, p.pitch - p0.pitch, p.yaw - p0.yaw, end - out_.end, half - out_.half};
+    // How the drawing changes with each error: both ways by about half a pixel.
+    // From afar some look nearly the same - turned a little and off to the side,
+    // the camera tilted and further away - and only what is left tells them
+    // apart. That small rest is measured by itself, both moved at once (goes),
+    // not as the difference of two large numbers: that made it up out of
+    // rounding, and the heading was wrong by degrees and sure of it.
+    const float D = maxf(absf(0.5f * (maxf(out_.edge, minf(p.x, end)) + (cosf(p.yaw) > 0.0f ? end : out_.edge)) - p.x), 1.0f) * (cosf(p.yaw) > 0.0f ? 1.0f : -1.0f);
+    const float da = absf(D), half1 = 0.5f * pix_;
+    const float eps[kM] = {minf(half1 * da * da / p.h, 0.1f * da), half1 * da, minf(half1 * da / p.h, 0.1f), minf(half1 * da, 0.1f * p.h), 0.01f, half1, half1, minf(half1 * da * da / p.h, 2.0f), minf(half1 * da, 0.3f * half)};
+    const float goes[kM] = {0.0f, 0.0f, -D, -D / p.h, 0.0f, -D * da / p.h, -D, 0.0f, 0.0f};
     for (int k = 0; k < kM; ++k) {
-      RunwayPose q = p;
-      float e = end, z = half;
-      (k == 0 ? q.x : k == 1 ? q.y : k == 2 ? q.h : k == 3 ? q.roll : k == 4 ? q.pitch : k == 5 ? q.yaw : k == 6 ? e : z) += eps[k];
-      draw(q, e, z, n, dm_[k]);
+      const int with = k == B::YAW ? B::Y : B::X;
+      float* j = dm_[k];
+      for (int side = 1; side >= -1; side -= 2) {
+        B q = b;
+        q.s[k] += side * eps[k];
+        q.s[with] += side * eps[k] * goes[k];
+        draw(q.at(odo), out_.end + q.s[B::END], maxf((out_.half + q.s[B::HALF]) * (1.0f + q.s[B::SCALE]), 0.2f), n, side > 0 ? j : jm_);
+      }
+      for (int i = 0; i < n; ++i) j[i] = 0.5f * (j[i] - jm_[i]) / eps[k] - goes[k] * (k > 1 ? dm_[with][i] : 0.0f);
     }
     float A[kP][kP], g[kP], x[kP] = {0};
     memset(A, 0, sizeof(A));
     // Neighbouring pixels share the ground's texture: some five of them count
     // as one. And real edges are never as straight as drawn ones.
-    const float w0 = 0.2f / (rms * rms + 0.03f * b * b);
+    const float w0 = weight_ * 0.2f / (rms * rms + 0.03f * con * con);
     for (int k = 0; k < kP; ++k) {
-      A[k][k] = 1.0f / (prior[k] * prior[k]);
-      g[k] = k < kM ? -A[k][k] * at[k] : 0.0f;
+      g[k] = 0.0f;
+      if (k >= kM) { A[k][k] = 1e-6f; continue; }
+      for (int l = 0; l < kM; ++l) {
+        A[k][l] = info[k][l];
+        g[k] -= info[k][l] * (b.s[l] - prior.s[l]);
+      }
     }
     for (int i = 0; i < n; ++i) {
-      const float r = img[px_[i].v * w_ + px_[i].u] - a - b * m_[i], w = w0 / (1.0f + r * r / (9.0f * rms * rms));
+      const float e = img[px_[i].v * w_ + px_[i].u] - a - con * m_[i], w = w0 / (1.0f + e * e / (9.0f * rms * rms));
       float J[kP];
-      for (int k = 0; k < kM; ++k) J[k] = b * (dm_[k][i] - m_[i]) / eps[k];
+      for (int k = 0; k < kM; ++k) J[k] = con * dm_[k][i];
       J[kM] = 1.0f;
       J[kM + 1] = m_[i];
       for (int k = 0; k < kP; ++k) {
-        g[k] += w * J[k] * r;
+        g[k] += w * J[k] * e;
         for (int l = 0; l < kP; ++l) A[k][l] += w * J[k] * J[l];
       }
     }
-    if (!solve(A, g, x, diag)) return 0.0f;
+    if (!solve<kP>(A, g, x, inv)) return 0.0f;
     const float big = maxf(absf(x[0]) / 4.0f, maxf(absf(x[1]) / 2.0f, 1.0f)), f = 1.0f / big;
-    p.x += f * x[0]; p.y += f * x[1]; p.h = maxf(p.h + f * x[2], 0.15f);
-    p.roll += f * x[3]; p.pitch += f * x[4]; p.yaw += f * x[5];
-    end += f * x[6];
-    half = maxf(half + f * x[7], 0.2f);
+    for (int k = 0; k < kM; ++k) b.s[k] += f * x[k];
   }
+  for (int i = 0; i < kM; ++i)
+    for (int j = 0; j < kM; ++j) b.P[i][j] = 0.5f * (inv[i][j] + inv[j][i]);
   // As light or dark against its surroundings as at take-off, within a factor
-  const float want = (out_.in - out_.out) / out_.out, is = b / maxf(a, 5.0f), ratio = is / want;
-  out->x = p.x;
-  out->y = p.y;
-  out->sdx = sqrtf(diag[0] + 0.03f + 6e-4f * bestNear * bestNear);
-  out->sdy = sqrtf(diag[1] + 0.01f + 2e-4f * bestNear * bestNear);
-  out->dyaw = p.yaw - p0.yaw;
-  out->sdyaw = sqrtf(diag[5]);
+  const float want = (out_.in - out_.out) / out_.out, ratio = con / maxf(a, 5.0f) / want;
   dbg[6] = static_cast<float>(n);
-  dbg[7] = out->sdx;
-  const float dx = p.x - p0.x, dy = p.y - p0.y;
-  return ratio > 0.4f && ratio < 2.2f && dx * dx + dy * dy < (1.3f * search + 1.5f) * (1.3f * search + 1.5f) && out->sdy < 0.4f * search + 0.5f ? fit : 0.0f;
+  // and nowhere near what was thought impossible
+  for (int k = 0; k < kM; ++k)
+    if (absf(b.s[k] - prior.s[k]) > 4.0f * prior.sd(k) + (k < 2 ? 0.5f : 0.0f)) return 0.0f;
+  *post = b;
+  return ratio > 0.4f && ratio < 2.2f ? fit : 0.0f;
 }
 
 }  // namespace vio

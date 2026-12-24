@@ -943,8 +943,8 @@ void FlightController::updateEstimates(const FcSensorFrame& s, float dt) {
       gH_ += gVz_ * dt + 0.5f * a * dt * dt;
       gVz_ += a * dt;
       const float e = agl_ - gH_;
-      gH_ += 6.0f * e * dt;
-      gVz_ += 9.0f * e * dt;
+      gH_ += 4.0f * e * dt;
+      gVz_ += 5.0f * e * dt;
     }
   } else {
     gOk_ = false;
@@ -2062,8 +2062,8 @@ float FlightController::landX() const {
   // No picture of the runway has corrected the position on this approach:
   // further in by most of what it may be off, up to a quarter of the runway.
   // (The far edge, seen from the other side, is known less well.)
-  const float far = gSide_ < 0.0f && seen_.length_m > 3.0f ? 1.0f : 0.0f;
-  return far + minf(landBlind(), 0.25f * homeLength()) + p_.land_aim_m + minf(0.3f * sqrtf(no.wN * no.wN + no.wE * no.wE), 1.5f) + clampf(12.0f * (gustLp_ - 0.10f), 0.0f, 2.5f) - p_.tail_edge_m;
+  const float far = gSide_ < 0.0f && seen_.length_m > 3.0f ? 0.35f : 0.0f;
+  return far + minf(landBlind(), 0.25f * homeLength()) + p_.land_aim_m + clampf(6.0f * (gustLp_ - 0.15f), 0.0f, 1.5f) - p_.tail_edge_m;
 }
 
 // The glide path: little steeper than the plane sinks by itself at the approach
@@ -2080,8 +2080,8 @@ void FlightController::planSlope() {
 void FlightController::landShape(float* s1, float* len) const {
   const NavOutput& no = nav_.out();
   const float vg = maxf(sqrtf(no.vN * no.vN + no.vE * no.vE), 4.0f);
-  *s1 = minf(p_.flare_sink_mps / vg, landSlope_);
-  *len = kRoundS * vg;
+  *s1 = minf(p_.land_sink_mps / vg, landSlope_);
+  *len = p_.land_round_s * vg;
 }
 
 float FlightController::landHeight(float d, float* slope) const {
@@ -2115,9 +2115,10 @@ bool FlightController::flyFinal() {
   const float vs = tk_.speeds.vs, vg = maxf(sqrtf(no.vN * no.vN + no.vE * no.vE), 3.0f);
   const float c = cosf(landHdg_), s = sinf(landHdg_);
   float x, y, slope;
+  if (phase_ == FC_PHASE_FLARE) followRunway();
   toRunway(&x, &y);
   const float d = landX() - x, vy = -no.vN * s + no.vE * c;
-  const float h = aglFromRange_ ? agl_ : alt_.altitude();
+  const float h = !aglFromRange_ ? alt_.altitude() : gOk_ ? maxf(gH_, 0.0f) : agl_;  // (smoothed with the accelerometer)
   const float want = landHeight(d, &slope);
   // Height: the profile's own sink rate and a pull towards it, firmer near the
   // ground. Past the point (d < 0) just down at the touchdown sink rate.
@@ -2128,12 +2129,12 @@ bool FlightController::flyFinal() {
   // (the pitch loop takes kLead to answer: use the slope it will need then)
   const float kLead = 0.35f;
   landHeight(d - kLead * vg, &slope);
-  const float k = h < 2.0f ? 2.0f : 0.6f;
+  const float k = h < 1.0f ? 3.0f : h < 2.0f ? 2.0f : 0.6f;
   vzSp_ = want > altSp_ ? 0.0f : clampf(-slope * vg + k * (want - h), -p_.sink_max_mps, 0.0f);
   // Low and early (a gust pushed it down): hold the height to the edge rather
   // than land in front of it.
   const bool early = d > 0.5f * vg;
-  if (h < 0.6f) vzSp_ = clampf(vzSp_, -0.45f - 0.5f * h, h < 0.25f && !early ? -0.6f * p_.flare_sink_mps : 0.0f);
+  if (h < 0.6f) vzSp_ = clampf(vzSp_, -p_.land_sink_mps - 0.15f - 0.5f * h, h < 0.25f && !early ? -0.6f * p_.land_sink_mps : 0.0f);
   if (early && want - h > 0.1f) vzSp_ = minf(vzSp_ + 0.8f * (want - h - 0.1f), 0.3f);
   // How rough the air is: what the sink rate misses by, over the last 4 s.
   gustLp_ += 0.005f / 4.0f * (absf(vzSp_ - climbRateForControl()) - gustLp_);
@@ -2148,14 +2149,22 @@ bool FlightController::flyFinal() {
   thrTarget_ = p_.thr_approach;
   // Sideways: on the line by bank. Low down the rudder turns the nose onto the
   // runway and a little bank, wing low, holds the drift instead of a crab.
-  if (h > 1.0f) {
-    rollSp_ = lineRoll(y, landHdg_, h > 3.0f ? 20.0f : 14.0f);
+  // The later the nose is turned, the less the wind has carried the plane off by
+  // the time the wheels are down: from 1 m in still air, 0.45 m across the wind.
+  const float across = absf(-no.wN * s + no.wE * c), turnAt = clampf(1.0f - 0.4f * across, 0.45f, 1.0f);
+  // The direction of travel is a degree or more off in wind (it hangs on the
+  // compass), and steering by it alone settles beside the line. What it takes
+  // to stay on the line is learned on the way.
+  const float kLine = 25.0f, kLearn = 6.0f;                 // m, s
+  if (d > 0.0f && absf(y) < 5.0f) lineOff_ = clampf(lineOff_ + 0.005f * y / (kLine * kLearn), -0.25f, 0.25f);
+  if (h > turnAt) {
+    rollSp_ = lineRoll(y, landHdg_ - lineOff_, h > 3.0f ? 20.0f : h > 1.0f ? 14.0f : 8.0f);
     yawMode_ = YAW_DAMPER;
   } else {
     yawMode_ = YAW_FLARE;
     hdgSp_ = landHdg_;
     const float lim = (h > 0.4f ? 8.0f : 5.0f) * kDegToRad;
-    rollSp_ = clampf(-0.05f * y - 0.12f * vy, -lim, lim);
+    rollSp_ = clampf(-0.05f * y - 0.12f * (vy + lineOff_ * vg), -lim, lim);
   }
   return true;
 }
@@ -2192,19 +2201,14 @@ void FlightController::landTimed() {
   legStartMs_ = nowMs_;
 }
 
-void FlightController::runGuidedCircuit() {
-  if (!guidedPossible()) {
-    landTimed();
-    return;
-  }
-  const NavOutput& no = nav_.out();
-  useHeading_ = false;
-  float x, y;
-  if (gSrc_ == 2) {  // the ground station keeps improving the named runway's place
+// The camera or the ground station keeps improving the runway's place: the
+// landing point goes with it.
+void FlightController::followRunway() {
+  if (gSrc_ != 0) {  // the camera or the ground station keeps improving the runway's place
     float n, e, h;
     uint8_t src;
     landTarget(&n, &e, &h, &src);
-    if (src == 2) {
+    if (src == gSrc_) {
       if (gSide_ < 0.0f) {
         const float far = (gSrc_ == 1 || rwyHere_ ? homeLength() : tk_.speeds.runwayLen) - 2.0f * p_.tail_edge_m;
         n += far * cosf(h);
@@ -2219,6 +2223,17 @@ void FlightController::runGuidedCircuit() {
       }
     }
   }
+}
+
+void FlightController::runGuidedCircuit() {
+  if (!guidedPossible()) {
+    landTimed();
+    return;
+  }
+  const NavOutput& no = nav_.out();
+  useHeading_ = false;
+  float x, y;
+  followRunway();
   if (phase_ != FC_PHASE_APPROACH && phase_ != FC_PHASE_FLARE) planSlope();
   toRunway(&x, &y);
   const float vg = sqrtf(no.vN * no.vN + no.vE * no.vE);
@@ -2501,7 +2516,7 @@ bool FlightController::tryArm(const FcSensorFrame& s) {
   lastFixMs_ = 0;
   memset(&seen_, 0, sizeof(seen_));
   seenPlain_ = false;
-  gustLp_ = 0.0f;
+  gustLp_ = lineOff_ = 0.0f;
   bounceSinceMs_ = 0;
   missionTimeUp_ = false;
   landingStarted_ = false;
@@ -2774,7 +2789,9 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
     const bool calmLong = calm && nowMs_ - quietSinceMs_ > 1500;
     if ((low && landingPhase) || calmLong) {
       if (touchdownCandidateMs_ == 0) touchdownCandidateMs_ = nowMs_;
-      if (nowMs_ - touchdownCandidateMs_ > 150) {
+      // On the runway the wheels arrive firmly: down is down, and what keeps
+      // them there starts at once.
+      if (nowMs_ - touchdownCandidateMs_ > (onSpot_ && low && agl_ <= 0.03f ? 20u : 150u)) {
         airborne_ = false;
         emit(EV_TOUCHDOWN, vz);
         tk_.touchdownVz = vz;
@@ -3399,7 +3416,8 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       pitchMinLim_ = 0.0f;
       pitchMaxLim_ = p_.flare_pitch_deg * kDegToRad;
 #if FC_NAV
-      if (flyFinal()) {
+      onSpot_ = flyFinal();
+      if (onSpot_) {
         pitchMinLim_ = -4.0f * kDegToRad;
         break;
       }
@@ -3456,6 +3474,11 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       pitchSp_ = p_.tail_dragger > 0.5f
                      ? minf(maxf(touchdownPitch_, 0.0f) + 2.0f * kDegToRad, p_.pitch_max_deg * kDegToRad)
                      : maxf(0.0f, touchdownPitch_) * maxf(0.0f, 1.0f - tp / 1.5f);
+      // The first moments after a firm arrival: the main wheels are ahead of
+      // the centre of gravity, so the tail drops, the wing bites and the plane
+      // hops. A little nose down keeps it on its wheels.
+      if (onSpot_ && tp < 0.5f && !(airspeedHealthy_ && airspeed_ < 0.92f * tk_.speeds.vs))
+        pitchSp_ = clampf(touchdownPitch_ - 2.0f * kDegToRad, 0.0f, 0.1f);
       thrTarget_ = 0.0f;
       thrCur_ = 0.0f;
       // Braking: reverse thrust (bidirectional ESC) and both ailerons up,
@@ -3746,7 +3769,7 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
     const float cr = cosf(roll);
     const float turnPitch = (cr > 0.5f) ? (1.0f / cr - 1.0f) * 0.15f : 0.15f;
     // Four times the gain in the flare: the last metre needs a quick answer.
-    const float vzKp = phase_ == FC_PHASE_FLARE ? 4.0f * p_.vz_kp : precise_ ? 2.0f * p_.vz_kp : p_.vz_kp;
+    const float vzKp = phase_ == FC_PHASE_FLARE ? (precise_ ? 3.0f : 4.0f) * p_.vz_kp : precise_ ? 2.0f * p_.vz_kp : p_.vz_kp;
     const PidGains vzG = {vzKp, p_.vz_ki, 0.0f, 0.2f, pitchMinLim_ - 0.1f,
                           pitchMaxLim_ + 0.1f};
     pitchSp = p_.pitch_trim_deg * kDegToRad + turnPitch +
@@ -3778,7 +3801,11 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
   // Pitch rate needed to stay level in a coordinated turn.
   const float qTurn = kGravity / vForTurn * sinf(roll) * tanf(clampf(
       roll, -1.2f, 1.2f));
-  const PidGains pitchG = {p_.pitch_kp, p_.pitch_ki, p_.pitch_kd, 0.3f, -1.0f,
+  // At 8 m/s the elevator, too, has under half the effect it has at cruise
+  // speed: with the cruise gains the nose stayed 1.5 deg under what was asked
+  // all through the round-out.
+  const float pv = p_.cruise_speed_mps / maxf(landAirspeed(), 5.0f), pk = precise_ ? clampf(1.8f * pv * pv, 1.0f, 6.0f) : 1.0f, pki = pk * (precise_ ? 2.0f : 1.0f);
+  const PidGains pitchG = {pk * p_.pitch_kp, pki * p_.pitch_ki, pk * p_.pitch_kd, 0.3f, -1.0f,
                            1.0f};
   const bool pitchIntegrate =
       airborne_ || (phase_ == FC_PHASE_TAKEOFF_ROLL && rotated_);
@@ -3819,7 +3846,16 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
   // ---- Directional ----
   if (yawMode_ == YAW_STEER) {
     const bool rollout = phase_ == FC_PHASE_ROLLOUT;
-    float err = wrapPi((rollout ? rolloutHdg_ : headingRef_) - att_.yaw());
+    float want = rollout ? rolloutHdg_ : headingRef_;
+#if FC_NAV
+    // Rolling out on the runway: back to its middle, gently.
+    if (rollout && onSpot_ && guided_ && nav_.out().mode == NAV_VIO && brakeV_ > 1.5f) {
+      float x, y;
+      toRunway(&x, &y);
+      want -= clampf(0.10f * y, -0.14f, 0.14f);
+    }
+#endif
+    float err = wrapPi(want - att_.yaw());
     // On the roll-out after landing well off the runway's heading (a
     // glide-down in a field), steer back towards it only gently: a full
     // rudder swerve at speed is a ground loop that drops a wingtip.

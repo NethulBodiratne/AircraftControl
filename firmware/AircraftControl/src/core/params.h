@@ -96,6 +96,8 @@
   X(land_vtd, 1.06f, 1.0f, 1.5f, "airspeed aimed at for touchdown, x stall speed") \
   X(land_vapp, 1.2f, 1.1f, 2.0f, "airspeed on the final approach, x stall speed") \
   X(runway_margin, 0.25f, 0.0f, 2.0f, "runway wanted beyond the take-off distance, as a fraction of it") \
+  X(land_sink_mps, 0.5f, 0.15f, 0.9f, "sink rate at touchdown on the runway, m/s: slower floats and scatters, the legs take 0.9") \
+  X(land_round_s, 2.0f, 0.3f, 5.0f, "round-out from the glide path to land_sink_mps, s") \
   X(land_slope, 0.08f, 0.03f, 0.2f, "glide path to the runway, m down per m (guided landing)") \
   X(approach_sink_mps, 0.8f, 0.2f, 3.0f, "descent rate on approach")          \
   X(approach_pitch_deg, -1.0f, -8.0f, 5.0f, "pitch held while descending")   \

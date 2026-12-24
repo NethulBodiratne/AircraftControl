@@ -32,6 +32,21 @@ struct RunwayFix {
   float dyaw, sdyaw;  // rad, heading correction found, 1 sigma
 };
 
+// What is known of how the odometry's pose and the learned outline are off, and
+// how sure that is, errors that go together included. It goes from one picture
+// to the next: a tilt of the camera or a wrong scale is the same in all of
+// them, and tells itself from a wrong position as the distance shrinks.
+struct RunwayBelief {
+  // m, m, 1 (scale of the odometry), m (height), rad (roll, pitch, yaw), m
+  // (far end), m (half width)
+  enum { X, Y, SCALE, HEIGHT, ROLL, PITCH, YAW, END, HALF, N };
+  float s[N];
+  float P[N][N];
+  void reset();
+  RunwayPose at(const RunwayPose& odo) const;  // the odometry's pose, corrected
+  float sd(int i) const;
+};
+
 class RunwayMap {
  public:
   static const int kW = 376, kH = 240;  // picture size at most
@@ -55,10 +70,15 @@ class RunwayMap {
   float centre() const { return out_.centre; }   // m, y of its middle at x = 0
   float length() const { return out_.known && !out_.open ? out_.end - out_.edge : 0.0f; }  // m, 0 = its end was not seen
 
-  // Where was the plane really? p: where it believes it is. search: how far
-  // off that may be, m; yawSd: how well its heading is known, rad. false: not
-  // recognised.
-  bool match(const uint8_t* img, int stride, const RunwayPose& p, float search, RunwayFix* out, float yawSd = 0.02f);
+  // Where was the plane really? odo: its pose by the odometry; b: what is known
+  // of its errors, improved by this picture. search: look for the runway this
+  // far round where it should be, m; 0: it is followed, only the last bit is
+  // fitted. false: not recognised, b unchanged.
+  bool match(const uint8_t* img, int stride, const RunwayPose& odo, RunwayBelief* b, float search, RunwayFix* out);
+  // How much one picture says, 0..1: pictures close together make the same
+  // mistakes.
+  void setWeight(float w) { weight_ = w; }
+  bool open() const { return out_.open; }
 
   float at(float x, float y) const { float q; return sample(x, y, 0.3f, &q) ? q : -1.0f; }   // brightness there, for tests
   // For tests. After match: best score, second best elsewhere, shift found
@@ -80,7 +100,7 @@ class RunwayMap {
   bool ground(int u, int v, const float R[9], const RunwayPose& p, float* x, float* y, float* d) const;
   bool sample(float x, float y, float foot, float* out) const;
   struct Start { RunwayPose p; float near; };  // a rough answer; m to the runway's nearest part in view
-  float refine(const RunwayPose& p0, const Start& start, float search, float yawSd, RunwayFix* out);
+  float refine(const RunwayPose& odo, const RunwayBelief& b, const float* start, RunwayBelief* post);
   static void rot(const RunwayPose& p, float R[9]);
   void follow(Outline* o, float from) const;
   int window(const RunwayPose& p, const float R[9], int most);
@@ -91,9 +111,10 @@ class RunwayMap {
   float dir_[kW * kH * 3];
   uint8_t smooth_[kW * kH];
   Px px_[kPix];
-  float m_[kPix], dm_[8][kPix];
+  float m_[kPix], jm_[kPix], dm_[RunwayBelief::N][kPix];
   Outline out_;
   int stepCoarse_ = 1, stepFine_ = 1;
+  float weight_ = 1.0f;
   int w_, h_;
   float maxDown_, pix_;    // pix_: angle of one pixel, rad
 };

@@ -16,7 +16,10 @@ API float rm_extend(float edge) { gMap.outline(edge); return gMap.width(); }
 API int rm_learn(float x, float y, float h, float r, float p, float yaw) { return gMap.learn(gImg, gW, vio::RunwayPose{x, y, h, r, p, yaw}); }
 API int rm_match(float x, float y, float h, float r, float p, float yaw, float search) {
   vio::RunwayFix f = {0, 0, 0, 0, 0, 0};
-  const bool ok = gMap.match(gImg, gW, vio::RunwayPose{x, y, h, r, p, yaw}, search, &f);
+  vio::RunwayBelief b;
+  b.reset();
+  b.P[0][0] = b.P[1][1] = 0.2f * search * search;
+  const bool ok = gMap.match(gImg, gW, vio::RunwayPose{x, y, h, r, p, yaw}, &b, search, &f);
   gOut[0] = f.x; gOut[1] = f.y; gOut[2] = f.sdx; gOut[3] = f.sdy; gOut[4] = f.dyaw;
   return ok ? 1 : 0;
 }
@@ -41,7 +44,12 @@ API int rw_ready() { return gWatch.ready() ? 1 : 0; }
 API int rw_count(int k) { return k == 0 ? gWatch.looks : k == 1 ? gWatch.found : gWatch.sent; }
 API float rw_width() { return gMap.width(); }
 API float rm_length() { return gMap.length(); }
+API float rw_length() { return gWatch.length(); }
 API float rm_at(float x, float y) { return gMap.at(x, y); }
 API float rm_slope() { return gMap.slope(); }
 API float rm_centre() { return gMap.centre(); }
 API int rw_plain() { return gWatch.plain() ? 1 : 0; }
+// What it knows of the odometry's errors, and how sure (RunwayBelief)
+API float rw_belief(int i) { return gWatch.belief().s[i]; }
+API float rw_belief_sd(int i) { return gWatch.belief().sd(i); }
+API int rw_following() { return gWatch.following() ? 1 : 0; }

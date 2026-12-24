@@ -349,6 +349,9 @@ void App::sendRunwayFix() {
   m.sd_y = f.sdy;
   m.reset_seq = seq_;
   uint8_t buf[pilink::kMaxFrame];
+  // First the runway as this picture showed it (its far end), then the position.
+  pilink::Runway rw;
+  if (runway_.runway(&rw)) send(buf, pilink::encodeRunway(rw, buf, sizeof(buf)));
   send(buf, pilink::encodeFix(m, buf, sizeof(buf)));
   if (rec_.active()) {
     char line[160];

@@ -8,7 +8,10 @@ namespace vio {
 namespace {
 const float kLearnWay = 130.0f;   // m flown after the start while the odometry is still good
 const float kYawDrift = 0.0004f;  // of its heading, rad/s
-const float kDrift = 0.03f;       // its drift, m per m flown
+const float kDrift = 0.03f;       // its drift, m per m flown: a scale that is off, mostly
+const float kWander = 0.05f;      // and what is no scale: m per root m
+const float kSay = 3.0f;    // how much a picture says: this many times the share of the way to go flown since the last
+const float kFade = 1.5f;   // and how fast what it said is forgotten, the same way
 inline float minf(float a, float b) { return a < b ? a : b; }
 inline float maxf(float a, float b) { return a > b ? a : b; }
 inline float absf(float a) { return a < 0 ? -a : a; }
@@ -20,10 +23,10 @@ void RunwayWatch::start(float tailM) {
   started_ = true;
   have_ = wait_ = false;
   lastLook_ = -1e9;
-  px_ = py_ = way_ = ox_ = oy_ = oyaw_ = 0.0f;
-  sx_ = sy_ = 0.1f;
-  syaw_ = 0.008f;
-  yawAt_ = -1.0;
+  px_ = py_ = way_ = flown_ = 0.0f;
+  b_.reset();
+  at_ = -1.0;
+  low_ = true;
   learnAt_ = -1e9f;
   wrong_ = outlines_ = passes_ = 0;
   looks = found = sent = 0;
@@ -32,8 +35,9 @@ void RunwayWatch::start(float tailM) {
 // On the way in to the runway, or over it: near enough and looking along it,
 // from either end. out: m still to go to its near end.
 bool RunwayWatch::ahead(const RunwayPose& p, float* out) const {
-  const float x = p.x + ox_, y = p.y + oy_, c = cosf(p.yaw + oyaw_);
-  const float d = c > 0.0f ? edge_ - x : x - 20.0f;          // (the far end: about there)
+  const float x = p.x + b_.s[RunwayBelief::X], y = p.y + b_.s[RunwayBelief::Y], c = cosf(p.yaw + b_.s[RunwayBelief::YAW]);
+  const float len = map_.length();
+  const float d = c > 0.0f ? edge_ - x : x - (len > 0.0f ? edge_ + len : 20.0f);  // (a far end not seen: about there)
   *out = maxf(d, 0.0f);
   return absf(c) > 0.80f && d < 130.0f && d > -40.0f && absf(y) < 25.0f + 0.4f * maxf(d, 0.0f);
 }
@@ -43,24 +47,89 @@ bool RunwayWatch::wants(double t, const RunwayPose& p) const {
   const float dx = p.x - px_, dy = p.y - py_, way = way_ + sqrtf(dx * dx + dy * dy);
   if (way < kLearnWay && !have_) return way - learnAt_ > (p.h < 1.0f ? 1.0f : 2.0f);
   float out;
-  if (!ready() || p.h < 0.6f || !ahead(p, &out)) return false;   // on the wheels the view is too flat to tell
+  if (!ready() || p.h < 0.42f || !ahead(p, &out)) return false;   // on the wheels the view is too flat to tell
   const float hz = out > 60.0f ? rates_.far : out > 20.0f ? rates_.mid : rates_.near;
   return hz > 0.0f && t - lastLook_ >= 1.0 / hz - 0.01;
 }
 
+// The plane has moved on: how much less sure is that?
 void RunwayWatch::moved(double t, const RunwayPose& p) {
-  (void)t;
+  typedef RunwayBelief B;
   const float dx = p.x - px_, dy = p.y - py_, d = sqrtf(dx * dx + dy * dy);
+  const float dt = at_ < 0.0 ? 0.0f : static_cast<float>(t - at_);
   px_ = p.x;
   py_ = p.y;
+  at_ = t;
   way_ += d;
-  sx_ = minf(sx_ + kDrift * d, 12.0f);
-  sy_ = minf(sy_ + kDrift * d, 12.0f);
+  flown_ += d;
+  if (way_ < kLearnWay && !have_) return;                    // (the map is made with these errors in it)
+  // A heading that is off turns the way flown with it.
+  if (have_ || wait_) {
+    b_.s[B::X] -= b_.s[B::YAW] * dy;
+    b_.s[B::Y] += b_.s[B::YAW] * dx;
+    turned(&b_, dx, dy);
+    fade(p, d);
+  }
+  const float q = have_ ? kWander * kWander * d + 1e-4f * d * d : kDrift * kDrift * d * d + 2.0f * kDrift * d * b_.sd(B::X);
+  b_.P[B::X][B::X] = minf(b_.P[B::X][B::X] + q, 144.0f);
+  b_.P[B::Y][B::Y] = minf(b_.P[B::Y][B::Y] + (have_ ? 0.5f * q : q), 144.0f);
+  const float turn = kYawDrift * dt;
+  b_.P[B::YAW][B::YAW] = minf(b_.P[B::YAW][B::YAW] + (have_ ? turn * turn : turn * turn + 2.0f * turn * b_.sd(B::YAW)), 0.0036f);
+  b_.P[B::PITCH][B::PITCH] += 1e-7f * dt;
+  b_.P[B::ROLL][B::ROLL] += 1e-7f * dt;
+  // The height: from the barometer it is off by the same for many seconds; from
+  // the rangefinder (low down) it is as good as right.
+  const bool low = p.h < 1.55f;
+  const float hs = low ? 0.02f : 0.12f + 0.02f * p.h, keep = low ? (low_ ? 0.5f : 0.0f) : (low_ ? 0.0f : expf(-dt / 15.0f));
+  low_ = low;
+  for (int k = 0; k < B::N; ++k) {
+    b_.P[B::HEIGHT][k] *= keep;
+    b_.P[k][B::HEIGHT] *= keep;
+  }
+  b_.s[B::HEIGHT] *= keep;
+  b_.P[B::HEIGHT][B::HEIGHT] += (1.0f - keep * keep) * hs * hs;
+}
+
+// A heading error of b's turns the way (dx, dy) with it: the position is then
+// off along with it.
+void RunwayWatch::turned(RunwayBelief* b, float dx, float dy) {
+  typedef RunwayBelief B;
+  for (int k = 0; k < B::N; ++k) {
+    b->P[B::X][k] -= dy * b->P[B::YAW][k];
+    b->P[B::Y][k] += dx * b->P[B::YAW][k];
+  }
+  for (int k = 0; k < B::N; ++k) {
+    b->P[k][B::X] -= dy * b->P[k][B::YAW];
+    b->P[k][B::Y] += dx * b->P[k][B::YAW];
+  }
+}
+
+// What the pictures from further away said counts less and less: the same
+// blurred blob of grass and runway is in all of them, so all are wrong the
+// same way, and a hundred say little more than one. Each time the distance has
+// halved, that is mostly over. Never less sure than before the first one.
+void RunwayWatch::fade(const RunwayPose& p, float d) {
+  typedef RunwayBelief B;
+  B first;
+  first.reset();
+  const float to = maxf(absf(edge_ - p.x), 4.0f), grow = 1.0f + minf(kFade * d / to, 1.0f);
+  for (int i = 0; i < B::N; ++i)
+    for (int k = 0; k < B::N; ++k) b_.P[i][k] *= grow;
+  for (int i = B::SCALE; i < B::N; ++i) {
+    if (i == B::HEIGHT || i == B::HALF || i == B::END) first.P[i][i] = b_.P[i][i] / grow;   // (these have rules of their own)
+    if (i == B::YAW) first.P[i][i] = 0.0036f;
+    const float over = b_.P[i][i] / first.P[i][i];
+    if (over <= 1.0f) continue;
+    const float f = 1.0f / sqrtf(over);
+    for (int k = 0; k < B::N; ++k) {
+      b_.P[i][k] *= f;
+      b_.P[k][i] *= f;
+    }
+  }
 }
 
 bool RunwayWatch::frame(double t, const uint8_t* img, int stride, const RunwayPose& p, RunwayFix* fix) {
   if (!wants(t, p)) return false;
-  if (yawAt_ < 0.0) yawAt_ = t;
   moved(t, p);
   if (way_ < kLearnWay && !have_) {
     learnAt_ = way_;
@@ -70,70 +139,73 @@ bool RunwayWatch::frame(double t, const uint8_t* img, int stride, const RunwayPo
     if ((outlines_ == 0 && (p.x > 30.0f || way_ > 45.0f)) || (outlines_ == 1 && way_ > kLearnWay - 25.0f)) {
       ++outlines_;
       map_.outline(edge_);
+      // how well that is known
+      b_.P[RunwayBelief::HALF][RunwayBelief::HALF] = (0.03f + 0.015f * map_.width()) * (0.03f + 0.015f * map_.width());
+      b_.P[RunwayBelief::END][RunwayBelief::END] = map_.open() ? 0.0025f : 1.0f;
     }
     return false;
   }
+  {
+    const float gone = flown_ / maxf(absf(edge_ - p.x), 4.0f);
+    map_.setWeight(have_ || wait_ ? maxf(0.05f, minf(1.0f, kSay * gone)) : 1.0f);
+  }
+  flown_ = 0.0f;
   lastLook_ = t;
   ++looks;
-  RunwayPose q = p;
-  q.x += ox_;
-  q.y += oy_;
-  q.yaw += oyaw_;
-  const float search = minf(maxf(2.5f * maxf(sx_, sy_), 1.5f), 12.0f);
-  const float dt = static_cast<float>(t - yawAt_) * kYawDrift, yawSd = minf(sqrtf(syaw_ * syaw_ + dt * dt), 0.06f);
+  // While it is followed only the last bit is fitted; else it is looked for.
+  const RunwayBelief was = b_;
+  // Not seen since take-off: the heading has crept away meanwhile, and all that
+  // was flown is turned with it, round the start.
+  if (!have_ && !wait_) turned(&b_, p.x, p.y);
   RunwayFix f;
-  if (!map_.match(img, stride, q, search, &f, yawSd)) return false;
-  ++found;
-  // Believed only when it fits what is known, and the first one only once a
-  // second one says the same.
-  const float dx = f.x - q.x, dy = f.y - q.y;
-  if (!have_) {
-    const float since = 0.03f * (way_ - wayW_) + 0.3f;
-    const float ax = dx + 0.0f - wx_, ay = dy - wy_;
-    const bool agree = wait_ && absf(ax) < 2.5f * sqrtf(f.sdx * f.sdx + wsx_ * wsx_) + since && absf(ay) < 2.5f * sqrtf(f.sdy * f.sdy + wsy_ * wsy_) + since;
-    wait_ = true;
-    wx_ = dx;
-    wy_ = dy;
-    wsx_ = f.sdx;
-    wsy_ = f.sdy;
-    wayW_ = way_;
-    if (!agree) return false;
-    have_ = true;
-  } else if (absf(dx) > 3.0f * sqrtf(f.sdx * f.sdx + sx_ * sx_) + 0.3f || absf(dy) > 3.0f * sqrtf(f.sdy * f.sdy + sy_ * sy_) + 0.3f) {
-    if (++wrong_ >= 4) { have_ = wait_ = false; wrong_ = 0; }  // the same answer again and again: start afresh
+  bool ok = have_ && wrong_ == 0 && b_.sd(0) < 2.0f && map_.match(img, stride, p, &b_, 0.0f, &f);
+  if (!ok) ok = map_.match(img, stride, p, &b_, minf(maxf(2.5f * maxf(b_.sd(0), b_.sd(1)), 1.5f), 12.0f), &f);
+  if (!ok) {
+    b_ = was;
+    if (have_ && ++wrong_ >= 6) {                            // lost: start afresh, less sure
+      have_ = wait_ = false;
+      wrong_ = 0;
+      doubt(2.0f, 0.02f);
+    }
     return false;
   }
+  ++found;
+  // The first one is believed only once a second one, from what the first
+  // says, agrees with it.
+  if (!have_) {
+    if (!wait_) {
+      wait_ = true;
+      before_ = was;
+      return false;
+    }
+    float far = 0.0f;
+    for (int k = 0; k < 2; ++k) far = maxf(far, absf(b_.s[k] - was.s[k]) / (was.sd(k) + 0.1f));
+    if (far > 2.5f) {                                        // it does not: forget the first
+      b_ = before_;
+      wait_ = false;
+      return false;
+    }
+    have_ = true;
+  }
   wrong_ = 0;
-  // Blend into the odometry's offset (a small Kalman filter each way).
-  const float kx = sx_ * sx_ / (sx_ * sx_ + f.sdx * f.sdx), ky = sy_ * sy_ / (sy_ * sy_ + f.sdy * f.sdy);
-  ox_ += kx * dx;
-  oy_ += ky * dy;
-  oyaw_ += f.dyaw;
-  syaw_ = maxf(f.sdyaw, 0.8f * yawSd);
-  yawAt_ = t;
-  // (Never as sure as many looks would make it: their errors are alike.)
-  sx_ = maxf(sx_ * sqrtf(1.0f - kx), 0.7f * f.sdx);
-  sy_ = maxf(sy_ * sqrtf(1.0f - ky), 0.7f * f.sdy);
   *fix = f;
   ++sent;
   // A pass over it shows more: learn that too. If the far end was not seen at
   // take-off it may be now.
-  if (sx_ < 1.0f && sy_ < 0.6f) {
-    q.x = p.x + ox_;
-    q.y = p.y + oy_;
-    q.yaw = p.yaw + oyaw_;
+  if (map_.length() <= 0.0f && b_.sd(0) < 1.0f && b_.sd(1) < 0.6f) {
+    const RunwayPose q = b_.at(p);
     map_.learn(img, stride, q);
     float out;
-    if (map_.length() <= 0.0f && q.h > 2.0f && ahead(p, &out) && out <= 0.0f && ++passes_ % 6 == 0) map_.findEnd();
+    if (q.h > 2.0f && ahead(p, &out) && out <= 0.0f && ++passes_ % 6 == 0) map_.findEnd();
   }
   return true;
 }
 
 // Its track was lost and taken up again: more doubt about the position.
 void RunwayWatch::doubt(float sd, float yawSd) {
-  sx_ = minf(sqrtf(sx_ * sx_ + sd * sd), 12.0f);
-  sy_ = minf(sqrtf(sy_ * sy_ + sd * sd), 12.0f);
-  syaw_ = minf(sqrtf(syaw_ * syaw_ + yawSd * yawSd), 0.06f);
+  typedef RunwayBelief B;
+  for (int k = 0; k < 2; ++k) b_.P[k][k] = minf(b_.P[k][k] + sd * sd, 144.0f);
+  b_.P[B::YAW][B::YAW] = minf(b_.P[B::YAW][B::YAW] + yawSd * yawSd, 0.0036f);
   wait_ = false;
 }
 

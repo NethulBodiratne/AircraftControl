@@ -16,13 +16,14 @@ async function fly(seed, opts, sets = [], hook = null) {
   seedRandom(seed); let crash = null; const last = {}, evts = [];
   const sim = await BrowserSim.create((l) => { const [t, d] = Protocol.parseLine(l); last[t] = d; if (t === "EVT") evts.push(d.text); }, (e) => { crash = e.text; });
   sim.setOptions(Object.assign({ obstacles: ["park", "farm", "lake", "hills"][seed % 4], fieldSeed: seed * 37, turbulence: 0.2 }, opts));
-  const run = (s, each) => { for (let i = 0; i < s * 20 && !crash; i++) { sim.advance(0.05); if (i % 10 === 0) sim.rx(Protocol.heartbeat(i)); if (each && each()) return; } };
+  const run = (s, each) => { for (let i = 0; i < s * 50 && !crash; i++) { sim.advance(0.02); if (i % 25 === 0) sim.rx(Protocol.heartbeat(i)); if (each && each()) return; } };
   run(4); for (const c of ["max_alt_m 60", "target_alt_m 10", "arm_countdown_s 1.5", "max_flight_s 100", ...sets]) sim.rx("set " + c + "\n");
   sim.rx("mission 3\n"); run(0.5); sim.rx("arm yes\n"); run(6);
-  const strip = sim.field.strip; let td = null;
+  const strip = sim.field.strip; let td = null, flown = false;
   run(500, () => {
     if (hook) hook(sim, last);
-    if (!td && last.SYS.phase === "ROLLOUT") {
+    if (!sim.ac.onGround && sim.ac.agl() > 2) flown = true;
+    if (!td && flown && sim.ac.onGround) {
       // the first wheel to touch, from the runway's edge it comes in over
       const back = Math.cos(sim.ac.euler()[2]) < 0, n = sim.ac.pos[0];
       td = { x: back ? strip.n1 - n : n - strip.n0, y: sim.ac.pos[1], v: sim.ac.aero.V, back };
@@ -50,7 +51,7 @@ async function fly(seed, opts, sets = [], hook = null) {
     if (!r.td) continue;
     check(Math.abs(r.width - w) < 0.2 * w + 0.3 && (!len || !r.length || Math.abs(r.length - len) < 3), `${what}: learned as ${r.length.toFixed(1)} x ${r.width.toFixed(1)} m`);
     check(r.fixes >= 8 && r.fixes > 0.6 * r.looks, `${what}: recognised in ${r.fixes} of ${r.looks} pictures`);
-    check(r.td.x > -1 && r.td.x < 7, `${what}: touches down ${r.td.x.toFixed(1)} m past the edge`);
+    check(r.td.x > -0.4 && r.td.x < 1.7, `${what}: touches down ${r.td.x.toFixed(1)} m past the edge`);
     check(Math.abs(r.td.y) < 3 && r.td.v < 9.3, `${what}: ${r.td.y.toFixed(1)} m beside the middle at ${r.td.v.toFixed(1)} m/s`);
     check(r.td.back === /far end/.test(what), `${what}: direction`);
     check(r.roll < 13, `${what}: stops in ${r.roll.toFixed(1)} m`);

@@ -67,16 +67,16 @@
       // The runway frame lies along the flight computer's runway heading: as
       // it has it when the roll is under way.
       if (this.t0.yaw === null) this.t0.yaw = ac.euler()[2] + X.fc_pi_heading(1) - X.fc_pi_heading(0);
-      if ((Y.X.rw_ready() || Y.X.rw_plain()) && t >= (this.nextRwy || 0)) { this.nextRwy = t + 1; X.fc_push_runway(Y.X.rm_slope(), Y.X.rm_centre(), Y.X.rw_width(), Y.X.rm_length()); }
+      if ((Y.X.rw_ready() || Y.X.rw_plain()) && t >= (this.nextRwy || 0)) { this.nextRwy = t + 1; X.fc_push_runway(Y.X.rm_slope(), Y.X.rm_centre(), Y.X.rw_width(), Y.X.rw_length()); }
       const T = this.t0, [r, p, y] = ac.euler(), sc = this.s0 + this.sWalk, turn = this.yawDrift * (t - this.runSince), c = Math.cos(T.yaw + turn), s = Math.sin(T.yaw + turn), dn = ac.pos[0] - T.n, de = ac.pos[1] - T.e;
       const up = -ac.pos[2] - T.z; this.hOff += FDM.gauss() * 0.01 - 0.002 * this.hOff;
-      const P = [sc * (dn * c + de * s), sc * (-dn * s + de * c), Math.max(0.2, up + 0.25 + (up > 1.3 ? this.hOff : this.hOff * 0.1)), r + this.tilt[0], p + this.tilt[1], Math.atan2(Math.sin(y - T.yaw - turn), Math.cos(y - T.yaw - turn))];
+      const P = [sc * (dn * c + de * s), sc * (-dn * s + de * c), Math.max(0.2, up + 0.25 + (up > (sim.opts.rangeType === "tfluna" ? 7.5 : 1.3) ? this.hOff : this.hOff * 0.1)), r + this.tilt[0], p + this.tilt[1], Math.atan2(Math.sin(y - T.yaw - turn), Math.cos(y - T.yaw - turn))];
       if (!Y.X.rw_wants(t, ...P)) return;
       const a = ac.pos[2] + T.z - 0.15;                     // the camera 0.25 m above the ground when standing
       const im = CamSim.render({ pos: [ac.pos[0], ac.pos[1], a], q: ac.q }, sim.obstacles(), Y.W, Y.H, { hfov: CAM.hfov, dPitch: 0, dYaw: 0, dRoll: 0 }, sim.field.strip, 0.8 + 0.4 * Math.random(), 4, sim.field, Y.top(p));
       Y.img().set(im.data instanceof Uint8Array ? im.data : Uint8Array.from(im.data));
       this.looks = (this.looks || 0) + 1;
-      if (Y.X.rw_frame(t, ...P)) { const o = Y.out(); this.fixes.push([t, o[0], o[1], o[2], o[3], sc * (dn * Math.cos(T.yaw) + de * Math.sin(T.yaw)), sc * (-dn * Math.sin(T.yaw) + de * Math.cos(T.yaw))]); this.fixQ.push([t + 0.2, [Math.floor(t * 1e6) >>> 0, o[0], o[1], o[2], o[3], this.seq]]); }
+      if (Y.X.rw_frame(t, ...P)) { this.nextRwy = Math.min(this.nextRwy, t + 0.2); const o = Y.out(); this.fixes.push([t, o[0], o[1], o[2], o[3], sc * (dn * Math.cos(T.yaw) + de * Math.sin(T.yaw)), sc * (-dn * Math.sin(T.yaw) + de * Math.cos(T.yaw))]); this.fixQ.push([t + 0.2, [Math.floor(t * 1e6) >>> 0, o[0], o[1], o[2], o[3], this.seq]]); }
     }
     step(t, X, ac, fail, sim) {
       while (this.fixQ.length && this.fixQ[0][0] <= t) X.fc_push_fix(...this.fixQ.shift()[1]);
@@ -194,7 +194,7 @@ class BrowserSim {
         // "none" or "path" (the simple field + a tree on the climb-out).
         // fieldNew: a new random one never, or after every flight.
         obstacles: "field", fieldSeed: 1, fieldNew: "session",
-        runwaySize: "20x3", strip: null, piVision: true, visionHz: [1, 2, 4],   // the runway, m: its first edge is under the tail wheel; the Pi's recognition of it, pictures a second (> 60 m, > 20 m, closer)
+        runwaySize: "20x3", strip: null, piVision: true, visionHz: [2, 4, 8],   // the runway, m: its first edge is under the tail wheel; the Pi's recognition of it, pictures a second (> 60 m, > 20 m, closer)
         runwaySurface: "asphalt", grass: "short", wet: false,
         // Navigation hardware: the Pi running VIO, and the ESP32 dongle on the
         // laptop (link tiers, long-range mode, FTM and signal-strength ranges).

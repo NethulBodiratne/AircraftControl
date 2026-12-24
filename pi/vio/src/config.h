@@ -64,7 +64,7 @@ struct Config {
   // Runway recognition (runway_task.h): pictures a second compared on the way
   // in, more than 60 m from the edge / 60 to 20 m / closer.
   bool runway = true;
-  float runwayHzFar = 1.0f, runwayHzMid = 2.0f, runwayHzNear = 4.0f;
+  float runwayHzFar = 2.0f, runwayHzMid = 4.0f, runwayHzNear = 8.0f;
   float runwayMaxDownDeg = 26.0f;    // further below the nose the fuselage is in the way
   float tailEdgeM = 0.65f;           // main wheels to the runway's edge at the start (flight computer: tail_edge_m)
   float camHeightM = 0.25f;          // camera above the ground, standing

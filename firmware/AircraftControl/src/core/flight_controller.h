@@ -264,9 +264,11 @@ class FlightController {
   bool mayGoAround() const;
   bool runwaySeen() const;
   pilink::Runway seen_ = {0, 0, 0, 0};  // the runway of this flight, by the camera
+  bool onSpot_ = false;           // this landing was flown to a point on the runway
   bool seenPlain_ = false;
   float landSlope_ = 0.08f;       // glide path of this landing, planSlope()
   void planSlope();
+  void followRunway();
   float landBlind() const;
   void homeRunway(float* n, float* e, float* hdg) const;
   float homeLength() const;
@@ -276,6 +278,7 @@ class FlightController {
   float headWind_ = 0.0f;         // measured in the take-off roll
   float touchdownGroundSpeed() const;
   float gustLp_ = 0.0f;
+  float lineOff_ = 0.0f;   // rad the direction of travel is off, learned on the final approach
   float landLow_ = 0.0f;          // m below the profile while still short of the edge
   bool precise_ = false;          // final approach by position: pitch holds the height profile, power the speed
   uint32_t landOffSinceMs_ = 0;
