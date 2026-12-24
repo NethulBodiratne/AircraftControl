@@ -3843,7 +3843,12 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
   // At 8 m/s the elevator, too, has under half the effect it has at cruise
   // speed: with the cruise gains the nose stayed 1.5 deg under what was asked
   // all through the round-out.
-  const float pv = p_.cruise_speed_mps / maxf(landAirspeed(), 5.0f), pk = precise_ ? clampf(1.8f * pv * pv, 1.0f, 6.0f) : 1.0f, pki = pk * (precise_ ? 2.0f : 1.0f);
+#if FC_NAV
+  const float pv = p_.cruise_speed_mps / maxf(landAirspeed(), 5.0f);
+  const float pk = precise_ ? clampf(1.8f * pv * pv, 1.0f, 6.0f) : 1.0f, pki = precise_ ? 2.0f * pk : 1.0f;
+#else
+  const float pk = 1.0f, pki = 1.0f;   // (no landing by position there)
+#endif
   const PidGains pitchG = {pk * p_.pitch_kp, pki * p_.pitch_ki, pk * p_.pitch_kd, 0.3f, -1.0f,
                            1.0f};
   const bool pitchIntegrate =
