@@ -71,7 +71,11 @@ the ground station's Manual panel over Wi-Fi.
       reaches each hard stop (no buzzing, no warm servo after a minute), then
       `gear cal` with the plane held off the ground: Take-off & landing shows
       0 % up and 100 % down.
-- [ ] 3D ESC: `esc_3d 1`, propeller off: still at 1500 µs, backwards below.
+- [ ] Runway recognition: measure from the main wheels back to the tail wheel
+      (`tail_edge_m`, here and in `aircraft-vio.conf`) and the camera's height
+      standing (`cam_height_m`).
+- [ ] 3D ESC (**needed for a short runway**: without reverse thrust the landing
+      rolls 40–55 m on asphalt): `esc_3d 1`, propeller off: still at 1500 µs, backwards below.
       Then propeller on, restrained: the folding blades stay open in reverse.
 
 ## 4. Bench: safety logic (still no propeller)
@@ -116,7 +120,7 @@ the ground station's Manual panel over Wi-Fi.
    a large field. Increase `target_alt_m` gradually; tune with the logs and
    the simulator, not by guessing in the field.
 5. Only then a full autonomous **circuit** (mission 3), over a large field:
-   it aims for the take-off point and can miss by 10-20 m (takeoff-landing.md).
+   it aims for the take-off point and touches down 0-5 m past the edge in the simulator (takeoff-landing.md).
 6. **Original runway**: set *Camera picture delay* on the ground first (wave a
    hand past the lens, or tilt the plane and compare the picture with the
    horizon display). Fly twice from the same spot with the landing place left at

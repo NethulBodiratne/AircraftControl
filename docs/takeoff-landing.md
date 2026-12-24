@@ -49,7 +49,10 @@ The ground roll is integrated in speed steps with thrust falling linearly from
 `static_thrust_n` to zero at `prop_speed_mps`, drag (`cd0`), and rolling
 resistance `runway_mu` x (weight - lift). The required distance is the roll to
 VR plus 0.5 s of rotation; arming for a take-off mission is refused (event
-"runway too short") when it exceeds `runway_length_m` (default **10 m**).
+"runway too short") when that plus 25 % (`runway_margin`) exceeds
+`runway_length_m`. With `runway_length_m` 0 (the default: the runway is not
+chosen yet) the shortest runway allowed is taken as the length: the required
+distance + 25 %.
 
 ### How much runway the plane needs
 
@@ -57,17 +60,19 @@ The distance grows with the square of the mass (more speed to reach, less
 acceleration to reach it with). With the default data (CLmax 1.1, 0.29 m²,
 hard surface):
 
-| Mass | Static thrust at take-off throttle | VS / VR | Needs |
-|---|---|---|---|
-| 0.81 kg (build plan estimate) | 7.5 N | 6.4 / 7.3 m/s | 7.7 m |
-| 1.0 kg | 7.5 N | 7.1 / 8.2 m/s | 10.6 m |
-| 1.1 kg | 6.2 N (simulated 8×6 prop at 0.85 throttle) | 7.4 / 8.5 m/s | 14.5 m |
-| 1.25 kg | 6.2 N | 7.9 / 9.1 m/s | 18.5 m |
+| Mass | Static thrust at take-off throttle | VS / VR | Take-off distance | Shortest runway (+ 25 %) |
+|---|---|---|---|---|
+| 0.81 kg (build plan estimate) | 7.5 N | 6.4 / 7.3 m/s | 7.7 m | 9.6 m |
+| 1.0 kg | 7.5 N | 7.1 / 8.2 m/s | 11.9 m | 14.9 m |
+| 1.1 kg | 6.2 N (simulated 8×6 prop at 0.85 throttle) | 7.4 / 8.5 m/s | 14.1 m | **17.6 m** |
+| 1.25 kg | 6.2 N | 7.9 / 9.1 m/s | 17.9 m | 22.4 m |
 
-So the 10 m strip only works if the finished plane stays near the build
-plan's 0.81 kg. Weigh it, run the thrust test, enter `mass_kg` and
-`static_thrust_n`, and let the arming check decide. The simulators fly the
-plane at 1.0–1.25 kg on a 25 m strip.
+Weigh the finished plane, run the thrust test, enter `mass_kg` and
+`static_thrust_n`, and the plane works out its own shortest runway; so it does
+when the XFLR5 data changes `cl_max` or `cd0`. This is for take-off with no
+wind. The landing needs less, **if** the motor controller can reverse
+(`esc_3d 1`): 4–8 m of roll in the simulator. Without reverse thrust it rolls
+40–55 m on asphalt and a runway of this length is far too short.
 
 ### The take-off roll
 
@@ -100,8 +105,8 @@ The wheels have no brakes. Two things slow the plane on a rejected take-off
 and after every landing (phase ROLLOUT):
 
 * **Reverse thrust** (`esc_3d 1`, needs a bidirectional ESC - see
-  [wiring.md](wiring.md)): the motor runs backwards at `brake_rev` (0.6) of
-  full throttle, tapering off below 2.5 m/s. It stops at 0.5 m/s (ground
+  [wiring.md](wiring.md)): the motor runs backwards at `brake_rev` (1.0) of
+  full throttle, tapering off as the ground speed falls. It stops at 0.5 m/s (ground
   speed integrated from the accelerometer), when the gyro and the
   along-runway acceleration have been still for 0.5 s (event "braking
   stopped: the plane is still"), or after 8 s - so the plane never backs up.
@@ -109,8 +114,11 @@ and after every landing (phase ROLLOUT):
   ground) or with a failed motor. A fixed-pitch propeller turning backwards
   pushes about half as hard as forwards, and reversing takes about 0.3 s
   more.
-* **Spoilers**: both ailerons trailing edge up by `brake_spoiler_deg` (15°).
-  This dumps some lift (more weight on the wheels) and adds drag.
+* **Spoilers**: both ailerons trailing edge up by `brake_spoiler_deg` (30°).
+  This dumps lift (more weight on the wheels) and adds drag. Once the plane is
+  slower than 0.88 VS with its wheels down, the elevator goes to full up as
+  well: it presses the tail wheel down and stands in the wind. Not sooner: at
+  flying speed it would lift the plane off again.
 
 Both wait (they work as one) while the rangefinder says the plane has
 bounced back above 15 cm, and while a wing is down more than 4°: the
@@ -127,8 +135,8 @@ V1 uses whichever is fitted. For the default data (0.81 kg, 7.5 N, hard
 | none, coasting | 0.56 m/s² | 2.9 m/s |
 | spoilers only | ~0.6 m/s² | 3.1 m/s |
 | reverse 30 % + spoilers | 2.0 m/s² | 4.8 m/s |
-| reverse 60 % + spoilers (default) | 3.4 m/s² | 5.5 m/s |
-| reverse 100 % + spoilers | 5.3 m/s² | 6.1 m/s |
+| reverse 60 % + spoilers | 3.4 m/s² | 5.5 m/s |
+| reverse 100 % + spoilers (default) | 5.3 m/s² | 6.1 m/s |
 
 On a 15 m strip reverse thrust lifts V1 to 7.1 m/s, just under VR. Pushing
 the plane down with the elevator does almost nothing: at these speeds the
@@ -159,11 +167,68 @@ the runway. The simulators set their airframe's own data at start-up.
 **By position** (`FlightController::runGuidedCircuit`): to a point abeam the
 landing point on the circuit side, downwind, a turn on a circle, and a final
 on the centre line, every leg steered by the ground track, so wind bends none
-of them. The descent follows a glide path of `land_slope` (0.08) that allows
-for the 3 s the plane needs to slow down and the 3.2 s it floats in the flare.
-More than 2 m/s of tailwind along the runway: it lands from the other end,
-with the pattern still on the circuit side. Between 4 and 2 m up it checks
-that it is lined up (5 m, 15°), else goes round again, twice at most.
+of them.
+
+**The runway** is the one it took off from, as the camera saw it: before the
+take-off the plane stands with its **tail wheel on the runway's edge**, so that
+edge is known (`tail_edge_m`, 0.65 m, from the main wheels back to it). The Pi
+learns the rest on the roll and in the climb: direction, middle line, width,
+far end ([vio.md](vio.md), "Runway recognition"). The landing follows that line,
+not the way the plane happened to stand, and on the way in the camera corrects
+the position.
+
+**The touchdown** is aimed at the runway's first metres, and past the edge
+rather than short of it: `land_aim_m` (1.2 m) + 0.3 s x wind + a little more in
+gusts, + 1 m at the far edge. When no picture has corrected the position on this
+approach it aims further in, by 0.7 of the position's uncertainty, up to a quarter
+of the runway. The final approach is one curve (`landHeight`): a straight glide path,
+bent over its last 3 s to the touchdown sink. The glide path is as steep as the
+plane sinks by itself at the approach speed (from the drag learned in this
+flight, its weight and span), at most `land_slope` (0.08): a cleaner plane than
+expected gets a flatter one instead of arriving fast. The speed comes down from
+`land_vapp` (1.2 VS) to `land_vtd` (1.06 VS) on the way. Pitch follows the
+curve, the throttle holds the speed, and an angle-of-attack limit keeps gusts
+from stalling it.
+
+**Which end**: the way it took off, unless more than 2 m/s blows from behind
+**and** the far edge is known (seen by the camera, or `runway_length_m` set).
+Then it lands from the other end, on that edge's first metres.
+
+**Going round**: between 4 and 1.5 m up, within 45 m, it checks that it will
+arrive on the line and the height curve, and that the camera has recognised the
+runway in the last 6 s (when it learned one). If not it goes round again, as
+often as the battery and the flight-time limit allow (events "going around:
+..."); after that it lands at the best position it has. A runway that looks
+like its surroundings cannot be recognised: the plane says so right after the
+take-off ("camera cannot tell the runway from its surroundings") and lands by
+position alone.
+
+Simulator (`sim`, the Pi's own code on rendered pictures, runway 20 x 3 m, turbulence
+0.2), touchdown past the runway's edge:
+
+| Wind | median | 90 % within | short of the edge | beside the middle, 90 % / worst |
+|---|---|---|---|---|
+| none | 1.9 m | 3.0 m | 1 of 32 (0.1 m) | 1.4 / 1.5 m |
+| 2 m/s, nearly ahead | 1.5 m | 2.6 m | none | 0.8 / 1.1 m |
+| 3 m/s ahead, gusty | 1.6 m | 2.7 m | 1 of 32 (0.4 m) | 1.0 / 1.5 m |
+| 2 m/s across | 1.9 m | 3.0 m | 5 of 32 (four 0.5–1.2 m, one 4.8 m, from the far end) | 0.8 / 1.5 m |
+| 3 m/s from behind, lands from the far end | 2.4 m | 4.5 m | none | 0.9 / 1.2 m |
+| camera recognition off | 2.6 m | 8.2 m | 10 of 32, up to 11 m | 9.5 / 13 m |
+
+(192 landings, no crash.) Touchdown speed 7.3–8.6 m/s at a stall speed of 7.4; with
+reverse thrust the plane then stops in 4–9 m. The first metre is reached in the
+middle of the scatter only: aiming shorter would put more landings before the edge.
+
+**Side wind**: from 3 m/s straight across, the simulated plane swings up to 30° into
+the wind at the start of the roll, more than its rudder can hold, and leaves a
+narrow runway. The camera then sees one side of the runway only and cannot learn
+it. Take off with less than 2.5 m/s across. The roll keeps the heading the plane was
+lined up with when it was armed.
+
+Other planes, same runway, 10 to 16 landings each, none crashed: mass x 0.8 and
+x 1.3, lift x 0.8 and x 1.2, drag x 0.4 to x 1.8, stability x 0.6 and x 1.5,
+elevator x 0.7, thrust x 0.8. Touchdown between 1.6 m short and 6.0 m past the
+edge; heavier planes land faster (1.3 x: 8.9 m/s) and stop in 6–10 m.
 
 It needs a position (VIO, or dead reckoning with radio ranges) known to 25 m;
 otherwise it falls back to headings and timers (event "landing on headings
@@ -176,11 +241,12 @@ against the take-off point:
 |---|---|---|
 | timed circuit | 47 / 156 / 168 m | −191 to 208 m |
 | timed, after an orbit | 26 / 44 / 122 m | −64 to 56 m |
-| **by position, circuit** | 1.2 / 2.7 / 6.6 m | −11 to 22 m |
-| **by position, after an orbit** | 0.9 / 6.7 / 9.7 m | −16 to 27 m |
+| **by position, circuit** (no camera) | 1.2 / 2.7 / 6.6 m | −11 to 22 m |
+| **by position, after an orbit** (no camera) | 0.9 / 6.7 / 9.7 m | −16 to 27 m |
 
-(12 flights a row for timed, 14 by position.) The worst seen since is 16 m off: the landing is as good as
-the position estimate. A 10 m strip still needs the pilot.
+(12 flights a row for timed, 14 by position.) Without the camera's recognition
+the landing is as good as the position estimate: a short runway then needs the
+pilot.
 
 ## Landings
 

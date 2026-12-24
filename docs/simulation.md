@@ -254,4 +254,11 @@ model (`sim/wasm/export_aircraft.py` exports the JSBSim coefficients). See
 [ground-station.md](ground-station.md#simulator-in-the-browser). Check:
 `node tests/test_browser_sim.js`; the simulated fields, glides, landing alerts
 and surfaces: `node tests/test_field.js`; runway recognition with a simulated camera
-(`sim/camsim.js`): `node tests/test_runway.js`.
+(`sim/camsim.js`): `node tests/test_runway.js`; the plane finding and landing on the
+runway it took off from (the Pi's own code on rendered pictures): `node tests/test_landing.js`.
+
+**Runway size** and **Runway** in the simulator panel choose what the plane takes
+off from; the default is 20 x 3 m, little more than the shortest it needs. It
+starts with its tail wheel on the edge. After a landing press *Reset plane* to
+carry it back there. The simulated plane has a motor controller that can reverse
+(`esc_3d 1`); the firmware's default is 0, see [wiring.md](wiring.md).

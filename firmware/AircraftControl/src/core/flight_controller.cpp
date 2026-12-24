@@ -2061,7 +2061,9 @@ float FlightController::landX() const {
   const NavOutput& no = nav_.out();
   // No picture of the runway has corrected the position on this approach:
   // further in by most of what it may be off, up to a quarter of the runway.
-  return minf(landBlind(), 0.25f * homeLength()) + p_.land_aim_m + minf(0.3f * sqrtf(no.wN * no.wN + no.wE * no.wE), 1.5f) + clampf(12.0f * (gustLp_ - 0.10f), 0.0f, 2.5f) - p_.tail_edge_m;
+  // (The far edge, seen from the other side, is known less well.)
+  const float far = gSide_ < 0.0f && seen_.length_m > 3.0f ? 1.0f : 0.0f;
+  return far + minf(landBlind(), 0.25f * homeLength()) + p_.land_aim_m + minf(0.3f * sqrtf(no.wN * no.wN + no.wE * no.wE), 1.5f) + clampf(12.0f * (gustLp_ - 0.10f), 0.0f, 2.5f) - p_.tail_edge_m;
 }
 
 // The glide path: little steeper than the plane sinks by itself at the approach

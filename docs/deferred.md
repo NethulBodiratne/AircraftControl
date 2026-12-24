@@ -10,8 +10,12 @@ original runway"). Open:
 
 * Everything has been seen by a simulated camera only. The thresholds in
   `runway.js` need real footage of the field; record the first flights.
-* It runs on the ground station. Moving it onto the plane (it would then work
-  without live video) comes later.
+* The plane finds the runway it took off from by itself ([vio.md](vio.md),
+  "Runway recognition"). The ground station's recognition of the session's
+  original runway still needs live video.
+* The plane's own recognition needs a runway that differs in brightness from its
+  surroundings. Colour, or the pattern of plain grass, could widen that.
+* The time a comparison takes on the Pi Zero 2 W is estimated, not measured.
 * A strip seen without a match (the fallback) fires rarely and always asks the
   pilot.
 

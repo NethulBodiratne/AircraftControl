@@ -127,7 +127,7 @@ again (or load a saved parameter file from the ground station).
 | Take-off roll distance | position on the roll | — |
 | VIO height | height when the barometers cannot (see [redundancy.md](redundancy.md)) | — |
 | Rangefinder | ground height near the ground (unchanged) | — |
-| Position fixes (`FIX`) | pull the position back near the take-off area | (place recognition on the Pi is not written yet) |
+| Runway fixes (`FIX`, below) | position and heading line on the way in; the newest counts most, however many came before | the position is as good as the odometry: a few metres off after a circuit |
 
 ## Pi program
 
@@ -139,6 +139,10 @@ pi/vio/
   src/exposure.h       short exposures (≤ 2 ms), metered on the ground, not the sky
   src/clock_sync.h     flight-computer time → Pi time from the IMU frames (minimum one-way delay, 2 s window)
   src/backend_basalt.cpp   Basalt light/medium; backend_null.cpp when built without Basalt
+  src/runway_map.cpp   the ground seen from the camera, laid out from above
+  src/runway_outline.cpp   the runway's outline in that map, and fitting it to a picture
+  src/runway_watch.cpp when to learn, when to look, what to believe
+  src/runway_task.cpp  its thread: poses, the newest picture, FIX and RUNWAY messages
   src/recorder.cpp     one folder per flight: EuRoC layout (replay in Basalt), vio.csv, state.csv, video.h264
   src/encoder.cpp      Pi hardware encoders: H.264 (/dev/video11), JPEG (/dev/video31) for live MJPEG
   src/live.cpp         live video to the ground station over UDP or TCP (live = 1; docs/ground-station.md, Camera)
@@ -147,7 +151,7 @@ pi/vio/
   scripts/setup-pi.sh  low-power OS set-up + service install
   scripts/build-pi.sh  build for the Pi in an arm64 container on a PC (Basalt is too big to compile on 512 MB)
   systemd/aircraft-vio.service
-  tests/test_pi.cpp    clock sync, blade mask, exposure, frames, config, recorder, link over a pty, live video packets (UDP, TCP)
+  tests/test_pi.cpp    clock sync, blade mask, exposure, frames, config, recorder, runway recognition on a made-up flight, link over a pty, live video packets (UDP, TCP)
 ```
 
 Build and test on a PC (no Basalt, camera code compiled):
@@ -202,10 +206,91 @@ to halt; and that VIO still starts well after standing still for a minute.
   reported `LOST` and restarted the same way.
 * No `STATE` for 10 s while running: the Pi stops on its own.
 
+## Runway recognition
+
+The Pi learns the runway of this flight while it takes off from it and finds it
+again in the picture on the way in. Nothing about the runway is set beforehand,
+and nothing is laid out on it. The code (`pi/vio/src/runway_*`) has no
+dependencies; the browser simulator runs the same files on rendered pictures.
+
+**Learning.** On the take-off roll, in the climb and for the first 130 m flown
+the odometry is still good to centimetres. Every metre or two one picture is
+laid out as seen from above (0.25 m cells near the runway, 1 m further out).
+In that map the runway is the band, about where the plane stood, that differs
+in brightness from both sides and goes on along the take-off. Found from it:
+direction, middle line, width, and the far end if it shows clearly. Its near
+edge cannot be seen (the camera looks ahead), but it is where the tail wheel
+stood. The flight computer gets all this once a second (`RUNWAY`). Passes over
+the runway later in the flight add to the map; an end not seen at take-off may
+be found then.
+
+**Finding.** On the way in, from 130 m out, the outline is drawn as it would look
+from where the plane believes it is, moved over the picture until it covers the
+runway, and then fitted by least squares (position, height, attitude, width, far
+end, brightness, contrast). The result is the plane's position with its
+uncertainty (`FIX`). It is believed when the shape and the contrast agree, when
+nothing else in the picture fits as well, when it agrees with what was known,
+and, for the first one, when a second picture says the same.
+
+**The newest picture only.** The recognition works on one picture; at most one
+waits, and a newer one takes its place. What came in between is skipped, never
+queued. Each result carries the time of its own picture and the flight
+computer moves it on to now with the odometry. Basalt's own input queue is cut
+from ten pictures to two for the same reason, the oldest making room.
+
+**How many pictures a second.** Measured on full simulated flights (32 a row: 20 x 3 m
+runway, wind 0–2 m/s, odometry scale 5 % and heading drift, picture noise,
+0.2 s from picture to fix), navigation error at touchdown:
+
+| Pictures a second (more than 60 m out / 60–20 m / closer) | along, 90 % / worst | across, 90 % / worst | |
+|---|---|---|---|
+| none | 12 / 18 m | 6.9 / 9.1 m | 19 of 24 short, all went round |
+| 0.25 / 0.25 / 0.25 | 2.3 / 4.1 m | 2.3 / 4.3 m | |
+| 0.5 / 0.5 / 0.5 | 1.3 / 2.6 m | 1.1 / 3.5 m | |
+| 1 / 1 / 1 | 1.3 / 1.7 m | 1.0 / 1.9 m | the minimum |
+| 2 / 2 / 2 | 1.4 / 5.6 m | 0.9 / 1.3 m | |
+| 4 / 4 / 4 | 1.0 / 1.5 m | 0.9 / 1.4 m | |
+| 8 / 8 / 8 | 0.9 / 1.0 m | 0.7 / 0.9 m | |
+| 0 / 2 / 4 | 0.9 / 1.4 m | 1.3 / 2.4 m | 20 extra circuits: lined up too late |
+| 2 / 0 / 4 | 3.0 / 6.6 m | 1.1 / 5.6 m | |
+| 2 / 2 / 0 | 2.9 / 6.4 m | 1.8 / 2.2 m | |
+| 0.5 / 1 / 4 | 1.0 / 1.4 m | 1.1 / 2.4 m | |
+| 1 / 2 / 8 | 0.9 / 1.3 m | 0.7 / 1.3 m | |
+
+So one good picture a second in **every** phase is the minimum, and no phase can
+do without. The odometry carries the position between them, so more adds little:
+the last pictures matter most because the runway is large in them. Default:
+**1 / 2 / 4** (`runway_hz_far`, `_mid`, `_near`), which still leaves the minimum
+when half the pictures fail (glare, blur). After the wheels touch no picture is
+compared: from 0.6 m down the view along the ground says nothing, and the
+odometry's speed controls the braking. The camera itself keeps running at 20 a
+second for the odometry.
+
+**Load.** One comparison takes 4–5 ms on a PC core (8–11 ms while the position is
+still vague), learning a picture 2–3 ms. A Pi Zero 2 W core is about ten times
+slower: **an estimate of 50 ms, to be measured on the Pi** (the program logs
+the longest at the end of a flight). It runs behind the odometry's threads.
+
+**Where it works.** Over pictures of paved, painted, concrete and mown runways, 2.5 to
+16 m wide, nearly every picture from 100 m in was recognised, with 0.2–1.2 m of
+error from 25 m in. **Limits:**
+
+* The runway must differ in brightness from both sides (about 10 %). Plain grass
+  cannot be recognised. Colour is not used: the camera's picture is grey here.
+* The plane must start with its tail wheel on the edge. Started from further in,
+  the landing aims at that spot, not at the edge.
+* A far end that does not show clearly counts as unknown (short mown strips in patchy
+  grass). The plane then lands the way it took off, whatever the wind.
+* Everything here is from rendered pictures. Real light, shadows, blur and lens
+  come with the first recorded flights: replay them before trusting it.
+
+In the other phases of the flight the ground station does the recognition from the
+live video ([ground-station.md](ground-station.md)).
+
 ## Still to do
 
-* **Place recognition** on the Pi for `FIX` frames (the protocol and the
-  filter support them; the Pi does not send any yet).
+* **Runway recognition on the Pi**: time per picture, and replays of recorded
+  flights (above).
 * **Hardware**: the Basalt backend compiles against Basalt's headers but has
   not run on the Pi; the blade-mask thresholds, exposure limits and clock
   caps need tuning on the real aircraft (phases 1–4 of the plan).
