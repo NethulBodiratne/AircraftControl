@@ -116,7 +116,7 @@ class RunwayMap {
   int stepCoarse_ = 1, stepFine_ = 1;
   float weight_ = 1.0f;
   int w_, h_;
-  float maxDown_, pix_;    // pix_: angle of one pixel, rad
+  float sinDown_, pix_;    // pix_: angle of one pixel, rad
 };
 
 }  // namespace vio

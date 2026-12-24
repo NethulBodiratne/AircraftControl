@@ -73,10 +73,14 @@
       const P = [sc * (dn * c + de * s), sc * (-dn * s + de * c), Math.max(0.2, up + 0.25 + (up > (sim.opts.rangeType === "tfluna" ? 7.5 : 1.3) ? this.hOff : this.hOff * 0.1)), r + this.tilt[0], p + this.tilt[1], Math.atan2(Math.sin(y - T.yaw - turn), Math.cos(y - T.yaw - turn))];
       if (!Y.X.rw_wants(t, ...P)) return;
       const a = ac.pos[2] + T.z - 0.15;                     // the camera 0.25 m above the ground when standing
-      const im = CamSim.render({ pos: [ac.pos[0], ac.pos[1], a], q: ac.q }, sim.obstacles(), Y.W, Y.H, { hfov: CAM.hfov, dPitch: 0, dYaw: 0, dRoll: 0 }, sim.field.strip, 0.8 + 0.4 * Math.random(), 4, sim.field, Y.top(p));
-      Y.img().set(im.data instanceof Uint8Array ? im.data : Uint8Array.from(im.data));
+      const im = CamSim.render({ pos: [ac.pos[0], ac.pos[1], a], q: ac.q }, sim.obstacles(), Y.W, Y.H, { hfov: CAM.hfov, dPitch: 0, dYaw: 0, dRoll: 0 }, sim.field.strip, 0.8 + 0.4 * Math.random(), 4, sim.field, Y.top(p), Y.bottom, Y.X.rm_img());
+      if (im.data) Y.img().set(Uint8Array.from(im.data));
       this.looks = (this.looks || 0) + 1;
-      if (Y.X.rw_frame(t, ...P)) { this.nextRwy = Math.min(this.nextRwy, t + 0.2); const o = Y.out(); this.fixes.push([t, o[0], o[1], o[2], o[3], sc * (dn * Math.cos(T.yaw) + de * Math.sin(T.yaw)), sc * (-dn * Math.sin(T.yaw) + de * Math.cos(T.yaw))]); this.fixQ.push([t + 0.2, [Math.floor(t * 1e6) >>> 0, o[0], o[1], o[2], o[3], this.seq]]); }
+      const t0 = performance.now(), got = Y.X.rw_frame(t, ...P), ms = performance.now() - t0, b = [0, 1, 2, 3, 4, 5, 6].map((i) => Y.X.rw_belief(i));
+      // for the Camera & vision tab: what went in and what came of it
+      this.view = { t, ms, ok: !!got, learning: !this.fixes.length && dn > -5 && !got, fit: Y.X.rm_dbg(4), odo: { x: P[0], y: P[1], h: P[2], roll: P[3], pitch: P[4], yaw: P[5] },
+        now: { x: P[0] + b[0], y: P[1] + b[1], h: P[2] * (1 + b[2]) + b[3], roll: P[3] + b[4], pitch: P[4] + b[5], yaw: P[5] + b[6] }, sx: Y.X.rw_belief_sd(0), sy: Y.X.rw_belief_sd(1) };
+      if (got) { this.nextRwy = Math.min(this.nextRwy, t + 0.2); const o = Y.out(); this.fixes.push([t, o[0], o[1], o[2], o[3], sc * (dn * Math.cos(T.yaw) + de * Math.sin(T.yaw)), sc * (-dn * Math.sin(T.yaw) + de * Math.cos(T.yaw))]); this.fixQ.push([t + 0.2, [Math.floor(t * 1e6) >>> 0, o[0], o[1], o[2], o[3], this.seq]]); }
     }
     step(t, X, ac, fail, sim) {
       while (this.fixQ.length && this.fixQ[0][0] <= t) X.fc_push_fix(...this.fixQ.shift()[1]);
@@ -127,7 +131,8 @@
     const W = 376, H = 212, f = (W / 2) / Math.tan(CAM.hfov / 2 * D2R), dir = new Float32Array(X.memory.buffer, X.rm_dir(), W * H * 3);
     for (let v = 0; v < H; v++) for (let u = 0; u < W; u++) { const y = (u + 0.5 - W / 2) / f, z = (v + 0.5 - H / 2) / f, n = Math.hypot(1, y, z); dir.set([1 / n, y / n, z / n], 3 * (v * W + u)); }
     X.rm_camera(W, H, 0.45);                                // 26 deg below the nose the fuselage is in the way
-    return { X, W, H, img: () => new Uint8Array(X.memory.buffer, X.rm_img(), W * H), out: () => new Float32Array(X.memory.buffer, X.rm_out(), 8),
+    CamSim.use(X);
+    return { X, W, H, bottom: Math.min(H, Math.ceil(H / 2 + f * Math.tan(0.45) * Math.hypot(1, W / 2 / f)) + 3), img: () => new Uint8Array(X.memory.buffer, X.rm_img(), W * H), out: () => new Float32Array(X.memory.buffer, X.rm_out(), 8),
       top: (pitch) => Math.max(0, Math.floor(H / 2 + f * Math.tan(pitch) - 0.35 * f)) };   // rows of plain sky need not be drawn
   }
   let wasmModule = null;

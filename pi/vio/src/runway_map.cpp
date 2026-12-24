@@ -14,7 +14,7 @@ inline float minf(float a, float b) { return a < b ? a : b; }
 inline float maxf(float a, float b) { return a > b ? a : b; }
 }  // namespace
 
-RunwayMap::RunwayMap() : w_(0), h_(0), maxDown_(0.5f), pix_(0.01f) { clear(); }
+RunwayMap::RunwayMap() : w_(0), h_(0), sinDown_(0.48f), pix_(0.01f) { clear(); }
 
 void RunwayMap::clear() {
   memset(fine_, 0, sizeof(fine_));
@@ -27,7 +27,7 @@ bool RunwayMap::setCamera(const float* dir, int w, int h, float maxDown) {
   memcpy(dir_, dir, sizeof(float) * 3 * w * h);
   w_ = w;
   h_ = h;
-  maxDown_ = maxDown;
+  sinDown_ = sinf(maxDown);
   const float* a = dir_ + 3 * ((h / 2) * w + w / 2);
   const float dx = a[3] - a[0], dy = a[4] - a[1], dz = a[5] - a[2];
   pix_ = sqrtf(dx * dx + dy * dy + dz * dz);
@@ -44,7 +44,7 @@ void RunwayMap::rot(const RunwayPose& p, float R[9]) {
 
 bool RunwayMap::ground(int u, int v, const float R[9], const RunwayPose& p, float* x, float* y, float* d) const {
   const float* b = dir_ + 3 * (v * w_ + u);
-  if (b[2] > sinf(maxDown_)) return false;                  // the nose is in the way
+  if (b[2] > sinDown_) return false;                  // the nose is in the way
   const float dz = R[6] * b[0] + R[7] * b[1] + R[8] * b[2];
   if (dz * kMaxRange < p.h) return false;                   // sky, or too far
   const float t = p.h / dz;

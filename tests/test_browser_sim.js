@@ -607,8 +607,8 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
       }
       res.push(td);
     }
-    // baro-only is the degraded case: its noise occasionally costs a firmer (still gentle) touchdown
-    check(res.every((v, i) => v !== null && v < (i < 2 ? 0.4 : 0.6)), `touchdown sink rate: ${res.map((v) => v && v.toFixed(2)).join(" / ")} m/s (TF-Luna / VL53L1X / no rangefinder)`);
+    // it comes down at 0.5 m/s on purpose (land_sink_mps): a floating touchdown lands anywhere. The legs take 0.9
+    check(res.every((v, i) => v !== null && v < 0.75), `touchdown sink rate: ${res.map((v) => v && v.toFixed(2)).join(" / ")} m/s (TF-Luna / VL53L1X / no rangefinder)`);
   }
   await readyCountdown();
   const noAvoid = await treeOnClimbOut(false);

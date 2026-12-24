@@ -232,44 +232,45 @@ uncertainty (`FIX`). It is believed when the shape and the contrast agree, when
 nothing else in the picture fits as well, when it agrees with what was known,
 and, for the first one, when a second picture says the same.
 
+**From picture to picture.** What is known of the errors is carried along
+(`RunwayBelief`): position, scale of the odometry, height, tilt of the camera,
+heading, far end and width, with how they go together. A tilted camera and a
+wrong position look nearly the same in one picture from 60 m, but not over the
+whole approach. What the pictures from further away said fades as the distance
+halves: the same patches of grass are in all of them, so a hundred say little more
+than one. After six failures in a row it starts afresh.
+
 **The newest picture only.** The recognition works on one picture; at most one
 waits, and a newer one takes its place. What came in between is skipped, never
 queued. Each result carries the time of its own picture and the flight
 computer moves it on to now with the odometry. Basalt's own input queue is cut
 from ten pictures to two for the same reason, the oldest making room.
 
-**How many pictures a second.** Measured on full simulated flights (32 a row: 20 x 3 m
-runway, wind 0–2 m/s, odometry scale 5 % and heading drift, picture noise,
-0.2 s from picture to fix), navigation error at touchdown:
+**How many pictures a second.** Full simulated flights, 24 a row, 20 x 3 m runway,
+no wind, 0.2 s from picture to fix; where the wheels first touch past the edge:
 
-| Pictures a second (more than 60 m out / 60–20 m / closer) | along, 90 % / worst | across, 90 % / worst | |
+| Pictures a second (more than 60 m out / 60–20 m / closer) | from – to | scatter (1 σ) | in the first metre |
 |---|---|---|---|
-| none | 12 / 18 m | 6.9 / 9.1 m | 19 of 24 short, all went round |
-| 0.25 / 0.25 / 0.25 | 2.3 / 4.1 m | 2.3 / 4.3 m | |
-| 0.5 / 0.5 / 0.5 | 1.3 / 2.6 m | 1.1 / 3.5 m | |
-| 1 / 1 / 1 | 1.3 / 1.7 m | 1.0 / 1.9 m | the minimum |
-| 2 / 2 / 2 | 1.4 / 5.6 m | 0.9 / 1.3 m | |
-| 4 / 4 / 4 | 1.0 / 1.5 m | 0.9 / 1.4 m | |
-| 8 / 8 / 8 | 0.9 / 1.0 m | 0.7 / 0.9 m | |
-| 0 / 2 / 4 | 0.9 / 1.4 m | 1.3 / 2.4 m | 20 extra circuits: lined up too late |
-| 2 / 0 / 4 | 3.0 / 6.6 m | 1.1 / 5.6 m | |
-| 2 / 2 / 0 | 2.9 / 6.4 m | 1.8 / 2.2 m | |
-| 0.5 / 1 / 4 | 1.0 / 1.4 m | 1.1 / 2.4 m | |
-| 1 / 2 / 8 | 0.9 / 1.3 m | 0.7 / 1.3 m | |
+| none | −3.4 – 5.9 m | 2.0 m | 5 of 24 |
+| 0.5 / 0.5 / 0.5 | −1.0 – 2.6 m | 0.84 m | 14 |
+| 1 / 1 / 1 | 0.0 – 1.8 m | 0.43 m | 15 |
+| 1 / 2 / 4 | −0.2 – 1.3 m | 0.41 m | 17 |
+| 2 / 2 / 2 | −0.3 – 1.4 m | 0.44 m | 18 |
+| 4 / 4 / 4 | 0.3 – 1.3 m | 0.28 m | 20 |
+| **2 / 4 / 8** (default) | 0.1 – 1.4 m | 0.38 m | 19 |
+| 8 / 8 / 8 | −0.1 – 1.5 m | 0.41 m | 18 |
 
-So one good picture a second in **every** phase is the minimum, and no phase can
-do without. The odometry carries the position between them, so more adds little:
-the last pictures matter most because the runway is large in them. Default:
-**1 / 2 / 4** (`runway_hz_far`, `_mid`, `_near`), which still leaves the minimum
-when half the pictures fail (glare, blur). After the wheels touch no picture is
-compared: from 0.6 m down the view along the ground says nothing, and the
-odometry's speed controls the braking. The camera itself keeps running at 20 a
-second for the odometry.
+One a second in every phase is the minimum; from 4 a second near the runway more
+adds nothing that 24 flights can show (the rows from 4/4/4 on differ by chance).
+If the Pi is too slow for 8, set 4. Below 0.42 m no picture is compared: along the
+ground the view says nothing, and the odometry's speed controls the braking. The
+camera itself keeps running at 20 a second for the odometry.
 
-**Load.** One comparison takes 4–5 ms on a PC core (8–11 ms while the position is
-still vague), learning a picture 2–3 ms. A Pi Zero 2 W core is about ten times
-slower: **an estimate of 50 ms, to be measured on the Pi** (the program logs
-the longest at the end of a flight). It runs behind the odometry's threads.
+**Load.** One comparison takes 6–7 ms in a browser on a PC core (10 ms while the
+position is still vague), learning a picture 2 ms. A Pi Zero 2 W core is about ten
+times slower: **60–100 ms is an estimate, to be measured on the Pi** (the program
+logs the longest at the end of a flight). 8 a second would then take most of one of
+its four cores for the last two seconds. It runs behind the odometry's threads.
 
 **Where it works.** Over pictures of paved, painted, concrete and mown runways, 2.5 to
 16 m wide, nearly every picture from 100 m in was recognised, with 0.2–1.2 m of

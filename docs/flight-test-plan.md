@@ -120,7 +120,7 @@ the ground station's Manual panel over Wi-Fi.
    a large field. Increase `target_alt_m` gradually; tune with the logs and
    the simulator, not by guessing in the field.
 5. Only then a full autonomous **circuit** (mission 3), over a large field:
-   it aims for the take-off point and touches down 0-5 m past the edge in the simulator (takeoff-landing.md).
+   it aims for the take-off point and touches down in the first 1.5 m past the edge in the simulator (takeoff-landing.md).
 6. **Original runway**: set *Camera picture delay* on the ground first (wave a
    hand past the lens, or tilt the plane and compare the picture with the
    horizon display). Fly twice from the same spot with the landing place left at

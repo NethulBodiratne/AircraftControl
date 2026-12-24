@@ -2082,7 +2082,7 @@ const float FlightController::kRoundS = 3.0f;
 // How far off the position may be when no picture of the runway has corrected it
 // on this approach.
 float FlightController::landBlind() const {
-  return lastFixMs_ != 0 && nowMs_ - lastFixMs_ < 20000 ? 0.0f : 0.7f * nav_.out().posSd;
+  return lastFixMs_ != 0 && nowMs_ - lastFixMs_ < 20000 ? 0.0f : 3.0f + 0.7f * nav_.out().posSd;
 }
 
 // Gusts scatter the touchdown: aim a little further in, so that the short ones
@@ -2090,10 +2090,11 @@ float FlightController::landBlind() const {
 float FlightController::landX() const {
   const NavOutput& no = nav_.out();
   // No picture of the runway has corrected the position on this approach:
-  // further in by most of what it may be off, up to a quarter of the runway.
+  // further in by most of what it may be off and a little more, up to a third of the
+  // runway.
   // (The far edge, seen from the other side, is known less well.)
   const float far = gSide_ < 0.0f && seen_.length_m > 3.0f ? 0.35f : 0.0f;
-  return far + minf(landBlind(), 0.25f * homeLength()) + p_.land_aim_m + clampf(6.0f * (gustLp_ - 0.15f), 0.0f, 1.5f) - p_.tail_edge_m;
+  return far + minf(landBlind(), 0.35f * homeLength()) + p_.land_aim_m + clampf(6.0f * (gustLp_ - 0.15f), 0.0f, 1.5f) - p_.tail_edge_m;
 }
 
 // The glide path: little steeper than the plane sinks by itself at the approach

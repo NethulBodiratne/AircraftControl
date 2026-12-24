@@ -41,6 +41,7 @@ class RunwayWatch {
   bool ahead(const RunwayPose& p, float* out) const;
   void moved(double t, const RunwayPose& p);
   static void turned(RunwayBelief* b, float dx, float dy);
+  void cap(int i, float most);
   void fade(const RunwayPose& p, float d);
   RunwayMap& map_;
   Rates rates_;

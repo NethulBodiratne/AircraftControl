@@ -89,7 +89,7 @@
       <h3>Navigation &amp; link <button class="small" id="btn-nav-more" style="margin-left:auto">Details</button></h3>
       <div class="navcard-body">
         <div><div class="lamps" id="s-nav-lamps"></div><div class="sub" id="s-nav-sub">—</div><div class="sub" id="s-rwy"></div><div id="s-rwy-ask" class="hidden" style="margin-top:6px"><button class="warnbtn" id="btn-rwy-ok">Confirm: land on the original runway</button></div></div>
-        <div style="position:relative;height:170px;min-width:170px;flex:1"><canvas class="fill" id="s-nav-map"></canvas></div>
+        <div style="position:relative;height:170px;min-width:170px;flex:1 1 0"><canvas class="fill" id="s-nav-map"></canvas></div>
       </div>
     </div>
     <div class="card surfaces" style="grid-column: 1 / -1">
@@ -288,6 +288,16 @@
         <canvas id="plan-view" style="width:100%;height:220px;margin-top:8px;display:block"></canvas>
         <p class="note" id="plan-note"></p>
       </div>
+      <div class="card span-all"><h3>Vision pipeline: which chip does what</h3>
+        <div style="overflow-x:auto"><table class="t vis" id="vis-table"></table></div>
+        <p class="note hidden" id="vis-real">The pictures the Pi works on and its map of the runway stay on the plane: the radio carries only its answers. Fly the simulator to see them.</p></div>
+      <div class="span-all vispics" id="vis-pics">
+        <div class="card"><h3>Pi: the picture, with the runway laid over it</h3><canvas id="vis-in"></canvas><p class="note" id="vis-in-t">Arm to switch the camera on.</p></div>
+        <div class="card"><h3>Pi: the runway learned at take-off, from above</h3><canvas id="vis-map"></canvas><p class="note">Each picture of the take-off is laid on the ground where it belongs. Green: the runway made out in it. Blue dots: where the plane was in each picture of this approach. Orange: the plane now, and how sure that is.</p></div>
+        <div class="card"><h3>Pi → ESP32: the last answers</h3><table class="t" id="vis-fix"></table><p class="note">Sure to and true error: along the runway / across it. The true error is only known in the simulator.</p><h3 style="margin-top:12px">What it has worked out about the odometry</h3><div class="kv" id="vis-bel"></div></div>
+        <div class="card"><h3>Ground station: its picture</h3><canvas id="vis-g-in"></canvas><p class="note">A small grey copy of the video. Standing: where trees meet the sky. Flying: laid on the ground, below.</p></div>
+        <div class="card"><h3>Ground station: the ground it has seen</h3><canvas id="vis-g-map" style="max-width:360px"></canvas><p class="note">120 m round the plane, north up, from the last seconds of video. Compared with the map of earlier flights to find the original runway.</p></div>
+      </div>
     </div>
 
     <div class="panel grid2" data-tab="nav">
@@ -408,6 +418,7 @@
 <script src="static/runway.js"></script>
 <script src="static/runwaypanel.js"></script>
 <script src="static/glidepanel.js"></script>
+<script src="static/visionpanel.js"></script>
 <script src="static/app.js"></script>
 </body>
 </html>

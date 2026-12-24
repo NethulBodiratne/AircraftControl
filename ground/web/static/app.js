@@ -528,9 +528,26 @@ const CHARTS = {
   viofeat: { s: [["vio_feat", "VIO features", COLORS.c], ["hb_loss", "heartbeats lost %", COLORS.e]], unit: "", min: 0 },
 };
 
+// What is worth drawing: sizes and whether it is in view are told by the
+// browser when they change (asking every time makes it lay out the page).
+const VIEW = {
+  is: new WeakMap(), sees: null, sizes: null,
+  of(el) {
+    let v = this.is.get(el); if (v) return v;
+    v = { on: true, w: el.clientWidth, h: el.clientHeight }; this.is.set(el, v);
+    if (window.IntersectionObserver && window.ResizeObserver) {
+      this.sees = this.sees || new IntersectionObserver((l) => l.forEach((x) => { const q = this.is.get(x.target); if (q) q.on = x.isIntersecting; }), { rootMargin: "80px" });
+      this.sizes = this.sizes || new ResizeObserver((l) => l.forEach((x) => { const q = this.is.get(x.target); if (q) { q.w = x.target.clientWidth; q.h = x.target.clientHeight; } }));
+      this.sees.observe(el); this.sizes.observe(el); v.told = true;
+    }
+    return v;
+  },
+};
+const inView = (el) => VIEW.of(el).on;
 function setupCanvas(cv) {
-  const dpr = window.devicePixelRatio || 1;
-  const w = cv.clientWidth, h = cv.clientHeight;
+  const dpr = window.devicePixelRatio || 1, v = VIEW.of(cv);
+  if (!v.on) return null;
+  const w = v.told ? v.w : cv.clientWidth, h = v.told ? v.h : cv.clientHeight;
   if (!w || !h) return null;
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
     cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
@@ -539,7 +556,8 @@ function setupCanvas(cv) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   return { ctx, w, h };
 }
-function cssVar(n) { return getComputedStyle(document.body).getPropertyValue(n).trim(); }
+const CSSVARS = {};                                        // emptied when the colours change
+function cssVar(n) { return CSSVARS[n] || (CSSVARS[n] = getComputedStyle(document.body).getPropertyValue(n).trim()); }
 
 // Hover over a chart: a cursor line with every series' value at that moment.
 // Click: pause all charts (click again to resume) to read them at leisure.
@@ -878,8 +896,9 @@ function beep(freq = 880, dur = 0.18, times = 1) {
 // ===========================================================================
 // Rendering
 // ===========================================================================
-function setText(id, html) { const el = document.getElementById(id); if (el && el.innerHTML !== html) el.innerHTML = html; }
-function setTag(id, text, cls) { const el = document.getElementById(id); if (!el) return; el.textContent = text; el.className = "tag " + (cls || ""); }
+function put(el, what, v) { if (el[what] !== v) el[what] = v; }   // (writing the same again costs a new layout)
+function setText(id, html) { const el = document.getElementById(id); if (el && el.shownText !== html) { el.innerHTML = html; el.shownText = html; } }
+function setTag(id, text, cls) { const el = document.getElementById(id); if (!el || (el.shownText === text && el.shownCls === cls)) return; el.shownText = text; el.shownCls = cls; el.textContent = text; el.className = "tag " + (cls || ""); }
 function kv(rows) { return rows.map(([k, v]) => `<span class="k">${k}</span><span class="v">${v}</span>`).join(""); }
 
 function renderTop() {
@@ -894,37 +913,37 @@ function renderTop() {
     else if (age > 0.7) { cls = "warn"; text = `${L.description} · slow`; }
     else { cls = "ok"; text = L.description; }
   }
-  lp.className = "pill " + cls; $("#link-text").textContent = text;
+  put(lp, "className", "pill " + cls); put($("#link-text"), "textContent", text);
   const ph = sys ? sys.phase : null;
-  $("#phase-short").textContent = ph ? (PHASES[ph] ? PHASES[ph][0] : ph) : "—";
-  $("#phase-pill").className = "pill " + (ph === "EMLAND" || ph === "GLIDEFS" || ph === "RECOVER" || ph === "LNKWAIT" ? "crit" : ph === "MANUAL" ? "warn" : "");
+  put($("#phase-short"), "textContent", ph ? (PHASES[ph] ? PHASES[ph][0] : ph) : "—");
+  put($("#phase-pill"), "className", "pill " + (ph === "EMLAND" || ph === "GLIDEFS" || ph === "RECOVER" || ph === "LNKWAIT" ? "crit" : ph === "MANUAL" ? "warn" : ""));
   const ap = $("#armed-pill"), waiting = ph === "WAITRDY";
-  ap.textContent = sys && sys.armed ? "ARMED" : waiting ? "STARTING" : "DISARMED"; ap.className = "pill " + (sys && sys.armed ? "armed" : waiting ? "warn" : "");
+  put(ap, "textContent", sys && sys.armed ? "ARMED" : waiting ? "STARTING" : "DISARMED"); put(ap, "className", "pill " + (sys && sys.armed ? "armed" : waiting ? "warn" : ""));
   renderReady(ph);
   // landing gear: always visible when it retracts
   const tkg = msg("TKO"), gp = $("#gear-pill");
   if (tkg && tkg.gear >= 1) {
     const G = { 1: ["GEAR FIXED", ""], 2: ["GEAR UP", ""], 3: ["GEAR MOVING", "gear-move"], 4: ["GEAR DOWN", "gear-down"], 5: ["GEAR NOT CONFIRMED", "gear-bad"] }[tkg.gear] || ["GEAR ?", "gear-bad"];
-    gp.textContent = G[0] + (tkg.gear >= 2 && tkg.gear_pos != null && tkg.gear_pos <= 100 ? ` ${tkg.gear_pos}%` : "");
-    gp.className = "pill " + G[1];
+    put(gp, "textContent", G[0] + (tkg.gear >= 2 && tkg.gear_pos != null && tkg.gear_pos <= 100 ? ` ${tkg.gear_pos}%` : ""));
+    put(gp, "className", "pill " + G[1]);
     gp.classList.toggle("hidden", false);
   } else gp.classList.add("hidden");
   const ps = !!(sys && sys.psave), idle = sys && sys.psave === 2;
   $("#psave-pill").classList.toggle("hidden", !ps);
-  $("#psave-pill").textContent = idle ? "GROUND IDLE" : "⚡ SAVING";
-  $("#psave-pill").title = idle ? "Nothing armed or running: sensors at their slowest rates until a mission starts" : "Power saving on";
+  put($("#psave-pill"), "textContent", idle ? "GROUND IDLE" : "⚡ SAVING");
+  put($("#psave-pill"), "title", idle ? "Nothing armed or running: sensors at their slowest rates until a mission starts" : "Power saving on");
   $("#btn-psave").classList.toggle("on", sys && sys.psave === 1);
-  $("#btn-psave").textContent = sys && sys.psave === 1 ? "⚡ Power saving ON" : "⚡ Power saving";
+  put($("#btn-psave"), "textContent", sys && sys.psave === 1 ? "⚡ Power saving ON" : "⚡ Power saving");
   const b = battInfo(), bp = $("#batt-pill");
   if (b) {
-    $("#batt-text").textContent = `${b.v.toFixed(2)} V · ${b.pct.toFixed(0)}%`;
+    put($("#batt-text"), "textContent", `${b.v.toFixed(2)} V · ${b.pct.toFixed(0)}%`);
     $("#batt-fill").style.width = b.pct + "%";
     bp.style.color = b.level === "crit" ? "var(--crit)" : b.level === "warn" ? "var(--warn)" : "var(--ok)";
-    bp.className = "pill batt" + (b.level === "crit" ? " crit" : "");
-  } else { $("#batt-text").textContent = "— V"; $("#batt-fill").style.width = "0"; bp.style.color = ""; }
+    put(bp, "className", "pill batt" + (b.level === "crit" ? " crit" : ""));
+  } else { put($("#batt-text"), "textContent", "— V"); $("#batt-fill").style.width = "0"; bp.style.color = ""; }
   const ft = S.flightTime || 0;
-  $("#flight-time").textContent = `⏱ ${String(Math.floor(ft / 60)).padStart(2, "0")}:${String(Math.floor(ft % 60)).padStart(2, "0")}`;
-  $("#btn-manual").className = "small" + (manual.engaged ? " warnbtn" : "");
+  put($("#flight-time"), "textContent", `⏱ ${String(Math.floor(ft / 60)).padStart(2, "0")}:${String(Math.floor(ft % 60)).padStart(2, "0")}`);
+  put($("#btn-manual"), "className", "small" + (manual.engaged ? " warnbtn" : ""));
 }
 
 // What the take-off waits for, the countdown, and the Pi's power.
@@ -1037,7 +1056,7 @@ function showTab(id) {
   if (id === "calibration" && !$("#cal-body").innerHTML) buildCalibration();
   if (id === "deadreckon" && !$("#dr-body").innerHTML) buildDeadReckoning();
 }
-function tabStatus(id, cls) { const el = document.getElementById("st-" + id); if (el) el.className = "st " + (cls || ""); }
+function tabStatus(id, cls) { const el = document.getElementById("st-" + id), c = "st " + (cls || ""); if (el && el.className !== c) el.className = c; }
 function sensorTag(id, okFlag, present, labelOk = "OK") {
   if (!present) { setTag(id, "no data", ""); return ""; }
   if (okFlag) { setTag(id, labelOk, "ok"); return "ok"; }
@@ -1156,7 +1175,7 @@ function renderDev() {
         "No GPS is fitted in v1. Without it the plane knows its attitude and height but not where it is, so <b>ground speed, track and position are unavailable</b> and wind will drift the landing point. This tab fills in automatically when a GPS module is added (GPS message).");
       break;
     }
-    case "camera": renderObs(); break;
+    case "camera": renderObs(); renderVision(); break;
     case "health": renderHealth(); break;
     case "redundancy": renderRedundancy(); break;
     case "takeoff": renderTakeoff(); break;
@@ -1429,6 +1448,7 @@ function renderCamera() {
   const cam = S.camera || {};
   const streaming = cam.status === "streaming";
   for (const box of $$("[data-camview]")) {
+    if (S.demo && !inView(box)) continue;
     if (S.demo) {
       let cv = box.querySelector("canvas.demo");
       if (!cv) { box.innerHTML = ""; cv = document.createElement("canvas"); cv.className = "demo"; cv.width = 640; cv.height = 360; box.appendChild(cv); }
@@ -1444,8 +1464,8 @@ function renderCamera() {
       if (!box.querySelector(".camnone") || box.querySelector(".camnone").innerHTML !== txt) box.innerHTML = `<div class="camnone">${txt}</div>`;
     }
     let rd = box.querySelector(".recdot");
-    if (cam.recording && !rd) { rd = document.createElement("div"); rd.className = "recdot"; box.appendChild(rd); }
-    if (rd) { if (cam.recording) rd.textContent = `● REC ${cam.recording.seconds.toFixed(0)} s`; else rd.remove(); }
+    if (cam.recording && !rd) { rd = document.createElement("div"); put(rd, "className", "recdot"); box.appendChild(rd); }
+    if (rd) { if (cam.recording) put(rd, "textContent", `● REC ${cam.recording.seconds.toFixed(0)} s`); else rd.remove(); }
     const ov = box.querySelector("canvas.overlay");
     if (ov) drawDetections(ov.getContext("2d"), ov.width, ov.height);
   }
@@ -1453,7 +1473,7 @@ function renderCamera() {
   const tag = S.demo ? "demo picture" : cam.status === "streaming" ? `${fmt(cam.fps, 0)} fps${cam.live ? " " + (cam.live.codec === "h264" ? "H.264" : "MJPEG") + "/" + (cam.live.transport || "").toUpperCase() : ""}` : cam.status || "off";
   setTag("cam-tag", tag, streaming ? "ok" : ""); setTag("cam-tag-s", tag, streaming ? "ok" : "");
   const rec = !!cam.recording;
-  for (const id of ["btn-rec", "btn-rec2"]) { const b = document.getElementById(id); if (b) { b.textContent = rec ? "⏹ Stop recording" : "⏺ Record"; b.className = rec ? "danger" : ""; } }
+  for (const id of ["btn-rec", "btn-rec2"]) { const b = document.getElementById(id); if (b) { put(b, "textContent", rec ? "⏹ Stop recording" : "⏺ Record"); put(b, "className", rec ? "danger" : ""); } }
   const lv = cam.live && cam.status === "streaming" ? cam.live : null;
   const liveTxt = lv ? ` · ${lv.codec === "h264" ? "H.264" : "MJPEG"} over ${(lv.transport || "?").toUpperCase()}: ${fmt(lv.kbps, 0)} kbit/s, ${fmt(cam.fps, 0)} fps, ${lv.lost} frames lost, jitter ${fmt(lv.jitter_ms, 0)} ms${H264VIEW.note ? " · " + esc(H264VIEW.note) : ""}` : "";
   setText("cam-info", S.demo ? "Demo: synthetic picture drawn from the simulated attitude." : `Status: ${esc(cam.status || "off")}${liveTxt} · photos this session: ${cam.photos ?? 0}${cam.ffmpeg === false ? " · ffmpeg not found: videos stay as .mjpeg / .h264 (VLC plays them)" : ""}`);
@@ -1601,6 +1621,12 @@ function drawSimWorld(ctx, w, h, f, P) {
   const S0 = 20, REACH = hilly ? 260 : 200, cn = Math.round(pos[0] / S0) * S0, ce = Math.round(pos[1] / S0) * S0;
   for (let i = -REACH; i <= REACH; i += S0) for (let j = -REACH; j <= REACH; j += S0) {
     const n = cn + i, e = ce + j; if (!ahead(n, e, S0)) continue;
+    if (Math.abs(i) > 120 || Math.abs(j) > 120) {            // further out one tile for four
+      if (((n / S0) & 1) || ((e / S0) & 1)) continue;
+      const m = n + 10, k = e + 10, g = F.slope(m, k), light = 1 + 1.3 * (0.6 * g.n - 0.8 * g.e), c = (v) => Math.round(Math.max(0, Math.min(255, v * light)));
+      list.push([Math.hypot(m - pos[0], k - pos[1]) + 28, () => poly([[m - 20.6, k - 20.6], [m + 20.6, k - 20.6], [m + 20.6, k + 20.6], [m - 20.6, k + 20.6]], `rgb(${c(104)},${c(142)},${c(78)})`)]);
+      continue;
+    }
     const g = F.slope(n, e), light = 1 + 1.3 * (0.6 * g.n - 0.8 * g.e) + ((((n / S0) ^ (e / S0)) & 1) ? 0.03 : -0.03), c = (v) => Math.round(Math.max(0, Math.min(255, v * light)));
     list.push([Math.hypot(n - pos[0], e - pos[1]) + 14, () => poly([[n - 10.3, e - 10.3], [n + 10.3, e - 10.3], [n + 10.3, e + 10.3], [n - 10.3, e + 10.3]], `rgb(${c(104)},${c(142)},${c(78)})`)]);
   }
@@ -1776,8 +1802,8 @@ function renderManualPanel() {
   setTag("man-tag", manual.engaged ? (active ? "YOU HAVE CONTROL" : "requesting…") : "autopilot", manual.engaged ? (active ? "warn" : "") : "ok");
   const tk = msg("TKO");
   if (tk) {
-    $("#btn-fbw-stab").className = "small" + (tk.fbw ? " on" : "");
-    $("#btn-fbw-direct").className = "small" + (tk.fbw ? "" : " warnbtn");
+    put($("#btn-fbw-stab"), "className", "small" + (tk.fbw ? " on" : ""));
+    put($("#btn-fbw-direct"), "className", "small" + (tk.fbw ? "" : " warnbtn"));
     const gb = $("#btn-man-gear");
     gb.classList.toggle("hidden", !(tk.gear >= 2));
     gb.textContent = tk.gear === 4 ? "Gear up" : tk.gear === 2 ? "Gear down" : "Gear …";
@@ -1902,7 +1928,7 @@ function setupUI() {
   S.settings = { ...S.settings, ...load("settings", {}) };
   $("#mode-simple").onclick = () => setMode("simple");
   $("#mode-dev").onclick = () => setMode("dev");
-  $("#btn-theme").onclick = () => { document.body.classList.toggle("sun"); store("theme", document.body.classList.contains("sun") ? "sun" : "dark"); };
+  $("#btn-theme").onclick = () => { document.body.classList.toggle("sun"); for (const k in CSSVARS) delete CSSVARS[k]; store("theme", document.body.classList.contains("sun") ? "sun" : "dark"); };
   $("#btn-mute").onclick = () => { S.muted = !S.muted; $("#btn-mute").textContent = S.muted ? "🔕" : "🔔"; if (S.muted) try { speechSynthesis.cancel(); } catch (e) { /* none */ } else unlockSpeech(); };
   $("#btn-connect").onclick = openConnection;
   $("#btn-manual").onclick = () => { $("#manual").classList.toggle("hidden"); renderManualPanel(); };
@@ -2029,6 +2055,7 @@ function alignTables() {
   }
 }
 
+let frames = 0;
 function frame() {
   if (S.demo) cmdRetry();
   try {
@@ -2038,7 +2065,7 @@ function frame() {
     if (S.mode === "dev" && curTab === "deadreckon") renderDeadReckoning();
     if (S.mode === "simple") renderSimple(); else renderDev();
     if (S.mode === "simple" || curTab !== "camera") renderObs();
-    alignTables();
+    if (!(++frames % 10)) alignTables();
   } catch (e) { console.error(e); }
 }
 
@@ -2047,10 +2074,11 @@ rwySetup();
 connectBackend();
 // Redraw at 10 Hz in step with the screen; nothing is drawn while the tab
 // is hidden (requestAnimationFrame pauses), unlike a plain interval.
-let lastFrame = 0;
 function frameLoop(ts) {
-  if (ts - lastFrame >= 95) { lastFrame = ts; frame(); }
-  requestAnimationFrame(frameLoop);
+  frame();
+  // (Asking for every screen refresh makes the browser commit the whole page
+  // 60 times a second for nothing.)
+  setTimeout(() => requestAnimationFrame(frameLoop), Math.max(0, 90 - (performance.now() - ts)));
 }
 requestAnimationFrame(frameLoop);
 setInterval(manualTick, 50);

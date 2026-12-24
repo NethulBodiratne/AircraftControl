@@ -71,10 +71,13 @@ void RunwayWatch::moved(double t, const RunwayPose& p) {
     fade(p, d);
   }
   const float q = have_ ? kWander * kWander * d + 1e-4f * d * d : kDrift * kDrift * d * d + 2.0f * kDrift * d * b_.sd(B::X);
-  b_.P[B::X][B::X] = minf(b_.P[B::X][B::X] + q, 144.0f);
-  b_.P[B::Y][B::Y] = minf(b_.P[B::Y][B::Y] + (have_ ? 0.5f * q : q), 144.0f);
+  b_.P[B::X][B::X] += q;
+  b_.P[B::Y][B::Y] += have_ ? 0.5f * q : q;
+  cap(B::X, 144.0f);
+  cap(B::Y, 144.0f);
   const float turn = kYawDrift * dt;
-  b_.P[B::YAW][B::YAW] = minf(b_.P[B::YAW][B::YAW] + (have_ ? turn * turn : turn * turn + 2.0f * turn * b_.sd(B::YAW)), 0.0036f);
+  b_.P[B::YAW][B::YAW] += have_ ? turn * turn : turn * turn + 2.0f * turn * b_.sd(B::YAW);
+  cap(B::YAW, 0.0036f);
   b_.P[B::PITCH][B::PITCH] += 1e-7f * dt;
   b_.P[B::ROLL][B::ROLL] += 1e-7f * dt;
   // The height: from the barometer it is off by the same for many seconds; from
@@ -88,6 +91,18 @@ void RunwayWatch::moved(double t, const RunwayPose& p) {
   }
   b_.s[B::HEIGHT] *= keep;
   b_.P[B::HEIGHT][B::HEIGHT] += (1.0f - keep * keep) * hs * hs;
+}
+
+// Never less sure of error i than this (m2 or rad2), and what is known of how
+// it goes with the others kept consistent.
+void RunwayWatch::cap(int i, float most) {
+  const float over = b_.P[i][i] / most;
+  if (over <= 1.0f) return;
+  const float f = 1.0f / sqrtf(over);
+  for (int k = 0; k < RunwayBelief::N; ++k) {
+    b_.P[i][k] *= f;
+    b_.P[k][i] *= f;
+  }
 }
 
 // A heading error of b's turns the way (dx, dy) with it: the position is then
@@ -118,13 +133,7 @@ void RunwayWatch::fade(const RunwayPose& p, float d) {
   for (int i = B::SCALE; i < B::N; ++i) {
     if (i == B::HEIGHT || i == B::HALF || i == B::END) first.P[i][i] = b_.P[i][i] / grow;   // (these have rules of their own)
     if (i == B::YAW) first.P[i][i] = 0.0036f;
-    const float over = b_.P[i][i] / first.P[i][i];
-    if (over <= 1.0f) continue;
-    const float f = 1.0f / sqrtf(over);
-    for (int k = 0; k < B::N; ++k) {
-      b_.P[i][k] *= f;
-      b_.P[k][i] *= f;
-    }
+    cap(i, first.P[i][i]);
   }
 }
 
@@ -162,10 +171,14 @@ bool RunwayWatch::frame(double t, const uint8_t* img, int stride, const RunwayPo
   if (!ok) ok = map_.match(img, stride, p, &b_, minf(maxf(2.5f * maxf(b_.sd(0), b_.sd(1)), 1.5f), 12.0f), &f);
   if (!ok) {
     b_ = was;
-    if (have_ && ++wrong_ >= 6) {                            // lost: start afresh, less sure
+    // Lost, or the first one was wrong and no second one fits it: afresh.
+    if ((have_ || wait_) && ++wrong_ >= 6) {
+      const float x = b_.sd(0), y = b_.sd(1);
+      if (wait_ && !have_) b_ = before_;
+      else b_.reset();
       have_ = wait_ = false;
       wrong_ = 0;
-      doubt(2.0f, 0.02f);
+      doubt(maxf(minf(maxf(x, y), 8.0f), 2.0f), 0.02f);
     }
     return false;
   }
@@ -204,8 +217,12 @@ bool RunwayWatch::frame(double t, const uint8_t* img, int stride, const RunwayPo
 // Its track was lost and taken up again: more doubt about the position.
 void RunwayWatch::doubt(float sd, float yawSd) {
   typedef RunwayBelief B;
-  for (int k = 0; k < 2; ++k) b_.P[k][k] = minf(b_.P[k][k] + sd * sd, 144.0f);
-  b_.P[B::YAW][B::YAW] = minf(b_.P[B::YAW][B::YAW] + yawSd * yawSd, 0.0036f);
+  for (int k = 0; k < 2; ++k) {
+    b_.P[k][k] += sd * sd;
+    cap(k, 144.0f);
+  }
+  b_.P[B::YAW][B::YAW] += yawSd * yawSd;
+  cap(B::YAW, 0.0036f);
   wait_ = false;
 }
 

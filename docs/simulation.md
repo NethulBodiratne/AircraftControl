@@ -256,6 +256,8 @@ model (`sim/wasm/export_aircraft.py` exports the JSBSim coefficients). See
 and surfaces: `node tests/test_field.js`; runway recognition with a simulated camera
 (`sim/camsim.js`): `node tests/test_runway.js`; the plane finding and landing on the
 runway it took off from (the Pi's own code on rendered pictures): `node tests/test_landing.js`.
+The camera picture is drawn in WebAssembly (`sim/wasm/camera_sim.cpp`, 5-10 ms); without
+it `camsim.js` draws the same one twenty times slower.
 
 **Runway size** and **Runway** in the simulator panel choose what the plane takes
 off from; the default is 20 x 3 m, little more than the shortest it needs. It

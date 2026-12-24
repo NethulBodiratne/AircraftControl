@@ -35,7 +35,33 @@
   // gain. world: a field (field.js) with its hills, roads, water, crops and
   // hedges; without it a flat meadow with the strip and the obstacles given.
   const SHADE = { road: 92, path: 128, water: 62 };
-  function render(ac, obstacles, w, h, cam, strip, ex = 1, noise = 4, world = null, top = 0) {
+  // The same in WebAssembly (sim/wasm/camera_sim.cpp), ten times faster: used
+  // when its module is there. use(exports) hands it over. into: the address
+  // there to draw to (default: a picture of up to 320 x 240 of its own).
+  let X = null, shown = null;
+  const LOOK = { none: 0, mown: 1, concrete: 2, asphalt: 3 }, CLS = { tree: 0, tower: 1, pole: 2, building: 3, fence: 4, hedge: 5 };
+  function use(x) { X = x && x.cam_render ? x : null; shown = null; }
+  function put(world, obstacles, strip) {
+    if (shown && shown[0] === world && shown[1] === obstacles && shown[2] === strip && shown[3] === obstacles.length) return;
+    shown = [world, obstacles, strip, obstacles.length];
+    const mem = X.memory.buffer, hilly = !!(world && world.h), rough = !!(world && (world.roads.length || world.patches.length));
+    if (hilly) new Float32Array(mem, X.cam_heights(), world.h.length).set(world.h);
+    if (rough) { world.kind(0, 0); new Uint8Array(mem, X.cam_kinds(), world.k.length).set(world.k); }
+    const obj = obstacles.filter((o) => o.cls !== "hedge" && o.cls !== "fence").slice(0, 1200), walls = (world ? world.walls : []).slice(0, 200), crops = (world ? world.patches : []).filter((p) => p.kind === "crop").slice(0, 64);
+    const O = new Float32Array(mem, X.cam_objects(), 1200 * 10), W = new Float32Array(mem, X.cam_walls(), 200 * 7), P = new Float32Array(mem, X.cam_crops(), 64 * 7);
+    obj.forEach((o, i) => O.set([o.n, o.e, o.h, o.r, o.z || 0, CLS[o.cls] ?? 3, o.shade || 0.2], 10 * i));
+    walls.forEach((q, i) => W.set([q.n1, q.e1, q.n2, q.e2, q.h, CLS[q.cls], world.height((q.n1 + q.n2) / 2, (q.e1 + q.e2) / 2)], 7 * i));
+    crops.forEach((p, i) => P.set([p.n, p.e, p.rn, p.re, p.rot || 0, p.shade, p.rows || 0], 7 * i));
+    X.cam_field(hilly ? 1 : 0, rough ? 1 : 0, obj.length, walls.length, crops.length);
+  }
+  function render(ac, obstacles, w, h, cam, strip, ex = 1, noise = 4, world = null, top = 0, bottom = h, into = 0) {
+    if (X && (into || w * h <= 320 * 240)) {
+      put(world, obstacles, strip);
+      const qm = FDM.qFromEuler(cam.dRoll || 0, cam.dPitch || 0, cam.dYaw || 0), ax = (i) => { const v = [0, 0, 0]; v[i] = 1; return FDM.qRot(ac.q, FDM.qRot(qm, v)); };
+      const s = strip || { n0: 0, n1: 0, half: 0, look: "none" }, at = into || X.cam_pic();
+      X.cam_render(at, w, h, (w / 2) / Math.tan(cam.hfov / 2 * D2R), ac.pos[0], ac.pos[1], 0.1 - ac.pos[2], ...ax(0), ...ax(1), ...ax(2), s.n0, s.n1, s.half, LOOK[s.look] ?? 3, ex, noise, Math.min(top, h), Math.min(bottom, h), (Math.random() * 4294967296) >>> 0);
+      return { w, h, data: into ? null : new Uint8Array(X.memory.buffer, at, w * h).slice() };
+    }
     const out = new Float32Array(w * h), f = (w / 2) / Math.tan(cam.hfov / 2 * D2R), pos = ac.pos, zg = world ? world.height(pos[0], pos[1]) : 0;
     const eye = Math.max(zg + 0.25, -pos[2] + 0.1), hgt = eye;
     const qm = FDM.qFromEuler(cam.dRoll || 0, cam.dPitch || 0, cam.dYaw || 0);
@@ -91,5 +117,5 @@
     }
     return { w, h, data: out };
   }
-  window.CamSim = { render, ground, STRIP: { n0: -60, n1: 130, half: 8, look: "asphalt" } };
+  window.CamSim = { render, use, ground, STRIP: { n0: -60, n1: 130, half: 8, look: "asphalt" } };
 })();

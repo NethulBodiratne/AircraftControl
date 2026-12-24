@@ -177,18 +177,25 @@ far end ([vio.md](vio.md), "Runway recognition"). The landing follows that line,
 not the way the plane happened to stand, and on the way in the camera corrects
 the position.
 
-**The touchdown** is aimed at the runway's first metres, and past the edge
-rather than short of it: `land_aim_m` (1.2 m) + 0.3 s x wind + a little more in
-gusts, + 1 m at the far edge. When no picture has corrected the position on this
-approach it aims further in, by 0.7 of the position's uncertainty, up to a quarter
-of the runway. The final approach is one curve (`landHeight`): a straight glide path,
-bent over its last 3 s to the touchdown sink. The glide path is as steep as the
-plane sinks by itself at the approach speed (from the drag learned in this
-flight, its weight and span), at most `land_slope` (0.08): a cleaner plane than
-expected gets a flatter one instead of arriving fast. The speed comes down from
-`land_vapp` (1.2 VS) to `land_vtd` (1.06 VS) on the way. Pitch follows the
-curve, the throttle holds the speed, and an angle-of-attack limit keeps gusts
-from stalling it.
+**The touchdown** is aimed at the first metre behind the edge, and past it rather
+than short: `land_aim_m` (1.3 m from the edge for the glide path; the wheels touch
+about 0.6 m earlier) + a little more in gusts, + 0.35 m at the far edge. When no
+picture has corrected the position on this approach it aims 3 m + 0.7 of the
+position's uncertainty further in, up to a third of the runway. The final approach
+is one curve (`landHeight`): a straight glide path, bent over its last
+`land_round_s` (2 s) to the touchdown sink `land_sink_mps` (0.5 m/s). That is firm
+on purpose: at 8.5 m/s a plane that skims in at 0.1 m/s lands 0.8 m further on
+for every centimetre of height it is off, at 0.5 m/s only 0.17 m. (The legs take
+0.9 m/s.) The glide path is as steep as the plane sinks by itself at the
+approach speed (from the drag learned in this flight, its weight and span), at
+most `land_slope` (0.08). The speed comes down from `land_vapp` (1.2 VS) to
+`land_vtd` (1.06 VS) on the way. Pitch follows the curve, the throttle holds the
+speed, and an angle-of-attack limit keeps gusts from stalling it. The elevator's
+gains rise as the speed falls: with the cruise gains the nose stayed 1.5° below
+what was asked all through the round-out, the largest single cause of short and
+long landings. The offset between compass and true direction of travel is learned
+on the way in from the runway pictures, so a side wind no longer leaves the plane
+beside the line.
 
 **Which end**: the way it took off, unless more than 2 m/s blows from behind
 **and** the far edge is known (seen by the camera, or `runway_length_m` set).
@@ -203,21 +210,32 @@ like its surroundings cannot be recognised: the plane says so right after the
 take-off ("camera cannot tell the runway from its surroundings") and lands by
 position alone.
 
-Simulator (`sim`, the Pi's own code on rendered pictures, runway 20 x 3 m, turbulence
-0.2), touchdown past the runway's edge:
+Simulator (the Pi's own code on rendered pictures, runway 20 x 3 m, random fields),
+**where the wheels first touch**, metres past the runway's edge:
 
-| Wind | median | 90 % within | short of the edge | beside the middle, 90 % / worst |
-|---|---|---|---|---|
-| none | 1.9 m | 3.0 m | 1 of 32 (0.1 m) | 1.4 / 1.5 m |
-| 2 m/s, nearly ahead | 1.5 m | 2.6 m | none | 0.8 / 1.1 m |
-| 3 m/s ahead, gusty | 1.6 m | 2.7 m | 1 of 32 (0.4 m) | 1.0 / 1.5 m |
-| 2 m/s across | 1.9 m | 3.0 m | 5 of 32 (four 0.5–1.2 m, one 4.8 m, from the far end) | 0.8 / 1.5 m |
-| 3 m/s from behind, lands from the far end | 2.4 m | 4.5 m | none | 0.9 / 1.2 m |
-| camera recognition off | 2.6 m | 8.2 m | 10 of 32, up to 11 m | 9.5 / 13 m |
+| Wind | flights | from – to | in the first metre | short of the edge | beside the middle, worst |
+|---|---|---|---|---|---|
+| none | 60 | −0.2 – 1.4 m | 47 | 2 (0.1 and 0.2 m) | 1.1 m |
+| 2 m/s, nearly ahead | 16 | 0.3 – 1.4 m | 14 | none | 1.0 m |
+| 2 m/s across | 16 | 0.2 – 1.5 m | 13 | none | 1.9 m |
+| 3 m/s ahead, gusty | 16 | 0.1 – 1.1 m | 13 | none | 0.9 m |
+| 3 m/s from behind, lands from the far end | 16 | 0.4 – 1.2 m | 11 | none | 0.9 m |
+| none, camera recognition off | 24 | −3.4 – 5.9 m | 5 | 6 | 5.7 m |
 
-(192 landings, no crash.) Touchdown speed 7.3–8.6 m/s at a stall speed of 7.4; with
-reverse thrust the plane then stops in 4–9 m. The first metre is reached in the
-middle of the scatter only: aiming shorter would put more landings before the edge.
+(An earlier version of this table was wrong: it took the place where the flight
+computer *noticed* the touchdown, about 1.5 m after the wheels first touched. By
+that measure the landings looked fine while most were in front of the edge.)
+
+Touchdown speed about 8.4 m/s, sink 0.5 m/s (worst 0.8). With reverse thrust the
+plane then stops in 4–9 m, at most 10 m from the edge in still air and 17 m when
+landing with a 3 m/s wind on the nose turned round (from the far end): before the
+far end of a 20 m runway in every flight. **Without reverse thrust (`esc_3d 0`) it
+rolls 40 m and more** on asphalt. In 2 m/s across, about half the flights end with
+a wheel beside the 3 m wide path, up to 1 m; take a wider runway or a calmer day.
+
+**Enter the real weight** (`mass_kg`). A plane 30 % heavier than it was told
+touched down up to 4.7 m short; told the right weight, it hit the first metre
+like the others.
 
 **Side wind**: from 3 m/s straight across, the simulated plane swings up to 30° into
 the wind at the start of the roll, more than its rudder can hold, and leaves a
@@ -225,10 +243,9 @@ narrow runway. The camera then sees one side of the runway only and cannot learn
 it. Take off with less than 2.5 m/s across. The roll keeps the heading the plane was
 lined up with when it was armed.
 
-Other planes, same runway, 10 to 16 landings each, none crashed: mass x 0.8 and
-x 1.3, lift x 0.8 and x 1.2, drag x 0.4 to x 1.8, stability x 0.6 and x 1.5,
-elevator x 0.7, thrust x 0.8. Touchdown between 1.6 m short and 6.0 m past the
-edge; heavier planes land faster (1.3 x: 8.9 m/s) and stop in 6–10 m.
+Other planes: 0.8 x and 1.3 x the mass (told), 12 landings each: in the first
+metre in 19 of 24, one 0.02 m short. (Lift, drag, stability and thrust variants
+were flown with the older landing; none crashed.)
 
 It needs a position (VIO, or dead reckoning with radio ranges) known to 25 m;
 otherwise it falls back to headings and timers (event "landing on headings
@@ -373,7 +390,7 @@ to three times) instead of holding its roll-out attitude until it stalls.
 **Glide-downs** turn into the wind for the last 14 m when the wind is known.
 
 Results in the simulator (the v1 airframe, 1.0-1.25 kg, `sim/regression.py`):
-touchdown sink 0.0-0.2 m/s on normal landings, 0.42 m/s on the gear-up belly
+touchdown sink 0.0-0.2 m/s on landings by headings and timers, 0.5 by position, 0.42 m/s on the gear-up belly
 landing - inside the carbon legs' 0.6 m/s.
 
 ## Landing gear

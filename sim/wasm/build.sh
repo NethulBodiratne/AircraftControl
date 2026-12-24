@@ -22,8 +22,10 @@ clang++ $CXXFLAGS -O3 -c pi/vio/src/runway_map.cpp -o "$OUT/runway_map.o"
 clang++ $CXXFLAGS -O3 -c pi/vio/src/runway_outline.cpp -o "$OUT/runway_outline.o"
 clang++ $CXXFLAGS -c pi/vio/src/runway_watch.cpp -o "$OUT/runway_watch.o"
 clang++ $CXXFLAGS -c sim/wasm/runway_api.cpp -o "$OUT/runway_api.o"
+# ... and the simulated camera
+clang++ $CXXFLAGS -O3 -ffast-math -mnontrapping-fptoint -c sim/wasm/camera_sim.cpp -o "$OUT/camera_sim.o"
 wasm-ld --no-entry --export-dynamic --export=__wasm_call_ctors --allow-undefined --strip-all \
-  -z stack-size=524288 -o "$OUT/rwy.wasm" "$OUT/runway_map.o" "$OUT/runway_outline.o" "$OUT/runway_watch.o" "$OUT/runway_api.o" "$OUT/libc.o"
+  -z stack-size=524288 -o "$OUT/rwy.wasm" "$OUT/runway_map.o" "$OUT/runway_outline.o" "$OUT/runway_watch.o" "$OUT/runway_api.o" "$OUT/camera_sim.o" "$OUT/libc.o"
 python3 - "$OUT/fc.wasm" "$OUT/rwy.wasm" <<'PY'
 import base64, hashlib, sys
 data = open(sys.argv[1], "rb").read()
