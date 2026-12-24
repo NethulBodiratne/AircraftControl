@@ -283,13 +283,19 @@ FC_EXPORT void fc_push_vio(void* h, uint32_t t_us, const float* pos, const float
   static_cast<Sim*>(h)->fc.pushVio(m);
 }
 
-FC_EXPORT void fc_push_fix(void* h, uint32_t t_us, const float* pos, float sd, int reset_seq) {
+FC_EXPORT void fc_push_fix(void* h, uint32_t t_us, const float* pos, float sd, float sd_y, int reset_seq) {
   pilink::Fix m;
   m.t_us = t_us;
   for (int i = 0; i < 3; ++i) m.pos[i] = pos[i];
   m.sd = sd;
+  m.sd_y = sd_y;
   m.reset_seq = static_cast<uint8_t>(reset_seq);
   static_cast<Sim*>(h)->fc.pushFix(m);
+}
+
+FC_EXPORT void fc_push_runway(void* h, float axis, float centre, float width, float length) {
+  const pilink::Runway r = {axis, centre, width, length};
+  static_cast<Sim*>(h)->fc.pushRunway(r);
 }
 
 FC_EXPORT void fc_push_pi_health(void* h, int cpu, int temp, int freq, int lag, int mode) {

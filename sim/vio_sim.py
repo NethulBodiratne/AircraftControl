@@ -162,7 +162,7 @@ class SimPi:
                         if self.rng.random() > self.fix_miss:
                             fpos = (s * (al + self.rng.gauss(0, sg) + self.fix_bias[0]),
                                     s * (side + self.rng.gauss(0, 0.7 * sg) + self.fix_bias[1]), 0.0)
-                            self.queue.append((t + self.fix_lag, ("fix", t_us, fpos, max(0.5, 1.2 * sg), self.seq)))
+                            self.queue.append((t + self.fix_lag, ("fix", t_us, fpos, max(0.4, 1.2 * sg), max(0.3, 0.84 * sg), self.seq)))
         due = [m for m in self.queue if m[0] <= t]
         self.queue = [m for m in self.queue if m[0] > t]
         for _, m in due:

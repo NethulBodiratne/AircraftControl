@@ -20,11 +20,12 @@
     return 105 + g;
   };
   // strip: {n0, n1, half, look}: "asphalt" (dark, white marks), "mown" (a
-  // slightly lighter strip) or "none" (nothing to see: plain grass)
+  // slightly lighter strip) or "none" (nothing to see: plain grass). Narrower than 7 m: a plain paved path
   function ground(n, e, px, strip) {
     const g = grass(n, e, px);
     if (!strip || strip.look === "none" || n < strip.n0 || n > strip.n1 || Math.abs(e) > strip.half) return g;
     if (strip.look === "mown") return g + 14;
+    if (strip.half < 3.5) return 78 + 0.25 * (g - 105);           // a paved path: no paint
     const mark = (Math.abs(e) < 0.25 && ((n - strip.n0) % 9 + 9) % 9 < 4.5) || (n < strip.n0 + 8 && n > strip.n0 + 2 && Math.floor((e + 50) / 0.45) % 2 === 0);
     return mark && px < 1 ? 225 : 78 + 0.25 * (g - 105);
   }
@@ -33,7 +34,7 @@
   // gain. world: a field (field.js) with its hills, roads, water, crops and
   // hedges; without it a flat meadow with the strip and the obstacles given.
   const SHADE = { road: 92, path: 128, water: 62 };
-  function render(ac, obstacles, w, h, cam, strip, ex = 1, noise = 4, world = null) {
+  function render(ac, obstacles, w, h, cam, strip, ex = 1, noise = 4, world = null, top = 0) {
     const out = new Float32Array(w * h), f = (w / 2) / Math.tan(cam.hfov / 2 * D2R), pos = ac.pos, zg = world ? world.height(pos[0], pos[1]) : 0;
     const eye = Math.max(zg + 0.25, -pos[2] + 0.1), hgt = eye;
     const qm = FDM.qFromEuler(cam.dRoll || 0, cam.dPitch || 0, cam.dYaw || 0);
@@ -43,7 +44,8 @@
       .filter((o) => o.d > o.r + 1 && o.d < 600 && o.r / o.d * f > 0.15 && seen(o.dn, o.de, o.r)).sort((a, b) => a.d - b.d);
     const walls = world ? world.walls.map((q) => ({ ...q, a: q.n1 - pos[0], b: q.e1 - pos[1], c: q.n2 - q.n1, d: q.e2 - q.e1, z: world.height((q.n1 + q.n2) / 2, (q.e1 + q.e2) / 2) })).filter((q) => Math.hypot(q.a + q.c / 2, q.b + q.d / 2) < 260) : [];
     const hilly = world && world.h, rough = world && (world.roads.length || world.patches.length);
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (top) out.fill(200, 0, top * w);                     // top: first row wanted
+    for (let y = top; y < h; y++) for (let x = 0; x < w; x++) {
       const cy = (x + 0.5 - w / 2) / f, cz = (y + 0.5 - h / 2) / f;
       const vn = R[0][0] + cy * R[1][0] + cz * R[2][0], ve = R[0][1] + cy * R[1][1] + cz * R[2][1], vd = R[0][2] + cy * R[1][2] + cz * R[2][2];
       const hor = Math.hypot(vn, ve), el = -vd / hor, az = Math.atan2(ve, vn), un = vn / hor, ue = ve / hor;

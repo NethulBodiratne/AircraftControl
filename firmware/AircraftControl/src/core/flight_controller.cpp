@@ -1254,6 +1254,7 @@ void FlightController::planGlide(float margin) {
   float missing = glide::kNever;
   for (uint8_t src = 1; src <= 3; ++src) {
     float n = 0.0f, e = 0.0f, hdg = headingRef_;
+    if (src == 2) homeRunway(&n, &e, &hdg);
     int ways = src == 2 ? 10 : 2;  // the take-off point: across it as well, if neither runway direction works
     float len = tk_.speeds.runwayLen;
     if (src == 1) {
@@ -1907,13 +1908,13 @@ void FlightController::enterLinkRecover(bool fence) {
 void FlightController::chooseLandingHeading() {
   if (landChosen_) return;
   landChosen_ = true;
-  landHdg_ = headingRef_;
+  landHdg_ = wrapPi(headingRef_ + seen_.axis_rad);
 #if FC_NAV
   const NavOutput& n = nav();
   if (n.mode >= 1) {
     const float head = -(n.wN * cosf(headingRef_) + n.wE * sinf(headingRef_));  // headwind on the take-off heading
     if (head < -2.0f) {
-      landHdg_ = wrapPi(headingRef_ + kPi);
+      landHdg_ = wrapPi(landHdg_ + kPi);
       emit(EV_LAND_RECIPROCAL, -head);
     }
   }
@@ -1959,10 +1960,23 @@ bool FlightController::guidedPossible() const {
   return (no.mode == NAV_VIO || no.mode == NAV_DEADRECKON) && no.posSd < 25.0f && !homeDoubt_;
 }
 
+// The runway of this take-off: its middle line where the plane stood, and its
+// direction. By the camera when it has seen it: the plane may have stood a
+// little askew, or been turned by the wind.
+float FlightController::homeLength() const {  // (the camera's metres, corrected as the navigation has found)
+  return seen_.length_m > 3.0f ? seen_.length_m / clampf(nav_.out().s, 0.7f, 1.4f) : tk_.speeds.runwayLen;
+}
+
+void FlightController::homeRunway(float* n, float* e, float* hdg) const {
+  const float c = seen_.centre_m / clampf(nav_.out().s, 0.7f, 1.4f);
+  *n = -c * sinf(headingRef_);
+  *e = c * cosf(headingRef_);
+  *hdg = wrapPi(headingRef_ + seen_.axis_rad);
+}
+
 bool FlightController::landTarget(float* n, float* e, float* hdg, uint8_t* src) const {
   const NavOutput& no = nav_.out();
-  *n = *e = 0.0f;
-  *hdg = headingRef_;
+  homeRunway(n, e, hdg);
   *src = 0;
   if (p_.land_at < 0.5f) return false;
   *src = 1;
@@ -1988,21 +2002,21 @@ bool FlightController::startGuided() {
   float n, e, h;
   uint8_t src;
   if (!landTarget(&n, &e, &h, &src)) return false;
-  if (src == 2 && !rwyOk_) { n = e = 0.0f; h = headingRef_; src = 1; }
+  if (src == 2 && !rwyOk_) { homeRunway(&n, &e, &h); src = 1; }
   if (!guidedPossible()) {
     emit(EV_LAND_TIMED, nav_.out().posSd);
     return false;
   }
   const NavOutput& no = nav_.out();
-  // Into the wind when it blows more than 2 m/s along the runway: then from
-  // the far end, with the pattern still on the circuit side.
+  // Into the wind when it blows more than 2 m/s along the runway and the far
+  // edge is known (seen, or runway_length_m set): then from the far end, with the pattern still on the circuit side.
   landHdg_ = h;
   gSide_ = 1.0f;
   const float head = -(no.wN * cosf(h) + no.wE * sinf(h));
-  if (head < -2.0f) {
+  if (head < -2.0f && (src == 2 || farEdgeKnown())) {
     landHdg_ = wrapPi(h + kPi);
     gSide_ = -1.0f;
-    const float far = tk_.speeds.runwayLen - 2.0f * p_.tail_edge_m;  // the other edge, tail_edge_m before it
+    const float far = (src == 1 || rwyHere_ ? homeLength() : tk_.speeds.runwayLen) - 2.0f * p_.tail_edge_m;  // the other edge, tail_edge_m before it
     n += far * cosf(h);
     e += far * sinf(h);
     if (!landChosen_) emit(EV_LAND_RECIPROCAL, -head);
@@ -2170,7 +2184,7 @@ void FlightController::runGuidedCircuit() {
     landTarget(&n, &e, &h, &src);
     if (src == 2) {
       if (gSide_ < 0.0f) {
-        const float far = tk_.speeds.runwayLen - 2.0f * p_.tail_edge_m;
+        const float far = (gSrc_ == 1 || rwyHere_ ? homeLength() : tk_.speeds.runwayLen) - 2.0f * p_.tail_edge_m;
         n += far * cosf(h);
         e += far * sinf(h);
         h = wrapPi(h + kPi);
@@ -2462,6 +2476,7 @@ bool FlightController::tryArm(const FcSensorFrame& s) {
   guided_ = rwyKnown_ = rwyHere_ = rwyOk_ = rwyWait_ = false;  // cold start: the ground station names it again
   gAround_ = bounces_ = 0;
   lastFixMs_ = 0;
+  memset(&seen_, 0, sizeof(seen_));
   gustLp_ = 0.0f;
   bounceSinceMs_ = 0;
   missionTimeUp_ = false;
@@ -3951,6 +3966,13 @@ void FlightController::pushFix(const pilink::Fix& m) {
 #endif
 }
 
+void FlightController::pushRunway(const pilink::Runway& r) {
+  // It stood lined up on it: anything far from that is a mistake.
+  if (!armed_ || !(absf(r.axis_rad) < 0.21f) || !(absf(r.centre_m) < 3.0f) || !(r.width_m > 0.3f && r.width_m < 60.0f) || !(r.length_m >= 0.0f && r.length_m < 3000.0f)) return;
+  if (seen_.width_m <= 0.0f) emit(EV_RWY_SEEN, r.width_m);
+  seen_ = r;
+}
+
 void FlightController::pushPiHealth(const pilink::Health& h) {
   piHealth_ = h;
   piHealthMs_ = nowMs_ ? nowMs_ : 1;
@@ -3978,6 +4000,7 @@ void FlightController::piState(pilink::State* st) const {
   st->altitude_m = st_.altitude_m;
   st->agl_m = aglFromRange_ ? agl_ : -1.0f;
   st->throttle = thrCur_;
+  st->yaw_rad = att_.yaw();
 }
 
 #if FC_NAV

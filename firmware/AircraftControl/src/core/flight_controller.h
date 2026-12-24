@@ -160,7 +160,9 @@ class FlightController {
   // over. They are applied in the next update().
   void pushVio(const pilink::Vio& m);
   void pushFix(const pilink::Fix& m);
+  void pushRunway(const pilink::Runway& r);
   void pushPiHealth(const pilink::Health& h);
+  const pilink::Runway& seenRunway() const { return seen_; }  // width_m 0: none
   // What to tell the Pi (sent at 5 Hz): whether to run VIO, and the state
   // it needs. vio_req decides whether the Pi's camera is on at all.
   void piState(pilink::State* st) const;
@@ -261,6 +263,10 @@ class FlightController {
   bool flyFinal();
   bool mayGoAround() const;
   bool runwaySeen() const;
+  pilink::Runway seen_ = {0, 0, 0, 0};  // the runway of this flight, by the camera
+  void homeRunway(float* n, float* e, float* hdg) const;
+  float homeLength() const;
+  bool farEdgeKnown() const { return seen_.length_m > 3.0f || p_.runway_length_m > 0.5f; }
   uint32_t lastFixMs_ = 0;        // last runway fix from the Pi
   bool brakeVio_ = false, headKnown_ = false;
   float headWind_ = 0.0f;         // measured in the take-off roll

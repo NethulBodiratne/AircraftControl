@@ -37,6 +37,7 @@ enum MsgType : uint8_t {
   MSG_VIO = 0x10,     // Pi -> Nano, at the VIO rate (about 20 Hz)
   MSG_FIX = 0x11,     // Pi -> Nano, a position fix from place recognition
   MSG_HEALTH = 0x12,  // Pi -> Nano, 1 Hz
+  MSG_RUNWAY = 0x13,  // Pi -> Nano, 1 Hz once it has learned the runway
 };
 
 // IMU sample, body FRD axes as used by the flight core (bias NOT removed:
@@ -70,10 +71,11 @@ struct State {
   uint8_t airborne;
   uint8_t reset_seq;      // incremented to make the Pi restart VIO
   uint8_t quality;        // 0 = light settings, 1 = medium (more features)
-  float heading_ref_rad;  // runway heading at arming (NED, gyro/compass)
+  float heading_ref_rad;  // runway heading (NED, gyro/compass): at arming, again as the roll starts
   float altitude_m;       // fused altitude above take-off, up +
   float agl_m;            // height above ground (rangefinder when valid), < 0 unknown
   float throttle;         // 0..1, lets the Pi expect prop blades in view
+  float yaw_rad;          // heading now, same reference as heading_ref_rad
 };
 
 // VIO status from the Pi.
@@ -110,8 +112,18 @@ struct Vio {
 struct Fix {
   uint32_t t_us;
   float pos[3];
-  float sd;          // m, 1-sigma
+  float sd;          // m, 1-sigma along the runway
+  float sd_y;        // m, 1-sigma across it (seen better from far out)
   uint8_t reset_seq; // VIO session that made the fix (informational)
+};
+
+// The runway as the camera saw it on the take-off roll and in the climb, in
+// the frame T of Fix.
+struct Runway {
+  float axis_rad;    // its direction, from the runway heading of STATE
+  float centre_m;    // y of its middle at x = 0
+  float width_m;
+  float length_m;    // from the edge the tail stood on; 0 = far end not seen
 };
 
 struct Health {
@@ -139,6 +151,7 @@ size_t encodeImu(const ImuSample& m, uint8_t* buf, size_t cap);
 size_t encodeState(const State& m, uint8_t* buf, size_t cap);
 size_t encodeVio(const Vio& m, uint8_t* buf, size_t cap);
 size_t encodeFix(const Fix& m, uint8_t* buf, size_t cap);
+size_t encodeRunway(const Runway& m, uint8_t* buf, size_t cap);
 size_t encodeHealth(const Health& m, uint8_t* buf, size_t cap);
 
 // ---- decoding a payload of a frame already checked by Parser ----
@@ -146,6 +159,7 @@ bool decodeImu(const uint8_t* p, size_t n, ImuSample* m);
 bool decodeState(const uint8_t* p, size_t n, State* m);
 bool decodeVio(const uint8_t* p, size_t n, Vio* m);
 bool decodeFix(const uint8_t* p, size_t n, Fix* m);
+bool decodeRunway(const uint8_t* p, size_t n, Runway* m);
 bool decodeHealth(const uint8_t* p, size_t n, Health* m);
 
 uint16_t crc16(const uint8_t* data, size_t n, uint16_t crc = 0xFFFF);

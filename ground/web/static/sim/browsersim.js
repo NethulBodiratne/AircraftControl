@@ -49,19 +49,48 @@
       this.yawDrift = g() * 1.0 * D2R / 60;            // rad/s
       this.seq = 0; this.status = ST_OFF; this.runSince = null; this.movingSince = null;
       this.origin = [0, 0, 0]; this.hWalk = 0; this.sWalk = 0; this.queue = [];
+      this.fixQ = []; this.fixes = []; this.watchFor = null;
       this.nextFrame = 0; this.nextHealth = 0; this.frames = 0; this.features = 0; this.wasLost = false;
     }
-    step(t, X, ac, fail) {
+    // The runway recognition (pi/vio/src/runway_watch.cpp, the Pi's own code)
+    // on pictures rendered from where the plane is. It knows the pose only as
+    // the odometry gives it: drifting, with its scale error and small attitude
+    // errors. The answer is 0.2 s old when the flight computer has it.
+    _vision(t, X, ac, sim) {
+      const Y = sim.vision; if (!Y || !sim.opts.piVision) return;
+      if (this.watchFor !== this.runSince) {
+        this.watchFor = this.runSince; const hz = sim.opts.visionHz;
+        this.t0 = { n: ac.pos[0], e: ac.pos[1], yaw: null, z: -ac.pos[2] }; this.tilt = [FDM.gauss() * 0.005, FDM.gauss() * 0.005]; this.hOff = 0;
+        Y.X.rw_start(0.65, hz[0], hz[1], hz[2]); this.fixes = [];
+      }
+      if (this.status !== ST_OK) return;
+      // The runway frame lies along the flight computer's runway heading: as
+      // it has it when the roll is under way.
+      if (this.t0.yaw === null) this.t0.yaw = ac.euler()[2] + X.fc_pi_heading(1) - X.fc_pi_heading(0);
+      if (Y.X.rw_ready() && Y.X.rw_width() > 0 && t >= (this.nextRwy || 0)) { this.nextRwy = t + 1; X.fc_push_runway(Y.X.rm_slope(), Y.X.rm_centre(), Y.X.rw_width(), Y.X.rm_length()); }
+      const T = this.t0, [r, p, y] = ac.euler(), sc = this.s0 + this.sWalk, turn = this.yawDrift * (t - this.runSince), c = Math.cos(T.yaw + turn), s = Math.sin(T.yaw + turn), dn = ac.pos[0] - T.n, de = ac.pos[1] - T.e;
+      const up = -ac.pos[2] - T.z; this.hOff += FDM.gauss() * 0.01 - 0.002 * this.hOff;
+      const P = [sc * (dn * c + de * s), sc * (-dn * s + de * c), Math.max(0.2, up + 0.25 + (up > 1.3 ? this.hOff : this.hOff * 0.1)), r + this.tilt[0], p + this.tilt[1], Math.atan2(Math.sin(y - T.yaw - turn), Math.cos(y - T.yaw - turn))];
+      if (!Y.X.rw_wants(t, ...P)) return;
+      const a = ac.pos[2] + T.z - 0.15;                     // the camera 0.25 m above the ground when standing
+      const im = CamSim.render({ pos: [ac.pos[0], ac.pos[1], a], q: ac.q }, sim.obstacles(), Y.W, Y.H, { hfov: CAM.hfov, dPitch: 0, dYaw: 0, dRoll: 0 }, sim.field.strip, 0.8 + 0.4 * Math.random(), 4, sim.field, Y.top(p));
+      Y.img().set(im.data instanceof Uint8Array ? im.data : Uint8Array.from(im.data));
+      this.looks = (this.looks || 0) + 1;
+      if (Y.X.rw_frame(t, ...P)) { const o = Y.out(); this.fixes.push([t, o[0], o[1], o[2], o[3], sc * (dn * Math.cos(T.yaw) + de * Math.sin(T.yaw)), sc * (-dn * Math.sin(T.yaw) + de * Math.cos(T.yaw))]); this.fixQ.push([t + 0.2, [Math.floor(t * 1e6) >>> 0, o[0], o[1], o[2], o[3], this.seq]]); }
+    }
+    step(t, X, ac, fail, sim) {
+      while (this.fixQ.length && this.fixQ[0][0] <= t) X.fc_push_fix(...this.fixQ.shift()[1]);
+      if (sim && this.runSince != null && !fail.pi) this._vision(t, X, ac, sim);
       if (fail.pi) { this.queue = []; this.status = ST_OFF; this.runSince = null; return; }
       const req = X.fc_pi_state(0), quality = X.fc_pi_state(1), busy = req === VIO_RUN;
       if (t >= this.nextHealth) {
         this.nextHealth = t + 1;
-        X.fc_push_pi_health(busy ? (quality ? 45 : 30) : 3, busy ? 58 : 45, busy ? 700 : 600, busy ? 55 : 0, quality);
+        X.fc_push_pi_health(busy ? (quality ? 45 : 30) : 3, busy ? 58 : 45, busy ? 700 : 600, busy ? 55 : 0, quality | (busy && sim && sim.vision && sim.opts.piVision && sim.vision.X.rw_ready() ? 8 : 0));
       }
       if (!busy) { this.status = ST_OFF; this.runSince = null; this.queue = []; return; }
       const [n, e] = ac.pos, h = -ac.pos[2], [vn, ve, vd] = ac.vel, psi = ac.euler()[2];
       if (this.runSince == null) {             // VIO starts: new session, origin here
-        this.runSince = t; this.seq = (this.seq + 1) & 255; this.origin = [n, e, h];
+        this.runSince = t; this.nextRwy = 0; this.seq = (this.seq + 1) & 255; this.origin = [n, e, h];
         this.status = ST_INIT; this.movingSince = null; this.hWalk = this.sWalk = 0;
       }
       if (this.status === ST_INIT) {
@@ -88,6 +117,19 @@
     }
   }
 
+  // The Pi's recognition, a WebAssembly module of its own; W x H greyscale
+  let rwyModule = null;
+  async function newVision() {
+    if (!window.RWY_WASM_B64 || !window.CamSim) return null;
+    if (!rwyModule) rwyModule = await WebAssembly.compile(b64ToBytes(window.RWY_WASM_B64));
+    const env = { cosf: Math.cos, sinf: Math.sin, expf: Math.exp, powf: Math.pow, atan2f: Math.atan2, asinf: Math.asin, tanf: Math.tan, acosf: Math.acos, logf: Math.log, fminf: Math.min, fmaxf: Math.max };
+    const X = (await WebAssembly.instantiate(rwyModule, { env })).exports; X.__wasm_call_ctors();
+    const W = 376, H = 212, f = (W / 2) / Math.tan(CAM.hfov / 2 * D2R), dir = new Float32Array(X.memory.buffer, X.rm_dir(), W * H * 3);
+    for (let v = 0; v < H; v++) for (let u = 0; u < W; u++) { const y = (u + 0.5 - W / 2) / f, z = (v + 0.5 - H / 2) / f, n = Math.hypot(1, y, z); dir.set([1 / n, y / n, z / n], 3 * (v * W + u)); }
+    X.rm_camera(W, H, 0.45);                                // 26 deg below the nose the fuselage is in the way
+    return { X, W, H, img: () => new Uint8Array(X.memory.buffer, X.rm_img(), W * H), out: () => new Float32Array(X.memory.buffer, X.rm_out(), 8),
+      top: (pitch) => Math.max(0, Math.floor(H / 2 + f * Math.tan(pitch) - 0.35 * f)) };   // rows of plain sky need not be drawn
+  }
   let wasmModule = null;
   function b64ToBytes(b64) {
     const bin = atob(b64), out = new Uint8Array(bin.length);
@@ -107,7 +149,7 @@
     X.fc_init();
     const enc = new TextEncoder(), dec = new TextDecoder();
     return {
-      X,
+      X, vision: await newVision(),
       read(n) { return dec.decode(new Uint8Array(X.memory.buffer, X.fc_io(), n)); },
       cstr(ptr) { const m = new Uint8Array(X.memory.buffer); let e = ptr; while (m[e]) e++; return dec.decode(m.subarray(ptr, e)); },
       write(s) {
@@ -152,6 +194,7 @@ class BrowserSim {
         // "none" or "path" (the simple field + a tree on the climb-out).
         // fieldNew: a new random one never, or after every flight.
         obstacles: "field", fieldSeed: 1, fieldNew: "session",
+        runwayLen: 20, runwayWid: 3, strip: null, piVision: true, visionHz: [2, 2, 4],   // the runway, m: its first edge is under the tail wheel; the Pi's recognition of it, pictures a second (> 60 m, > 20 m, closer)
         runwaySurface: "asphalt", grass: "short", wet: false,
         // Navigation hardware: the Pi running VIO, and the ESP32 dongle on the
         // laptop (link tiers, long-range mode, FTM and signal-strength ranges).
@@ -276,16 +319,19 @@ class BrowserSim {
       this._radioConfig();
     }
     // Builds the field when its settings changed; true if it did
+    // The runway: from just under the tail wheel (0.65 m behind the main wheels)
+    _strip() { const o = this.opts; if (this.field) this.field.strip = o.strip || { n0: -0.65, n1: o.runwayLen - 0.65, half: o.runwayWid / 2, look: o.runwaySurface === "short" || o.runwaySurface === "long" ? "mown" : "asphalt" }; }
     _field() {
       const o = this.opts, key = [o.obstacles, o.obstacles === "random" ? o.fieldSeed : 0, o.dongleN, o.dongleE].join();
       if (this.fieldKey === key) return false;
-      this.fieldKey = key; this.field = Fields.build(o.obstacles, o.fieldSeed, [o.dongleN, o.dongleE]);
+      this.fieldKey = key; this.field = Fields.build(o.obstacles, o.fieldSeed, [o.dongleN, o.dongleE]); this._strip();
       if (this.ac) { this.ac.opts.ground = this.field; if (this.ac.parked && !this.ac.crashed) this.ac.pos[2] = -this.ac.restH - this.field.height(this.ac.pos[0], this.ac.pos[1]); }
       return true;
     }
     setOptions(p) {
       Object.assign(this.opts, p);
       if (p.obstacles !== undefined || p.fieldSeed !== undefined || p.dongleN !== undefined || p.dongleE !== undefined) this._field();
+      if (p.runwayLen !== undefined || p.runwayWid !== undefined || p.strip !== undefined || p.runwaySurface !== undefined) this._strip();
       if (p.runwaySurface !== undefined || p.wet !== undefined) {   // the pilot enters it for the take-off distance
         this._param("runway_mu"); if (this.pidx.runway_mu >= 0) this.fc.X.fc_param_set_at(this.pidx.runway_mu, this.field.surface(0, 0, this.opts).roll);
       }
@@ -468,7 +514,7 @@ class BrowserSim {
       // Each flight's navigation starts at the point where it was armed: keep
       // the truth in the same frame (and start a fresh true track).
       if (wasParked && !ac.parked) { this.origin = [ac.pos[0], ac.pos[1]]; this.track = []; this.navTrack = []; this.ftmLog = []; }
-      if (o.fitPi) this.pi.step(t, X, ac, f);
+      if (o.fitPi) this.pi.step(t, X, ac, f, this);
       this._radio(t);
       ac.cmd.ail_l = X.fc_out(0) * D2R; ac.cmd.ail_r = X.fc_out(1) * D2R;
       ac.cmd.elev = X.fc_out(2) * D2R; ac.cmd.rud = X.fc_out(3) * D2R; ac.cmd.thr = X.fc_out(4);
@@ -678,6 +724,7 @@ class BrowserSim {
     newField(seed = 1 + Math.floor(Math.random() * 9999)) {
       this.setOptions({ obstacles: "random", fieldSeed: seed }); return this.field;
     }
+    get vision() { return this.fc.vision; }
     camera() { return CAM; }
   }
 

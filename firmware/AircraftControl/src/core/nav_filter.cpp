@@ -605,9 +605,23 @@ void NavFilter::processFix(const pilink::Fix& f, const NavInputs& in) {
   H[1][PN] = -s * sa; H[1][PE] = s * ca;
   // (The scale is not corrected from fixes: far from the take-off point a
   // small scale change would otherwise soak up the whole correction.)
-  const float sd = maxf(f.sd, 0.5f);
-  const float R[2] = {sd * sd, sd * sd};
+  const float sx = maxf(f.sd, 0.3f), sy = maxf(f.sd_y, 0.2f);
+  const float R[2] = {sx * sx, sy * sy};
   const float z[2] = {f.pos[0], f.pos[1]};
+  // One fix after another makes the filter far too sure of itself: their
+  // errors are alike, and shrink as the runway comes nearer. So the position
+  // is never taken as known better than the fix in hand: the last ones, the
+  // best, count most.
+  const float u[2][2] = {{ca, sa}, {-sa, ca}};
+  for (int k = 0; k < 2; ++k) {
+    const float a = u[k][0], b = u[k][1], have = a * a * P_[PN][PN] + 2.0f * a * b * P_[PN][PE] + b * b * P_[PE][PE];
+    const float add = R[k] - have;
+    if (add <= 0.0f) continue;
+    P_[PN][PN] += add * a * a;
+    P_[PN][PE] += add * a * b;
+    P_[PE][PN] += add * a * b;
+    P_[PE][PE] += add * b * b;
+  }
   update(2, z, hx, H, R, 0.0f);
 }
 

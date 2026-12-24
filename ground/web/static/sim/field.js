@@ -50,7 +50,7 @@
 
   class Field {
     constructor(spec) {
-      Object.assign(this, { id: "", name: "", seed: 0, objects: [], walls: [], roads: [], patches: [], hills: 0, tower: [-35, 30] }, spec);
+      Object.assign(this, { id: "", name: "", seed: 0, objects: [], walls: [], roads: [], patches: [], hills: 0, tower: [-35, 30], strip: STRIP }, spec);   // strip: the runway; STRIP is the ground kept clear for it
       this.h = null;
       if (this.hills > 0) this._ground();
       for (const o of this.objects) o.z = this.height(o.n, o.e);
@@ -81,12 +81,11 @@
         const K = this.K = Math.round(2 * HALF / 1.5); this.k = new Uint8Array(K * K);
         if (this.roads.length || this.patches.length) for (let i = 0; i < K; i++) for (let j = 0; j < K; j++) this.k[i * K + j] = KINDS.indexOf(this._kind((i + 0.5) * 1.5 - HALF, (j + 0.5) * 1.5 - HALF));
       }
-      if (n >= STRIP.n0 && n <= STRIP.n1 && Math.abs(e) <= STRIP.half) return "runway";
+      { const q = this.strip; if (n >= q.n0 && n <= q.n1 && Math.abs(e) <= q.half) return "runway"; }
       const i = Math.floor((n + HALF) / 1.5), j = Math.floor((e + HALF) / 1.5);
       return i < 0 || j < 0 || i >= this.K || j >= this.K ? "grass" : KINDS[this.k[i * this.K + j]];
     }
     _kind(n, e) {
-      if (n >= STRIP.n0 && n <= STRIP.n1 && Math.abs(e) <= STRIP.half) return "runway";
       for (const r of this.roads) { const dn = r.n2 - r.n1, de = r.e2 - r.e1, L = dn * dn + de * de, u = Math.max(0, Math.min(1, ((n - r.n1) * dn + (e - r.e1) * de) / L)); if (Math.hypot(n - r.n1 - u * dn, e - r.e1 - u * de) < r.w / 2) return r.kind; }
       for (const p of this.patches) {
         const c = Math.cos(p.rot || 0), s = Math.sin(p.rot || 0), x = (n - p.n) * c + (e - p.e) * s, y = -(n - p.n) * s + (e - p.e) * c;

@@ -74,9 +74,10 @@ int16_t pack(float v, float lsb, bool* sat) {
 }
 
 const size_t kImuLen = 4 + 12 + 1;
-const size_t kStateLen = 4 + 6 + 16;
+const size_t kStateLen = 4 + 6 + 20;
 const size_t kVioLen = 4 + 12 + 12 + 4 + 4 + 4 + 2 + 1 + 1;
-const size_t kFixLen = 4 + 12 + 4 + 1;
+const size_t kFixLen = 4 + 12 + 4 + 4 + 1;
+const size_t kRunwayLen = 16;
 const size_t kHealthLen = 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1;
 
 }  // namespace
@@ -125,6 +126,7 @@ size_t encodeState(const State& m, uint8_t* buf, size_t cap) {
   w.f32(m.altitude_m);
   w.f32(m.agl_m);
   w.f32(m.throttle);
+  w.f32(m.yaw_rad);
   return w.finish(MSG_STATE);
 }
 
@@ -142,6 +144,7 @@ bool decodeState(const uint8_t* p, size_t n, State* m) {
   m->altitude_m = r.f32();
   m->agl_m = r.f32();
   m->throttle = r.f32();
+  m->yaw_rad = r.f32();
   return true;
 }
 
@@ -179,6 +182,7 @@ size_t encodeFix(const Fix& m, uint8_t* buf, size_t cap) {
   w.u32(m.t_us);
   for (int i = 0; i < 3; ++i) w.f32(m.pos[i]);
   w.f32(m.sd);
+  w.f32(m.sd_y);
   w.u8(m.reset_seq);
   return w.finish(MSG_FIX);
 }
@@ -189,7 +193,27 @@ bool decodeFix(const uint8_t* p, size_t n, Fix* m) {
   m->t_us = r.u32();
   for (int i = 0; i < 3; ++i) m->pos[i] = r.f32();
   m->sd = r.f32();
+  m->sd_y = r.f32();
   m->reset_seq = r.u8();
+  return true;
+}
+
+size_t encodeRunway(const Runway& m, uint8_t* buf, size_t cap) {
+  W w(buf, cap);
+  w.f32(m.axis_rad);
+  w.f32(m.centre_m);
+  w.f32(m.width_m);
+  w.f32(m.length_m);
+  return w.finish(MSG_RUNWAY);
+}
+
+bool decodeRunway(const uint8_t* p, size_t n, Runway* m) {
+  if (n != kRunwayLen) return false;
+  R r(p, n);
+  m->axis_rad = r.f32();
+  m->centre_m = r.f32();
+  m->width_m = r.f32();
+  m->length_m = r.f32();
   return true;
 }
 

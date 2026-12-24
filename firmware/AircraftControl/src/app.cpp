@@ -1556,6 +1556,11 @@ void piService() {
         if (pilink::decodeFix(p, n, &m)) gFc.pushFix(m);
         break;
       }
+      case pilink::MSG_RUNWAY: {
+        pilink::Runway m;
+        if (pilink::decodeRunway(p, n, &m)) gFc.pushRunway(m);
+        break;
+      }
       case pilink::MSG_HEALTH: {
         pilink::Health m;
         if (pilink::decodeHealth(p, n, &m)) {

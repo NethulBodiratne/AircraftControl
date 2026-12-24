@@ -459,6 +459,23 @@ EXPORT void fc_push_vio(uint32_t t_us, float px, float py, float pz, float vx, f
   gFc.pushVio(m);
 }
 
+EXPORT void fc_push_fix(uint32_t t_us, float x, float y, float sdx, float sdy, int seq) {
+  pilink::Fix m;
+  m.t_us = t_us;
+  m.pos[0] = x;
+  m.pos[1] = y;
+  m.pos[2] = 0.0f;
+  m.sd = sdx;
+  m.sd_y = sdy;
+  m.reset_seq = static_cast<uint8_t>(seq);
+  gFc.pushFix(m);
+}
+
+EXPORT void fc_push_runway(float axis, float centre, float width, float length) {
+  const pilink::Runway r = {axis, centre, width, length};
+  gFc.pushRunway(r);
+}
+
 EXPORT void fc_push_pi_health(int cpu, int temp, int freq, int lag, int mode) {
   pilink::Health m;
   memset(&m, 0, sizeof(m));
@@ -468,6 +485,13 @@ EXPORT void fc_push_pi_health(int cpu, int temp, int freq, int lag, int mode) {
   m.lag_ms = static_cast<uint16_t>(lag);
   m.mode = static_cast<uint8_t>(mode);
   gFc.pushPiHealth(m);
+}
+
+// Its heading and the runway's, rad (what: 0, 1).
+EXPORT float fc_pi_heading(int what) {
+  pilink::State st;
+  gFc.piState(&st);
+  return what ? st.heading_ref_rad : st.yaw_rad;
 }
 
 // What the firmware asks of the Pi: 0 vio_req, 1 quality, 2 reset_seq.

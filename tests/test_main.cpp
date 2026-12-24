@@ -1108,12 +1108,12 @@ static void testPiLink() {
   CHECK(got && decodeHealth(ps.payload(), ps.length(), &hd));
   CHECK(hd.cpu_pct == 55 && hd.temp_c == -3 && hd.freq_mhz == 600 && hd.blade_pct == 12 && hd.mode == 1);
 
-  Fix f = {9, {1.0f, 2.0f, 3.0f}, 1.5f, 4};
+  Fix f = {9, {1.0f, 2.0f, 3.0f}, 1.5f, 0.7f, 4};
   n = encodeFix(f, buf, sizeof(buf));
   got = false;
   for (size_t i = 0; i < n; ++i) got = ps.feed(buf[i]);
   Fix fd;
-  CHECK(got && decodeFix(ps.payload(), ps.length(), &fd) && fd.pos[1] == 2.0f && fd.reset_seq == 4);
+  CHECK(got && decodeFix(ps.payload(), ps.length(), &fd) && fd.pos[1] == 2.0f && fd.sd_y == 0.7f && fd.reset_seq == 4);
 
   // One flipped bit: no frame, and the next good frame still decodes.
   n = encodeImu(im, buf, sizeof(buf));
@@ -1297,7 +1297,7 @@ static void testNavFilter() {
     f.pos[0] = sim.pN;  // runway heading 0: T frame = NED
     f.pos[1] = sim.pE;
     f.pos[2] = 0.0f;
-    f.sd = 1.5f;
+    f.sd = f.sd_y = 1.5f;
     f.reset_seq = 1;
     nf.addFix(f);
     runCircuit(sim, nf, 64.1f, true, true, false, 0.0f, &mode);

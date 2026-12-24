@@ -168,7 +168,7 @@ class FlightCore:
         lib.fc_push_vio.argtypes = [ctypes.c_void_p, ctypes.c_uint32, f3, f3, ctypes.c_float,
                                     ctypes.c_float, ctypes.c_float, ctypes.c_int, ctypes.c_int,
                                     ctypes.c_int]
-        lib.fc_push_fix.argtypes = [ctypes.c_void_p, ctypes.c_uint32, f3, ctypes.c_float, ctypes.c_int]
+        lib.fc_push_fix.argtypes = [ctypes.c_void_p, ctypes.c_uint32, f3, ctypes.c_float, ctypes.c_float, ctypes.c_int]
         lib.fc_push_pi_health.argtypes = [ctypes.c_void_p] + [ctypes.c_int] * 5
         lib.fc_pi_state.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int),
                                     ctypes.POINTER(ctypes.c_int)]
@@ -269,9 +269,9 @@ class FlightCore:
         self._lib.fc_push_vio(self._h, ctypes.c_uint32(int(t_us) & 0xFFFFFFFF), p, v, yaw,
                               pos_sd, vel_sd, int(features), int(status), int(reset_seq))
 
-    def push_fix(self, t_us, pos, sd, reset_seq):
+    def push_fix(self, t_us, pos, sd, sd_y, reset_seq):
         p = (ctypes.c_float * 3)(*pos)
-        self._lib.fc_push_fix(self._h, ctypes.c_uint32(int(t_us) & 0xFFFFFFFF), p, sd, int(reset_seq))
+        self._lib.fc_push_fix(self._h, ctypes.c_uint32(int(t_us) & 0xFFFFFFFF), p, sd, sd_y, int(reset_seq))
 
     def push_pi_health(self, cpu=30, temp=55, freq=700, lag=50, mode=0):
         self._lib.fc_push_pi_health(self._h, cpu, temp, freq, lag, mode)
