@@ -397,6 +397,12 @@ class FlightController {
   bool gearJammed_;
   float brakeV_;        // ground speed estimate while braking, m/s
   bool brakeActive_;
+  float brakeRev_ = 0.0f;       // reverse throttle now, 0..1
+  float brakeK_ = 1.0f;         // reverse thrust needed / worked out, learned while braking
+  float brakeWay_ = 0.0f;       // rolled since the touchdown, m
+  bool brakeAbort_ = false;     // rejected take-off: as hard as it can
+  float brakeEnd() const;
+  float brakeWanted() const;    // deceleration to stop in time, m/s2
   uint8_t gearCalStage_;
   uint32_t gearCalMs_;
   float airDensity() const;

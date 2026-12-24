@@ -54,7 +54,8 @@ async function fly(seed, opts, sets = [], hook = null) {
     check(r.td.x > -0.4 && r.td.x < 1.7, `${what}: touches down ${r.td.x.toFixed(1)} m past the edge`);
     check(Math.abs(r.td.y) < 3 && r.td.v < 9.3, `${what}: ${r.td.y.toFixed(1)} m beside the middle at ${r.td.v.toFixed(1)} m/s`);
     check(r.td.back === /far end/.test(what), `${what}: direction`);
-    check(r.roll < 13, `${what}: stops in ${r.roll.toFixed(1)} m`);
+    // braking is even, over up to 0.8 of the runway: well before its other end
+    const all_m = o.strip.n1 - o.strip.n0; check(r.td.x + r.roll < 0.87 * all_m, `${what}: stops ${(r.td.x + r.roll).toFixed(1)} m into ${all_m.toFixed(0)}`);
   }
   // Plain grass: said so at once, and it lands by position alone.
   const g = await fly(4, strip(30, 3, "none"));

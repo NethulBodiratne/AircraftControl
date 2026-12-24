@@ -87,25 +87,26 @@ const VF = {
   // id: [x, y, title, where it runs]
   boxes: {
     cam: [14, 196, "Camera", "Pi camera"], vio: [310, 40, "Motion tracking", "Pi CPU"], rec: [310, 196, "Runway recognition", "Pi CPU"], enc: [310, 366, "Video compression", "Pi video chip"],
-    fc: [640, 118, "Flight control", "ESP32"], gnd: [1010, 40, "Runway finder", ""], det: [1010, 196, "Obstacle detector", ""], show: [1010, 366, "Live picture", ""],
+    fc: [640, 118, "Flight control", "ESP32"], gnd: [1010, 40, "Runway finder", ""], det: [1010, 186, "Obstacle detector", ""], plan: [1010, 332, "Avoidance planner", "ground station CPU"], show: [1010, 478, "Live picture", ""],
   }, W: 204, H: 104,
   // id: [path, words, x, y of the time below the words]
   arrows: {
     cv: ["M116 196 V86 H308", "grey picture", 126, 78], cr: ["M218 248 H308", "grey", 224, 240], ce: ["M116 300 V418 H308", "colour video", 126, 410],
     vr: ["M380 144 V194", "position, attitude", 388, 180], vf: ["M514 70 H740 V116", "position, speed", 524, 62], rf: ["M514 250 H740 V224", "place on the runway", 524, 280], iv: ["M680 118 V96 H516", "gyro, accelerometer", 524, 125],
-    ed: ["M514 402 H926 V250 H1008", "video over Wi-Fi", 524, 394], es: ["M514 440 H1008", "", 0, 0], eg: ["M926 270 V112 H1008", "grey copy", 931, 104],
-    fg: ["M844 146 H900 V70 H1008", "telemetry", 906, 62], df: ["M1008 222 H890 V196 H846", "avoid", 868, 252],
+    ed: ["M514 402 H926 V250 H1008", "video over Wi-Fi", 524, 394], es: ["M412 470 V530 H1008", "the same video", 524, 522], eg: ["M926 270 V112 H1008", "grey copy", 931, 104],
+    fg: ["M844 146 H900 V70 H1008", "telemetry", 906, 62], fd: ["M900 146 V212 H1008", "angles, height", 931, 207], dp: ["M1110 290 V330", "obstacles", 1118, 319],
+    df: ["M1008 384 H874 V196 H846", "avoid", 934, 379],
   },
   // who waits for whose answer
-  next: { cam: ["vio", "rec", "enc"], cv: ["vio"], cr: ["rec"], ce: ["enc"], iv: ["vio"], vio: ["rec", "fc"], vr: ["rec"], vf: ["fc"], rec: ["fc"], rf: ["fc"], enc: ["show", "gnd", "det"], ed: ["show", "gnd", "det"], eg: ["gnd"], fg: ["gnd"], det: ["fc"], df: ["fc"], gnd: [], show: [], fc: [] },
-  names: { cv: "Picture to the tracking", cr: "Picture to the recognition", ce: "Picture to the compression", vr: "Position to the recognition", vf: "Position to the flight computer", rf: "Runway to the flight computer", iv: "Gyro to the Pi", ed: "Video over Wi-Fi", eg: "Copy for the runway finder", fg: "Telemetry", df: "Avoid command" },
+  next: { cam: ["vio", "rec", "enc"], cv: ["vio"], cr: ["rec"], ce: ["enc"], iv: ["vio"], vio: ["rec", "fc"], vr: ["rec"], vf: ["fc"], rec: ["fc"], rf: ["fc"], enc: ["show", "gnd", "det"], ed: ["show", "gnd", "det"], fd: ["det"], dp: ["plan"], plan: ["fc"], eg: ["gnd"], fg: ["gnd"], det: ["plan"], df: ["fc"], gnd: [], show: [], fc: [] },
+  names: { cv: "Picture to the tracking", cr: "Picture to the recognition", ce: "Picture to the compression", vr: "Position to the recognition", vf: "Position to the flight computer", rf: "Runway to the flight computer", iv: "Gyro to the Pi", ed: "Video over Wi-Fi", eg: "Copy for the runway finder", fg: "Telemetry", df: "Avoid command", fd: "Attitude for the obstacle detector", dp: "Obstacles to the planner" },
   held: {},                                                // id -> [until, words]: a miss stays readable for 3 s
 };
 function visFlow() {                                     // the drawing, once
   const V = VF, box = Object.entries(V.boxes).map(([id, [x, y, t, w]]) => `<g id="vf-${id}" class="vf-box"><rect x="${x}" y="${y}" width="${V.W}" height="${V.H}" rx="8"/><circle cx="${x + V.W - 14}" cy="${y + 16}" r="5"/><text class="t" x="${x + 12}" y="${y + 21}">${t}</text><text class="w" x="${x + 12}" y="${y + 37}">${w}</text><text class="v" x="${x + 12}" y="${y + 56}"></text><text class="v" x="${x + 12}" y="${y + 71}"></text><text class="d" x="${x + 12}" y="${y + 88}"></text><path class="m0" d="M${x + 12} ${y + 96} h${V.W - 24}"/><path class="m" d="M${x + 12} ${y + 96} h0"/></g>`).join("");
   const arr = Object.entries(V.arrows).map(([id, [d, t, x, y]]) => `<g id="va-${id}" class="vf-arrow"><path d="${d}" marker-end="url(#vf-m)"/><text x="${x}" y="${y - 13}">${t}</text><text class="d" x="${x}" y="${y}"></text></g>`).join("");
-  document.getElementById("vis-flow").innerHTML = `<svg viewBox="0 0 1228 488" role="img" aria-label="How pictures and results travel from the camera to the flight computer and the ground station, with the time each step takes and may take"><defs><marker id="vf-m" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L8 4 L0 8 z" fill="context-stroke"/></marker></defs>
-    <rect class="lane" x="2" y="2" width="860" height="484" rx="10"/><text class="lane-t" x="14" y="22">ON THE PLANE</text><rect class="lane" x="992" y="2" width="234" height="484" rx="10"/><text class="lane-t" x="1006" y="22">GROUND STATION</text>${arr}${box}</svg>`;
+  document.getElementById("vis-flow").innerHTML = `<svg viewBox="0 0 1228 596" role="img" aria-label="How pictures and results travel from the camera to the flight computer and the ground station, with the time each step takes and may take"><defs><marker id="vf-m" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L8 4 L0 8 z" fill="context-stroke"/></marker></defs>
+    <rect class="lane" x="2" y="2" width="860" height="592" rx="10"/><text class="lane-t" x="14" y="22">ON THE PLANE</text><rect class="lane" x="992" y="2" width="234" height="592" rx="10"/><text class="lane-t" x="1006" y="22">GROUND STATION</text>${arr}${box}</svg>`;
 }
 const visPut = (el, v) => { if (el.textContent !== v) el.textContent = v; };
 const visAttr = (el, k, v) => { if (el.getAttribute(k) !== v) el.setAttribute(k, v); };
@@ -139,8 +140,8 @@ function visPlaces(video, demo) {
   setText("vis-places", `<tr><th>Work</th><th>Done by</th><th>Time expected now</th><th>Why</th></tr>` +
     row("Runway search", R, R.ways.length ? proc(R) || "nothing to search yet" : "CPU, in this page", R.ways.length ? R.why || (R.cur ? "fastest" : "") : "no second thread available") +
     row("Live picture", demo ? { ways: [] } : D, demo ? "drawn by this page" : !video ? "no video" : mj ? "chosen by the browser" : proc(D) || "being set up", demo ? "simulated camera" : mj ? "MJPEG: it cannot be chosen" : D.why || (D.cur ? "fastest" : "")) +
-    row("Obstacle detection", { ways: [] }, demo ? "simulated, no computing" : "no detector yet", "") );
-  const busy = ["CPU", "GPU", "video chip"].map((p) => `${p} ${Math.round(100 * Placer.share(p, t))} %`).join(", "); setText("vis-busy", `Our own work in the last 5 s: ${busy}.`);
+    row("Obstacle detection", obstKind() === "network" ? OBST.place : { ways: [] }, obstKind() === "off" ? "switched off" : obstKind() === "ideal" ? "simulator's own list" : proc(OBST.place) || { loading: "network loading", failed: "network failed" }[OBST.state] || "in flight only", OBST.state === "failed" ? esc(OBST.why.cpu || "") : OBST.place.why || (OBST.place.cur ? (OBST.place.ways.length > 1 ? "fastest" : "nothing else found") : "")) );
+  const busy = ["CPU", "GPU", "NPU", "video chip"].map((p) => `${p} ${Math.round(100 * Placer.share(p, t))} %`).join(", "); setText("vis-busy", `Our own work in the last 5 s: ${busy}.`);
 }
 
 // ---- the tab ---------------------------------------------------------------
@@ -158,14 +159,15 @@ function renderVision() {
 
   // --- the pictures
   const box = document.getElementById("vis-pics");
-  document.getElementById("vis-real").classList.toggle("hidden", !!demo); box.classList.toggle("hidden", !demo);
+  document.getElementById("vis-real").classList.toggle("hidden", !!demo); for (const c of box.querySelectorAll(".simonly")) c.classList.toggle("hidden", !demo);
+  if (inView(document.getElementById("vis-obst"))) visObst();
   if (demo && V && inView(box)) visPics(pi, V, X, v, live, on, o, F, g, s, sys);
 
   // --- the data path: twice a second, so that it can be read
   const flow = document.getElementById("vis-flow"); if (!inView(flow) || t - VIS.flowAt < 0.5) return; VIS.flowAt = t;
   if (!flow.firstChild) visFlow();
   const feats = demo ? pi.features : nav && nav.features, track = on && feats > 20, hz = Math.round(VIS.rate.length / 3), last = F[F.length - 1];
-  const video = demo ? on && !sim.opts.fail.link : S.camera && S.camera.status === "streaming", lv = !demo && S.camera ? S.camera.live : null, gLive = g.pic && t - g.at < 3, obs = fresh("OBS", 1.5) && detections.length, d0 = detections[0];
+  const video = demo ? on && !sim.opts.fail.link : S.camera && S.camera.status === "streaming", lv = !demo && S.camera ? S.camera.live : null, gLive = g.pic && t - g.at < 3, obs = obstOn() && detections.length, d0 = detections[0];
   const st = (a, b) => (a ? (b ? "on" : "wait") : "off"), recOn = on && (demo ? !!live : landing), air = !!(sys && sys.airborne);
 
   // --- the time every step takes and has. The way from the camera to an avoid
@@ -186,11 +188,13 @@ function renderVision() {
   T.fg = { ms: gap, due: 600 }; if (sys && !fresh("SYS", 3)) T.fg.miss = "nothing received";
   const wait = RWORK.since ? performance.now() - RWORK.since : 0, srch = wait > 4000 ? wait : RWORK.last && t - RWORK.last.at < 12 ? RWORK.last.ms : null;
   T.gnd = srch != null && srch / 4000 > g.ms / T.eg.due ? { ms: srch, due: 4000 } : { ms: gLive ? g.ms : null, due: T.eg.due };
-  T.det = { ms: obs ? VIS.obsAge : null, due: 6 / 7 * plan, none: demo ? "nothing seen" : "no detector" };
+  const oAge = obstKind() === "network" ? (OBST.last && t - OBST.last.at < 5 ? Math.max(OBST.age, 1000 * (t - OBST.last.at) - 500) : null) : obs ? VIS.obsAge : null;
+  T.det = { ms: oAge, due: 6 / 7 * plan, none: OBST.state === "loading" ? "network loading" : "no picture yet" };
+  T.fd = { ms: gap, due: 400 }; T.dp = { ms: 0.1, due: 200 }; T.plan = { ms: VIS.plan || null, due: 200 };
   T.df = { ms: demo ? sim.opts.linkDelayMs : null, due: plan / 7 };
   T.show = { ms: demo ? VIS.draw : H264VIEW.ms, due: 50, none: "by the browser" };
   if (!on) for (const k of ["cv", "cr", "ce", "vr", "vf", "rf", "iv", "vio", "rec", "enc"]) delete T[k];
-  if (!video) for (const k of ["eg", "show", "det"]) delete T[k];
+  if (!video) for (const k of ["eg", "show", "det", "dp", "plan", "fd"]) delete T[k];
   visHolds(T, t);
   const where = (P0, none) => { const w = P0.way(P0.cur); return "ground station " + (w ? w.proc : none); };
 
@@ -202,11 +206,22 @@ function renderVision() {
   visBox("fc", st(sys && sys.armed, true), landing && rwy ? `${vf(rwy.togo, 0)} m to go, ${vSide(rwy.off)}` : sys ? (PHASES[sys.phase] || [sys.phase])[0] : "—", landing ? "steers by the runway" : sys && sys.armed ? "steers by the tracking" : "", T.fc);
   const queue = s && s.pics.length > 3 ? `${s.pics.length} pictures wait for telemetry` : "";
   visBox("gnd", st(video, gLive), gLive && s ? (rwyText(s, s.runway())[0] || "").replace(/ \(.*/, "").slice(0, 30) : "waiting for pictures", queue || (T.gnd.due === 4000 ? "searching the ground" : gLive ? "adding pictures to its map" : ""), T.gnd, T.gnd.due === 4000 ? where(RWORK.place, "CPU") : "ground station CPU");
-  visBox("det", st(video, true), obs ? `${d0.cls}, ${vf(d0.dist_m, 0)} m, ${vf(Math.abs(d0.bearing), 0)}° ${d0.bearing > 0 ? "right" : "left"}` : "nothing in view", obs > 1 ? `and ${obs - 1} more` : "", T.det, demo ? "simulated" : "ground station");
+  visBox("det", st(video, true), obs ? `${d0.cls}, ${vf(d0.dist_m, 0)} m, ${vf(Math.abs(d0.bearing), 0)}° ${d0.bearing > 0 ? "right" : "left"}` : "nothing in view", [obs > 1 ? `and ${obs - 1} more` : "", OBST.rate.length && obstKind() === "network" ? `${(OBST.rate.length / 3).toFixed(1)} pictures/s` : ""].filter(Boolean).join(", "), T.det, obstKind() === "network" ? where(OBST.place, OBST.state === "loading" ? "(loading)" : "") : demo ? "simulated" : "elsewhere");
+  const pl = S.plans && S.plans[0]; visBox("plan", st(video, true), pl && pl.onCourse ? planText(pl).slice(0, 32) : "nothing in the way", AUTO.on ? "avoids by itself" : "the pilot decides", T.plan);
   visBox("show", st(video, true), video ? "" : "no video", "", T.show, demo ? "drawn by the simulator" : where(H264VIEW.place, "(browser's choice)"));
   visArrow("cv", on, T.cv, "grey, 20 a second"); visArrow("cr", recOn, T.cr, recOn && hz ? `grey ${hz}/s` : "grey"); visArrow("ce", video, T.ce); visArrow("vr", recOn, T.vr); visArrow("vf", track, T.vf); visArrow("rf", landing && last && live, T.rf); visArrow("iv", on, T.iv);
-  visArrow("ed", video, T.ed); visArrow("es", video); visArrow("eg", gLive, T.eg); visArrow("fg", !!sys, T.fg); visArrow("df", !!(obs && AUTO.on), T.df);
+  visArrow("ed", video, T.ed); visArrow("es", video); visArrow("eg", gLive, T.eg); visArrow("fg", !!sys, T.fg); visArrow("fd", !!sys && video, T.fd); visArrow("dp", !!obs, T.dp); visArrow("df", !!(obs && AUTO.on), T.df);
   visPlaces(video, demo);
+}
+// The network's answer over the picture it got (turned level), and what was made of it
+const VIS_COL = [null, null, [235, 90, 70], [60, 210, 90], [255, 214, 60], [200, 110, 255], [90, 220, 255], [235, 160, 90]];
+function visObst() {
+  const L = OBST.last, cv = document.getElementById("vis-obst"); if (!L || VIS.obstN === OBST.n || !OBST.shot || !OBST.y) { if (!L) setText("vis-obst-t", OBST.state === "failed" ? "The network could not start: " + esc(OBST.why.cpu || "") : "In flight only."); return; }
+  VIS.obstN = OBST.n; const c = cv.getContext("2d"), W = Obstacles.W, H = Obstacles.H, y = OBST.y, N = W * H; c.drawImage(OBST.shot, 0, 0, 512, 288);
+  const o = VIS.obstC || (VIS.obstC = Object.assign(document.createElement("canvas"), { width: W, height: H })), x = o.getContext("2d"), im = x.createImageData(W, H);
+  for (let i = 0; i < N; i++) { let b = 0; for (let g = 1; g < 8; g++) if (y[g * N + i] > y[b * N + i]) b = g; const k = VIS_COL[b]; if (k) { im.data.set(k, 4 * i); im.data[4 * i + 3] = 150; } }
+  x.putImageData(im, 0, 0); c.imageSmoothingEnabled = false; c.drawImage(o, 0, 0, 512, 288);
+  setText("vis-obst-t", `Turned level first. ${Object.entries({ building: 2, tree: 3, pole: 4, vehicle: 5, person: 6, fence: 7 }).map(([n, k]) => `<span style="color:rgb(${VIS_COL[k]})">■</span> ${n}`).join(" ")}. ${OBST.raw.length} in this picture, ${detections.length} followed that could be hit.`);
 }
 function visPics(pi, V, X, v, live, on, o, F, g, s, sys) {
   const cv = document.getElementById("vis-in"), hf = sim.camera().hfov;

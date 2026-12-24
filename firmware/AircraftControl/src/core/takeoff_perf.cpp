@@ -40,6 +40,12 @@ float stopDecel(const Params& p, float rho, float v, bool reverse, bool spoilers
   return (rev + drag + roll) / m;
 }
 
+float reverseFor(const Params& p, float rho, float v, float decel) {
+  const float rest = decel - stopDecel(p, rho, v, false, p.brake_spoiler_deg > 0.5f);
+  // Thrust goes with the square of the propeller's speed.
+  return minf(sqrtf(maxf(rest * p.mass_kg / (kReverseEff * maxf(p.static_thrust_n, 0.1f)), 0.0f)), p.brake_rev);
+}
+
 bool reverseBraking(const Params& p) { return p.esc_3d > 0.5f && p.brake_rev > 0.01f; }
 
 // Largest speed V (on the dv grid) with roll(V) + reaction + stop(V) <= runway.

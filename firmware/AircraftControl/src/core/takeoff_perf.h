@@ -49,6 +49,10 @@ TakeoffSpeeds computeTakeoffSpeeds(const Params& p, float rho,
 float groundAccel(const Params& p, float rho, float v, float k);
 
 // Deceleration on the ground at speed v (positive), motor off or reversed.
+// Reverse throttle (0..1) for a wanted deceleration, on top of what drag,
+// wheels and spoilers do by themselves.
+float reverseFor(const Params& p, float rho, float v, float decel);
+
 float stopDecel(const Params& p, float rho, float v, bool reverse, bool spoilers);
 
 // True when the parameters allow reverse-thrust braking.

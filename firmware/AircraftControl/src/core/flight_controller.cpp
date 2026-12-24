@@ -176,6 +176,9 @@ void FlightController::setPhase(uint8_t phase) {
 #endif
     brakeActive_ = armed_ && !guess && (p_.brake_spoiler_deg > 0.5f || canReverse());
     if (brakeActive_ && canReverse()) emit(EV_BRAKE, brakeV_);
+    brakeRev_ = brakeWay_ = 0.0f;
+    brakeK_ = 0.8f;
+    brakeAbort_ = phase_ == FC_PHASE_TAKEOFF_ROLL;
   }
   phase_ = phase;
   phaseStartMs_ = nowMs_;
@@ -666,7 +669,7 @@ void FlightController::update(const FcSensorFrame& raw, uint32_t nowUs,
     e.spoiler = 1.0f;
     // taper the reverse thrust off as the plane slows, so it stops rather
     // than backing up while the propeller spins down
-    if (canReverse()) e.throttle = -p_.brake_rev * clampf((brakeV_ - 0.5f) / 2.0f, 0.0f, 1.0f);
+    if (canReverse()) e.throttle = -brakeRev_ * clampf((brakeV_ - brakeEnd()) / (brakeAbort_ ? 2.0f : 1.5f), 0.0f, 1.0f);
   }
   memset(&out, 0, sizeof(out));
   mix(p_, e, armed_, out);
@@ -994,6 +997,34 @@ float FlightController::touchdownGroundSpeed() const {
   const float va = airspeedHealthy_ ? airspeed_ : 1.1f * tk_.speeds.vs;
   const float head = headKnown_ ? maxf(headWind_ * cosf(wrapPi(att_.yaw() - headingRef_)), 0.0f) : 2.0f;
   return maxf(va - head, 0.0f);
+}
+
+// Ground speed at which the reverse thrust ends. Without the camera the speed is
+// a guess after a landing (the headwind is only assumed): it ends earlier then
+// and the plane rolls out, rather than being pushed backwards onto its nose.
+float FlightController::brakeEnd() const { return brakeVio_ || brakeAbort_ ? 0.5f : 2.2f; }
+
+// How hard to brake on the ground. A rejected take-off: fully, the runway left
+// is what V1 was computed with. A landing: evenly over the runway there is up to
+// brake_stop_frac of it, never softer than brake_mps2. Worked out again all the
+// time, so weak reverse thrust or a tailwind brings in more by itself.
+float FlightController::brakeWanted() const {
+  if (brakeAbort_ || p_.brake_mps2 < 0.05f) return 100.0f;
+#if FC_NAV
+  // Wind across: it turns the plane into itself while it rolls, off the side of
+  // a narrow runway. A short roll matters more there than a gentle one.
+  if (onSpot_ && absf(-nav_.out().wN * sinf(landHdg_) + nav_.out().wE * cosf(landHdg_)) > 1.2f) return 100.0f;
+#endif
+  float left = p_.brake_stop_frac * tk_.speeds.runwayLen - 3.0f - brakeWay_;  // place not known: touched down 3 m in
+#if FC_NAV
+  if (onSpot_) {
+    float x, y;
+    toRunway(&x, &y);
+    const float len = homeLength();
+    left = p_.brake_stop_frac * len - p_.tail_edge_m - x - minf(landBlind(), 0.35f * len);
+  }
+#endif
+  return maxf(p_.brake_mps2, brakeV_ * brakeV_ / (2.0f * maxf(left, 0.3f)));
 }
 
 float FlightController::runwayAccel() const {
@@ -2088,7 +2119,6 @@ float FlightController::landBlind() const {
 // Gusts scatter the touchdown: aim a little further in, so that the short ones
 // still reach the runway.
 float FlightController::landX() const {
-  const NavOutput& no = nav_.out();
   // No picture of the runway has corrected the position on this approach:
   // further in by most of what it may be off and a little more, up to a third of the
   // runway.
@@ -3534,7 +3564,21 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
         }
       }
 #endif
-      if (brakeActive_ && (brakeV_ < 0.5f || tp > 8.0f)) brakeActive_ = false;
+      brakeWay_ += brakeV_ * dt;
+      {
+        // Only as much reverse thrust as stopping in time takes, brought in over
+        // some tenths of a second: no jerk on the propeller, motor and gear.
+        const float a = brakeWanted();
+        const bool firm = a > 50.0f;
+        const float want = firm ? p_.brake_rev : minf(brakeK_ * reverseFor(p_, tk_.speeds.rho, brakeV_, a), p_.brake_rev);
+        // The propeller's reverse thrust is only roughly known: by how the
+        // plane slows down, more or less of it.
+        if (!firm && absf(want - brakeRev_) < 0.05f && brakeV_ > brakeEnd() + 1.5f)
+          brakeK_ = clampf(brakeK_ * (1.0f + 1.5f * dt * clampf((a + runwayAccel()) / a, -1.0f, 1.0f)), 0.4f, 2.0f);
+        const float rate = (brakeWanted() > 50.0f ? 5.0f : 1.5f) * dt;
+        brakeRev_ = clampf(want, brakeRev_ - 2.0f * rate, brakeRev_ + rate);
+      }
+      if (brakeActive_ && (brakeV_ < brakeEnd() || tp > 8.0f)) brakeActive_ = false;
       {
         // "Still": no rotation and no acceleration along the runway (the
         // gravity part of the pitch taken off: a tail dragger sitting on its

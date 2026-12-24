@@ -14,6 +14,7 @@ function rwySession() {
 // Every message in the order that matters: positions first, the phase last
 function rwyFeed(st) {
   const s = rwySession(); if (!s) return;
+  if (OBST.poses) for (const k of ["ATT", "ALT", "NAV"]) for (const d of (st.recent && st.recent[k]) || (st.msgs && st.msgs[k] ? [st.msgs[k]] : [])) OBST.poses.add(k, d);
   for (const k of ["ATT", "NAV", "ALT", "LNK", "RWY", "SYS"]) {
     const list = (st.recent && st.recent[k]) || (st.msgs && st.msgs[k] ? [st.msgs[k]] : []);
     for (const d of list) { const p = RWY.lastT[k]; if (p != null && d.t_ms <= p && d.t_ms > p - 5000) continue; RWY.lastT[k] = d.t_ms; s.telemetry(k, d); }

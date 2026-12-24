@@ -281,7 +281,7 @@
         <div class="note" id="cam-info">—</div>
       </div>
       <div class="card"><h3>Obstacles & avoidance <span class="tag" id="obs-tag">—</span></h3>
-        <p class="note">A vision detector (on this computer or on the plane) reports each object: bearing, distance, how tall and how wide it looks (OBS message). For every one ahead the planner flies the plane's options forward in time — keep going, climb, turn left, turn right — with its real climb and turn performance and the detection + link delay, and shows the time to impact and the time to spare. The actions are the flight controller's own <b>avoid</b> command.</p>
+        <p class="note">A neural network on this computer looks at the camera picture for trees, buildings, poles, vehicles, people and fences. For every one ahead the planner flies the plane's options forward in time — keep going, climb, turn left, turn right — with its real climb and turn performance and the detection + link delay, and shows the time to impact and the time to spare. The actions are the flight controller's own <b>avoid</b> command.</p>
         <div class="row" style="margin:6px 0"><button id="av-climb">Avoid: climb</button><button id="av-left">Avoid: left</button><button id="av-right">Avoid: right</button>
           <label class="chk"><input type="checkbox" id="av-auto"> Automatic avoidance</label></div>
         <div class="obsbox"><table class="t" id="obs-table"></table></div>
@@ -289,11 +289,12 @@
         <p class="note" id="plan-note" style="min-height:3em"></p>
       </div>
       <div class="span-all vispics" id="vis-pics">
-        <div class="card"><h3>What the Pi compares</h3><canvas id="vis-in" class="wide"></canvas><p class="note two" id="vis-in-t">Arm to switch the camera on.</p></div>
-        <div class="card"><h3>The runway it learned, from above</h3><canvas id="vis-map" class="map"></canvas><p class="note two">Green: the runway. Blue: where the plane was in each picture. Orange: the plane now.</p></div>
-        <div class="card"><h3>Its last answers</h3><table class="t" id="vis-fix"></table><p class="note">Along / across the runway. The true error is known in the simulator only.</p></div>
-        <div class="card"><h3>What the ground station sees</h3><canvas id="vis-g-in" class="wide"></canvas></div>
-        <div class="card"><h3>Its map of the ground, from above</h3><canvas id="vis-g-map" class="sq"></canvas></div>
+        <div class="card"><h3>What the obstacle network sees</h3><canvas id="vis-obst" class="wide" width="512" height="288"></canvas><p class="note two" id="vis-obst-t">In flight only.</p></div>
+        <div class="card simonly"><h3>What the Pi compares</h3><canvas id="vis-in" class="wide"></canvas><p class="note two" id="vis-in-t">Arm to switch the camera on.</p></div>
+        <div class="card simonly"><h3>The runway it learned, from above</h3><canvas id="vis-map" class="map"></canvas><p class="note two">Green: the runway. Blue: where the plane was in each picture. Orange: the plane now.</p></div>
+        <div class="card simonly"><h3>Its last answers</h3><table class="t" id="vis-fix"></table><p class="note">Along / across the runway. The true error is known in the simulator only.</p></div>
+        <div class="card simonly"><h3>What the ground station sees</h3><canvas id="vis-g-in" class="wide"></canvas></div>
+        <div class="card simonly"><h3>Its map of the ground, from above</h3><canvas id="vis-g-map" class="sq"></canvas></div>
       </div>
       <div class="card span-all"><h3>Vision pipeline</h3>
         <p class="visholds" id="vis-holds"></p>
@@ -422,6 +423,8 @@
 <script src="static/runway.js"></script>
 <script src="static/placer.js"></script>
 <script src="static/runwaywork.js"></script>
+<script src="static/obstacles.js"></script>
+<script src="static/obstaclework.js"></script>
 <script src="static/runwaypanel.js"></script>
 <script src="static/glidepanel.js"></script>
 <script src="static/visionpanel.js"></script>

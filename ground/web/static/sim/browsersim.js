@@ -669,9 +669,9 @@ class BrowserSim {
         this.last.esc = t;
         this._send(P.frame("ESC", T, Math.round(ac.aero.rpm), ac.current.toFixed(1), (25 + ac.current * 1.5).toFixed(0), ac.battV.toFixed(2)));
       }
-      // Simulated detector on the camera picture: what a vision model would
+      // Without the page's neural network (ownObs false: it has it): what a vision model would
       // report (angles are exact; distance has the error a single camera has).
-      if (o.detector && t - this.last.obs >= 0.2) {
+      if (o.detector && o.ownObs !== false && t - this.last.obs >= 0.2) {
         this.last.obs = t;
         const [, pitch, yaw] = ac.euler(), hgt = -ac.pos[2];
         const vfov = 2 * Math.atan(Math.tan(CAM.hfov / 2 * D2R) / CAM.aspect) / D2R;

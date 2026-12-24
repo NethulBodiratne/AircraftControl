@@ -72,7 +72,7 @@ Weigh the finished plane, run the thrust test, enter `mass_kg` and
 `static_thrust_n`, and the plane works out its own shortest runway; so it does
 when the XFLR5 data changes `cl_max` or `cd0`. This is for take-off with no
 wind. The landing needs less, **if** the motor controller can reverse
-(`esc_3d 1`): 4–8 m of roll in the simulator. Without reverse thrust it rolls
+(`esc_3d 1`): 11–15 m of roll in the simulator after a landing. Without reverse thrust it rolls
 40–55 m on asphalt and a runway of this length is far too short.
 
 ### The take-off roll
@@ -106,8 +106,16 @@ The wheels have no brakes. Two things slow the plane on a rejected take-off
 and after every landing (phase ROLLOUT):
 
 * **Reverse thrust** (`esc_3d 1`, needs a bidirectional ESC - see
-  [wiring.md](wiring.md)): the motor runs backwards at `brake_rev` (1.0) of
-  full throttle, tapering off as the ground speed falls. It stops at 0.5 m/s (ground
+  [wiring.md](wiring.md)): the motor runs backwards. **After a landing only as hard as needed**: an
+  even deceleration that stops the plane within `brake_stop_frac` (0.8) of the
+  runway, never softer than `brake_mps2` (1.5 m/s²), brought in over about half a
+  second and corrected by how the plane really slows down. On a 20 m runway the
+  throttle peaks at 63-75 % instead of 100 %, the motor does about 60 % less work and the
+  plane slows with at most 3.5 instead of 5 m/s². On a longer runway it is gentler still.
+  Full (`brake_rev`, 1.0) on a rejected take-off, with more than 1.2 m/s of wind across
+  (a long roll would drift off the side), when the runway is too short, or always with
+  `brake_mps2 0`. It stops at 0.5 m/s (2.2 m/s without the
+  camera, when the speed after a landing is only a guess: the rest is rolled out) (ground
   speed integrated from the accelerometer), when the gyro and the
   along-runway acceleration have been still for 0.5 s (event "braking
   stopped: the plane is still"), or after 8 s - so the plane never backs up.
@@ -232,9 +240,8 @@ computer *noticed* the touchdown, about 1.5 m after the wheels first touched. By
 that measure the landings looked fine while most were in front of the edge.)
 
 Touchdown speed about 8.4 m/s, sink 0.5 m/s (worst 0.8). With reverse thrust the
-plane then stops in 4–9 m, at most 10 m from the edge in still air and 17 m when
-landing with a 3 m/s wind on the nose turned round (from the far end): before the
-far end of a 20 m runway in every flight. **Without reverse thrust (`esc_3d 0`) it
+plane then stops at most 15.5 m from the edge of a 20 m runway (80 landings in five
+kinds of wind, none short): before the far end in every flight. **Without reverse thrust (`esc_3d 0`) it
 rolls 40 m and more** on asphalt. In 2 m/s across, about half the flights end with
 a wheel beside the 3 m wide path, up to 1 m; take a wider runway or a calmer day.
 

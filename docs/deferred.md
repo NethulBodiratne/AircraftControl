@@ -3,12 +3,11 @@
 Work that was planned and agreed, then deliberately put off, with the
 decisions already made so nothing has to be asked again. Newest first.
 
-## Obstacle detector
+## Obstacle detector: what is left
 
-The detections come from the simulator only; there is no neural network yet. When
-it is written it goes into `placer.js` with one way per processor the computer has
-(NPU, GPU, CPU), so that it runs where it is quickest under the load of the moment.
-Its share of the avoidance delay is in ground-station.md, "Time limits".
+The network runs ([obstacle-detection.md](obstacle-detection.md)). Left: training it
+with pictures from this plane; trying it on a real GPU and NPU; rising ground;
+wires and thin poles.
 
 ## Runway recognition: what is left
 

@@ -135,6 +135,7 @@ waiting for it amber, and the line above names both (kept for 3 s, to be readabl
 | Telemetry | longest gap between attitudes | 600 ms: beyond it a picture cannot be placed and is thrown away |
 | Runway finder | adding a picture; the search | the next picture (0.3 s); the next search (4 s) |
 | Obstacle detector | picture to answer | 6/7, all from the camera on (300 ms) |
+| Avoidance planner | working out the escapes | 200 ms |
 | Avoid command | simulator only | 1/7 (50 ms) |
 | Live picture | decoding one picture | 50 ms |
 
@@ -161,9 +162,10 @@ quickest one at the moment gets the next job:
 | Adding pictures to the ground map | the page (under 1 ms a picture; sending it elsewhere would cost more) |
 | Live picture, H.264 | the video chip or the CPU (WebCodecs); changes at a key frame |
 | Live picture, MJPEG | the browser decides and does not say |
-| Obstacle detector | not written yet; to be added to the same chooser with an NPU, GPU and CPU way |
+| Obstacle detector | NPU (WebNN), GPU (WebGPU) or CPU. Each has its own worker and is timed before the flight, so that a slow or failing one never stops the others |
 
-An NPU does neural networks only, so it is of use to the obstacle detector alone.
+On the CPU the network uses several cores when the page comes from `gcs.py` (up to half
+of them, at most 4), one on the hosted page. An NPU does neural networks only, so it is of use to the obstacle detector alone.
 
 ## Warnings
 
@@ -520,7 +522,9 @@ planner assumes 0.35 s (Settings → *planner latency*) to keep a margin.
 
 ### Obstacle avoidance
 
-Detections (`OBS`: class, bearing, elevation, top, width, distance) are
+Obstacles come from the neural network on this computer
+([obstacle-detection.md](obstacle-detection.md); Settings -> *Obstacle detector*), or
+from another program as `OBS` messages (class, bearing, elevation, top, width, distance). They are
 turned into an avoidance plan on the ground station (`static/planner.js`),
 shown under **Camera → Obstacles & avoidance**:
 

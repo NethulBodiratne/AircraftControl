@@ -84,6 +84,7 @@ DEFAULT_SETTINGS = {
     "map_ring_fit": True,
     "map_bearing": True,
     # Landing on the original runway (runwaypanel.js)
+    "obst_detector": "network",
     "land_place": "takeoff",
     "land_confirm": True,
     "runway_video": True,
@@ -1075,8 +1076,20 @@ def static_version():
     return "%x" % int(latest)
 
 
+# Lets the page use several CPU cores for its neural network (shared memory is
+# only given to pages that load nothing from elsewhere).
+SHARED_MEMORY = {"Cross-Origin-Opener-Policy": "same-origin",
+                 "Cross-Origin-Embedder-Policy": "require-corp"}
+
+
 def make_app(gcs):
     app = web.Application()
+
+    async def shared_memory(_req, resp):     # the workers' scripts need them too
+        for k, v in SHARED_MEMORY.items():
+            resp.headers.setdefault(k, v)
+
+    app.on_response_prepare.append(shared_memory)
 
     async def index(_req):
         # Tell the page a backend is here (opened elsewhere it runs the

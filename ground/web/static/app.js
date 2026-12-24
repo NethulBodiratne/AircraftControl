@@ -58,7 +58,7 @@ const DEFAULT_SETTINGS = {
   stall_speed: 7.4, vne: 25, bank_limit: 45, g_limit: 3.0, max_alt_m: 120, sink_limit: 3.0, callouts: true,
   camera_hfov: 90, plan_latency_s: 0.35, plan_climb_rate: 2.4, plan_margin_h: 6, plan_margin_v: 4,
   map_rings: 10, map_rings_rejected: false, map_ring_fit: true, map_bearing: true,
-  land_place: "takeoff", land_confirm: true, runway_video: true, camera_delay_s: 0.15,
+  land_place: "takeoff", land_confirm: true, runway_video: true, camera_delay_s: 0.15, obst_detector: "network",
 };
 const SETTING_INFO = {
   battery_cells: ["Battery cells (S)", "3 for a 3S LiPo (11.1 V nominal)"],
@@ -89,6 +89,7 @@ const SETTING_INFO = {
   land_confirm: ["Ask before landing on the original runway", "off: the plane lands there by itself once the video has recognised it; known only from the dongle, it always asks"],
   runway_video: ["Look for the original runway in the video", ""],
   camera_delay_s: ["Camera picture delay (s)", "from the lens to this screen; pairs each picture with the plane's attitude at that moment"],
+  obst_detector: ["Obstacle detector", "the network runs on this computer: NPU, GPU or CPU, whichever is quickest at the moment"],
   map_rings: ["Range rings on the navigation map", "the latest ranges, each drawn round where the plane thought it was: FTM as a line, signal strength as a band"],
   map_rings_rejected: ["Show rejected ranges", "also draw the ranges the navigation rejected or did not use (red, dashed)"],
   map_ring_fit: ["Show where the FTM rings cross", "the ring fit while the ground station is being found: its point and error ellipse"],
@@ -96,6 +97,7 @@ const SETTING_INFO = {
 };
 const SETTING_CHOICES = {
   land_place: [["takeoff", "This flight's take-off point"], ["original", "The original runway (first take-off of the session)"]],
+  obst_detector: [["network", "Neural network on this computer"], ["ideal", "Simulator's own list (simulator only)"], ["off", "Off"]],
   camera_source: [["url", "MJPEG stream from a URL (ESP32-CAM, picamera2)"], ["pi", "Pi program live video (H.264 or MJPEG, UDP or TCP)"]],
 };
 // Resting LiPo voltage per cell vs. charge (%), approximate.
@@ -1219,7 +1221,7 @@ function renderTakeoff() {
   const p = (n) => paramValue(n);
   setText("tko-ac", kv([["Mass", fmtP(p("mass_kg"), 3, " kg")], ["Wing area", fmtP(p("wing_area_m2"), 3, " m²")], ["CL max", fmtP(p("cl_max"), 2, "")],
     ["Static thrust", fmtP(p("static_thrust_n"), 1, " N")],
-    ["Braking", p("esc_3d") > 0.5 ? `reverse thrust ${Math.round(p("brake_rev") * 100)} %` + (p("brake_spoiler_deg") > 0.5 ? " + spoilers" : "") : (p("brake_spoiler_deg") > 0.5 ? "spoilers only (normal ESC)" : "none")], ["Tail wheel", p("tail_dragger") == null ? "—" : (p("tail_dragger") > 0.5 ? "yes" : "no (nose wheel)")]]));
+    ["Braking", p("esc_3d") > 0.5 ? (p("brake_mps2") > 0 ? `reverse thrust as needed, up to ${Math.round(p("brake_rev") * 100)} %` : `reverse thrust ${Math.round(p("brake_rev") * 100)} %`) + (p("brake_spoiler_deg") > 0.5 ? " + spoilers" : "") : (p("brake_spoiler_deg") > 0.5 ? "spoilers only (normal ESC)" : "none")], ["Tail wheel", p("tail_dragger") == null ? "—" : (p("tail_dragger") > 0.5 ? "yes" : "no (nose wheel)")]]));
   setText("gear-kv", kv([["Gear", GEAR_TXT[k.gear] || "?"], ["Servo position", k.gear_pos == null || k.gear_pos > 100 ? "no feedback (timed)" : `${k.gear_pos} % down`],
     ["Last touchdown", k.td_vz ? `${fmt(-k.td_vz, 2)} m/s sink` : "—"]]));
   const len = $("#rwy-len"); if (len && document.activeElement !== len && !len.dataset.touched) len.value = k.runway;
@@ -1371,7 +1373,9 @@ function updateTrack() {
 // ---- obstacle detections ---------------------------------------------------
 const detections = [];
 function updateDetections() {
-  const o = fresh("OBS", 1.5) ? msg("OBS") : null;
+  const mine = obstDetections();                         // this computer's own detector (obstaclework.js)
+  if (mine) { detections.length = 0; detections.push(...mine); VIS.obsAge = OBST.age; return; }
+  const o = fresh("OBS", 1.5) ? msg("OBS") : null;       // or one elsewhere that sends OBS messages
   const t = now();
   if (o && !detections.some((d) => d.t_ms === o.t_ms && d.cls === o.cls && d.bearing === o.bearing)) { detections.push({ ...o, seen: t }); VIS.obsAge = Math.max(0, planeClock() - o.t_ms); }   // camera to answer
   // keep only the latest batch (one detection per object), dropping old frames
@@ -1381,9 +1385,9 @@ function updateDetections() {
   }
 }
 function renderObs() {
-  const plans = currentPlans();
-  S.plans = plans;
-  setTag("obs-tag", fresh("OBS", 5) ? "detector active" : "no detector", fresh("OBS", 5) ? "ok" : "");
+  const t0 = performance.now(), plans = currentPlans(); VIS.plan = 0.8 * (VIS.plan || 0) + 0.2 * (performance.now() - t0);
+  S.plans = plans; const on = obstOn(), kind = obstKind();
+  setTag("obs-tag", on ? (kind === "network" ? "neural network" : S.demo ? "simulator's own list" : "OBS messages") : kind === "off" ? "switched off" : { loading: "network loading", failed: "network failed" }[OBST.state] || "in flight only", on ? "ok" : OBST.state === "failed" && kind === "network" ? "warn" : "");
   setText("obs-table", `<tr><th>Object</th><th>Distance</th><th>Bearing</th><th>Top vs plane</th><th>Impact in</th><th>Plan</th></tr>` + (plans.length ? plans.map((p) => {
     const d = p.det, cls = p.urgency === "critical" || p.urgency === "now" ? "crit" : p.onCourse ? "warn" : "muted";
     return `<tr><td>${esc(d.cls)} <span class="muted">${(d.conf * 100).toFixed(0)}%</span></td><td class="num">${d.dist_m.toFixed(0)} m</td>
@@ -1728,9 +1732,16 @@ function drawSimWorld(ctx, w, h, f, P) {
   }
   list.sort((a, b) => b[0] - a[0]); for (const x of list) x[1]();
 }
+// The bare picture (what the obstacle network gets) and the one shown
 function drawDemoCamera(cv) {
+  if (!sim) return; const ctx = cv.getContext("2d"), w = cv.width, h = cv.height, tr = sim.truth(); drawSimPicture(cv);
+  drawDetections(ctx, w, h);
+  ctx.fillStyle = "rgba(0,0,0,.5)"; ctx.fillRect(0, h - 18, w, 18);
+  ctx.fillStyle = "#fff"; ctx.font = "11px monospace";
+  ctx.fillText(`SIM CAMERA ${sim.camera().hfov}° wide  alt ${tr.agl.toFixed(1)} m  ${tr.V.toFixed(1)} m/s`, 6, h - 5);
+}
+function drawSimPicture(cv) {
   const ctx = cv.getContext("2d"), w = cv.width, h = cv.height;
-  if (!sim) return;
   const D2R = Math.PI / 180, tr = sim.truth(), cam = sim.camera(), q = sim.ac.q, pos = camAt();
   const f = (w / 2) / Math.tan(cam.hfov / 2 * D2R);
   const P = (n, e, d) => {
@@ -1745,10 +1756,6 @@ function drawDemoCamera(cv) {
   ctx.fillStyle = gr; ctx.fillRect(-w * 2, 0, w * 4, h * 3);
   ctx.restore();
   drawSimWorld(ctx, w, h, f, P);
-  drawDetections(ctx, w, h);
-  ctx.fillStyle = "rgba(0,0,0,.5)"; ctx.fillRect(0, h - 18, w, 18);
-  ctx.fillStyle = "#fff"; ctx.font = "11px monospace";
-  ctx.fillText(`SIM CAMERA ${cam.hfov}° wide  alt ${tr.agl.toFixed(1)} m  ${tr.V.toFixed(1)} m/s`, 6, h - 5);
 }
 function cameraAction(action) {
   if (S.demo) {
@@ -2104,7 +2111,7 @@ let frames = 0;
 function frame() {
   if (S.demo) cmdRetry();
   try {
-    updateTrack(); updateDetections(); navUpdate(); rwyUpdate(); fieldTick();
+    updateTrack(); obstStep(); updateDetections(); navUpdate(); rwyUpdate(); fieldTick();
     renderTop(); renderWarnings(); renderCamera(); renderSimPanel();
     if (S.mode === "dev" && curTab === "calibration") renderCalibration();
     if (S.mode === "dev" && curTab === "deadreckon") renderDeadReckoning();

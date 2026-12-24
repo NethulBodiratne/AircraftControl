@@ -163,7 +163,9 @@
   X(gear_fb_down, 0.0f, 0.0f, 4095.0f, "retractable gear: servo feedback reading with the gear down") \
   /* ---- Braking on the ground: reverse thrust and spoilers ---- */ \
   X(esc_3d, 0.0f, 0.0f, 1.0f, "1 = bidirectional (3D) ESC: centre pulse = stop, below = reverse") \
-  X(brake_rev, 1.0f, 0.0f, 1.0f, "reverse throttle used to brake on the ground (needs esc_3d)") \
+  X(brake_rev, 1.0f, 0.0f, 1.0f, "most reverse throttle used to brake on the ground (needs esc_3d)") \
+  X(brake_mps2, 1.5f, 0.0f, 10.0f, "braking after a landing, m/s2: no harder than this unless the runway needs it (0 = always full)") \
+  X(brake_stop_frac, 0.8f, 0.3f, 0.95f, "after a landing, stop within this part of the runway") \
   X(brake_spoiler_deg, 30.0f, 0.0f, 30.0f, "both ailerons up while braking: dumps lift, adds drag") \
   X(tail_dragger, 1.0f, 0.0f, 1.0f, "1 = tail wheel (mains ahead of the CG), 0 = nose wheel") \
   X(flare_tau_s, 0.9f, 0.2f, 3.0f, "flare: sink rate = height / tau (exponential flare)") \

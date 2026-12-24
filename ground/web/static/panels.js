@@ -36,7 +36,7 @@ const SIMFIELDS = [
     ["tailWheel", "Real plane: tail wheel and retractable mains (off: the stand-in's fixed nose-wheel gear; applies on the runway)", "check"]]],
   ["Sensors fitted", [
     ["fitAirspeed", "Airspeed (differential sensor)", "check"], ["fitPitotBaro", "Pitot barometer", "check"], ["fitImu2", "Backup IMU", "check"], ["fitMags", "Two compasses", "check"], ["fitCurrent", "Current sensor", "check"], ["fitRange", "Rangefinder", "check"], ["rangeType", "Rangefinder type", "select", ["tfluna", "vl53l1x"], ["TF-Luna lidar (8 m)", "VL53L1X ToF (1.3 m in sun)"]], ["fitGps", "GPS (not in v1)", "check"],
-    ["fitEsc", "ESC telemetry (RPM)", "check"], ["detector", "Camera + obstacle detector", "check"],
+    ["fitEsc", "ESC telemetry (RPM)", "check"], ["detector", "Camera picture for the obstacle detector", "check"],
     ["fitPi", "Pi + camera running VIO (camera navigation)", "check"], ["piSlow", "The Pi is this many times slower", "range", 1, 4, 0.5], ["fitDongle", "Ground dongle: radio link tiers, long range, FTM ranging", "check"],
     ["rssiP0", "Dongle signal at 1 m (dBm; −30 ≈ link to 300 m, −40 ≈ 110 m)", "range", -50, -20, 1], ["ftmRange", "FTM works out to (m)", "range", 30, 300, 10],
     ["dongleN", "Dongle really at: m north of take-off (not told to the plane)", "range", -150, 150, 5], ["dongleE", "… m east of take-off", "range", -150, 150, 5],
