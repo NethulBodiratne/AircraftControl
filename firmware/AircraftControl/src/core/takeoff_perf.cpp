@@ -43,7 +43,7 @@ float stopDecel(const Params& p, float rho, float v, bool reverse, bool spoilers
 bool reverseBraking(const Params& p) { return p.esc_3d > 0.5f && p.brake_rev > 0.01f; }
 
 // Largest speed V (on the dv grid) with roll(V) + reaction + stop(V) <= runway.
-static float findV1(const Params& p, float rho, const float* sAt, int n, float dv,
+static float findV1(const Params& p, float rho, float runway, const float* sAt, int n, float dv,
                     bool reverse, bool spoilers, float* stopOut) {
   float v1 = 0.0f;
   if (stopOut) *stopOut = 0.0f;
@@ -58,7 +58,7 @@ static float findV1(const Params& p, float rho, const float* sAt, int n, float d
       const float vv = (j + 0.5f) * dd;
       stop += vv * dd / maxf(stopDecel(p, rho, vv, reverse, spoilers), 0.05f);
     }
-    if (sAt[i] + stop > p.runway_length_m) break;
+    if (sAt[i] + stop > runway) break;
     v1 = v;
     if (stopOut) *stopOut = stop;
   }
@@ -96,7 +96,9 @@ TakeoffSpeeds computeTakeoffSpeeds(const Params& p, float rho, float accelScale)
   }
   t.distVr = canReach ? s : 1e6f;
   t.distRequired = canReach ? s + t.vr * kRotationS : 1e6f;
-  t.runwayOk = canReach && t.distRequired <= p.runway_length_m;
+  t.runwayMin = canReach ? t.distRequired * (1.0f + p.runway_margin) : 1e6f;
+  t.runwayLen = p.runway_length_m > 0.5f ? p.runway_length_m : minf(t.runwayMin, 1000.0f);
+  t.runwayOk = canReach && t.runwayMin <= t.runwayLen;
 
   // V1: largest speed where roll(V) + reaction + stop(V) fits the runway,
   // braking with whatever the aircraft has (reverse thrust, spoilers).
@@ -104,9 +106,9 @@ TakeoffSpeeds computeTakeoffSpeeds(const Params& p, float rho, float accelScale)
   t.v1Coast = 0.0f;
   t.distStopV1 = 0.0f;
   if (canReach) {
-    t.v1 = findV1(p, rho, sAt, n, dv, reverseBraking(p), p.brake_spoiler_deg > 0.5f,
+    t.v1 = findV1(p, rho, t.runwayLen, sAt, n, dv, reverseBraking(p), p.brake_spoiler_deg > 0.5f,
                   &t.distStopV1);
-    t.v1Coast = findV1(p, rho, sAt, n, dv, false, false, nullptr);
+    t.v1Coast = findV1(p, rho, t.runwayLen, sAt, n, dv, false, false, nullptr);
   }
   return t;
 }

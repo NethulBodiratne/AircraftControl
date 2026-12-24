@@ -91,6 +91,11 @@
   X(ref_pitch_eff, 2.7f, 0.1f, 50.0f, "pitch rate per effort the gains suit") \
   /* ---- Landing ---- */                                                    \
   X(land_at, 1.0f, 0.0f, 2.0f, "land: 0 on headings and timers, 1 at this flight's take-off point, 2 on the runway the ground station names") \
+  X(land_aim_m, 1.2f, 0.0f, 20.0f, "touchdown aimed this far past the runway's first edge, m (a little more in wind)") \
+  X(tail_edge_m, 0.65f, 0.0f, 5.0f, "main wheels to the runway's first edge when lined up for take-off, m (tail wheel on the edge)") \
+  X(land_vtd, 1.06f, 1.0f, 1.5f, "airspeed aimed at for touchdown, x stall speed") \
+  X(land_vapp, 1.2f, 1.1f, 2.0f, "airspeed on the final approach, x stall speed") \
+  X(runway_margin, 0.25f, 0.0f, 2.0f, "runway wanted beyond the take-off distance, as a fraction of it") \
   X(land_slope, 0.08f, 0.03f, 0.2f, "glide path to the runway, m down per m (guided landing)") \
   X(approach_sink_mps, 0.8f, 0.2f, 3.0f, "descent rate on approach")          \
   X(approach_pitch_deg, -1.0f, -8.0f, 5.0f, "pitch held while descending")   \
@@ -135,7 +140,7 @@
   X(fbw_expo, 0.3f, 0.0f, 0.9f, "stick expo: softer around the centre") \
   /* ---- Take-off performance: V1, VR, V2 ---- */ \
   X(vspeeds_auto, 1.0f, 0.0f, 1.0f, "1 = compute V1/VR/V2 from the runway and aircraft data") \
-  X(runway_length_m, 10.0f, 2.0f, 1000.0f, "usable runway length") \
+  X(runway_length_m, 0.0f, 0.0f, 1000.0f, "usable runway length; 0 = not known: the shortest this plane may use (take-off distance + runway_margin)") \
   X(runway_mu, 0.05f, 0.01f, 0.4f, "rolling resistance: 0.03 smooth, 0.05 hard, 0.1 short grass") \
   X(mass_kg, 0.81f, 0.1f, 20.0f, "take-off mass") \
   X(wing_area_m2, 0.29f, 0.02f, 5.0f, "wing area") \
@@ -156,8 +161,8 @@
   X(gear_fb_down, 0.0f, 0.0f, 4095.0f, "retractable gear: servo feedback reading with the gear down") \
   /* ---- Braking on the ground: reverse thrust and spoilers ---- */ \
   X(esc_3d, 0.0f, 0.0f, 1.0f, "1 = bidirectional (3D) ESC: centre pulse = stop, below = reverse") \
-  X(brake_rev, 0.6f, 0.0f, 1.0f, "reverse throttle used to brake on the ground (needs esc_3d)") \
-  X(brake_spoiler_deg, 15.0f, 0.0f, 30.0f, "both ailerons up while braking: dumps lift, adds drag") \
+  X(brake_rev, 1.0f, 0.0f, 1.0f, "reverse throttle used to brake on the ground (needs esc_3d)") \
+  X(brake_spoiler_deg, 30.0f, 0.0f, 30.0f, "both ailerons up while braking: dumps lift, adds drag") \
   X(tail_dragger, 1.0f, 0.0f, 1.0f, "1 = tail wheel (mains ahead of the CG), 0 = nose wheel") \
   X(flare_tau_s, 0.9f, 0.2f, 3.0f, "flare: sink rate = height / tau (exponential flare)") \
   X(baro_flare_sink_mps, 0.45f, 0.2f, 1.0f, "flare on the barometer only (no rangefinder): never sink slower than this") \

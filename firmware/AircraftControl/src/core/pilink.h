@@ -123,8 +123,10 @@ struct Health {
   uint8_t blade_pct;    // share of the image masked as propeller blades
   uint8_t recording;    // 1 = dataset/video recording on
   uint8_t throttled;    // Pi firmware throttle flags (under-voltage etc.)
-  uint8_t mode;         // bits 0-3: 0 light, 1 medium; HEALTH_MODE_* flags
+  uint8_t mode;         // bits 0-2: 0 light, 1 medium; HEALTH_MODE_* flags
 };
+// The runway of this flight is learned well enough to be recognised (FIX).
+const uint8_t HEALTH_MODE_RUNWAY = 0x08;
 const uint8_t HEALTH_MODE_HOT = 0x10;  // Pi too hot: forced light, 15 fps
 // In VIO_RUN: camera frames arriving, clocks synchronised, VIO started with
 // its calibration, exposure settled. NOT "tracking": that needs motion.

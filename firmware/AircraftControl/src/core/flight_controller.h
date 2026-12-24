@@ -252,7 +252,23 @@ class FlightController {
   void runGuidedCircuit();
   void landTimed();
   bool finalGearCheck();
-  static const float kFloatS, kSlowS, kGlideFloatS;
+  static const float kSlowS, kGlideFloatS, kRoundS;
+  float landX() const;
+  void landShape(float* s1, float* len) const;
+  float landHeight(float d, float* slope) const;
+  float landDist(float h) const;
+  float landAirspeed() const;
+  bool flyFinal();
+  bool mayGoAround() const;
+  bool runwaySeen() const;
+  uint32_t lastFixMs_ = 0;        // last runway fix from the Pi
+  bool brakeVio_ = false, headKnown_ = false;
+  float headWind_ = 0.0f;         // measured in the take-off roll
+  float touchdownGroundSpeed() const;
+  float gustLp_ = 0.0f;
+  float landLow_ = 0.0f;          // m below the profile while still short of the edge
+  bool precise_ = false;          // final approach by position: pitch holds the height profile, power the speed
+  uint32_t landOffSinceMs_ = 0;
   bool guided_ = false;          // this landing is flown by position
   bool rwyKnown_ = false, rwyHere_ = false, rwyOk_ = false, rwyWait_ = false;
   float rwyDN_ = 0.0f, rwyDE_ = 0.0f, rwyHdg_ = 0.0f;
@@ -372,6 +388,7 @@ class FlightController {
   uint32_t gearCalMs_;
   float airDensity() const;
   uint32_t motorFailSinceMs_;  // high throttle with no current since
+  float rangeStuckAt_ = 0.0f;
   bool rangeRejected_ = false;   // rangefinder disagrees with the barometer
   uint32_t rangeAgreeSinceMs_ = 0;
   uint32_t brakeStillSinceMs_ = 0;

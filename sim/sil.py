@@ -63,7 +63,8 @@ AIRCRAFT = {
             # In flight (12-22 m/s) the JSBSim 8x6 fits 9.2 N falling to 0 at 50 m/s.
             "air_thrust_n": 9.2, "air_prop_speed_mps": 50.0,
             "range_dx_m": 0.144, "range_mount_m": 0.105, "main_half_track_m": 0.0955,
-            "runway_length_m": 25.0, "runway_mu": 0.05,
+            "runway_length_m": 0.0, "runway_mu": 0.05,   # the shortest allowed: take-off distance + 25 %
+            "esc_3d": 1,   # bidirectional ESC (docs/hardware.md)
         },
     },
     "trainer3d": {
@@ -513,6 +514,7 @@ def run(args):
     crashed = None
     touchdown_sink = None
     touch_ne = None
+    last_wow = -1e9
     max_alt = 0.0
     prev_wow = True
     disarmed_after_mission = False
@@ -736,10 +738,12 @@ def run(args):
                   for i, (_, ty) in enumerate(contacts) if ty == "BOGEY")
         if wow and not prev_wow:
             sink = -fdm["velocities/v-down-fps"] * FT
-            if touchdown_sink is None or t > 5:
+            if touchdown_sink is None or t - last_wow > 3.0:   # the first contact, not a skip after it
                 touchdown_sink, touch_ne = sink, tuple(true_ne)
             if sink < -args.max_sink and crashed is None:
                 crashed = f"hard landing {sink:.2f} m/s at t={t:.1f}"
+        if wow:
+            last_wow = t
         prev_wow = wow
         if crashed is None and out.armed and ac["prop_tip"] is not None \
                 and (abs(fdm["propulsion/engine/propeller-rpm"]) > 300 or rev_n > 0.2):
@@ -1006,8 +1010,11 @@ def build_parser():
                     help="simulate the Pi Zero running VIO (sim/vio_sim.py)")
     ap.add_argument("--vio-outage", type=float, default=15.0,
                     help="seconds VIO stays lost after --fail vio@T")
-    ap.add_argument("--vio-fix", action="store_true",
-                    help="the simulated Pi recognises the take-off area and sends position fixes")
+    ap.add_argument("--vio-fix", nargs="?", const="2", default=None, metavar="HZ[,HZ,HZ]",
+                    help="the simulated Pi recognises the runway on final: tries a second beyond 60 m, 20 m and closer")
+    ap.add_argument("--fix-err", type=float, default=1.0, help="with --vio-fix: 1 = 0.3 m close in, 1.1 m at 60 m")
+    ap.add_argument("--fix-miss", type=float, default=0.3, help="with --vio-fix: share of tries that find nothing")
+    ap.add_argument("--fix-lag", type=float, default=0.2, help="with --vio-fix: picture to fix, s")
     ap.add_argument("--vio-scale-err", type=float, default=0.03, help="1-sigma VIO scale error")
     ap.add_argument("--vio-yaw-drift", type=float, default=1.0, help="1-sigma VIO heading drift, deg/min")
     ap.add_argument("--vio-features", type=int, default=80, help="features tracked by the simulated VIO")

@@ -35,7 +35,9 @@ struct TakeoffSpeeds {
   float distStopV1;         // m to stop from V1 (incl. reaction)
   float v1Coast;            // m/s: V1 if it could only coast to a stop
   float rho;                // kg/m^3 used
-  bool runwayOk;            // distRequired <= runway length
+  float runwayMin;          // m: distRequired + runway_margin of it, the shortest runway allowed
+  float runwayLen;          // m used: runway_length_m, or runwayMin while that is 0
+  bool runwayOk;            // runwayMin <= runway length
 };
 
 // rho: air density (pass 1.225 if unknown). accelScale: measured / predicted

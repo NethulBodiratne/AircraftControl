@@ -823,7 +823,7 @@ void pollTelemetry() {
                          gFc.params().cruise_speed_mps);
       break;
     case tlm::MSG_TKO:
-      n = tlm::encodeTko(buf, sizeof(buf), s, gFc.takeoff(), gFc.params().runway_length_m,
+      n = tlm::encodeTko(buf, sizeof(buf), s, gFc.takeoff(), gFc.takeoff().speeds.runwayLen,
                          gFc.params().fbw_mode);
       break;
 #if FC_REDUNDANCY

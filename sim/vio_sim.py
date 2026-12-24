@@ -29,7 +29,11 @@ class SimPi:
         self.rate = 20.0
         self.lag = 0.06
         self.outage = args.vio_outage
-        self.fixes = args.vio_fix
+        f = [float(x) for x in str(args.vio_fix).split(",")] if args.vio_fix else None
+        self.fixes = (f * 3)[:3] if f else None
+        self.fix_err, self.fix_miss, self.fix_lag = args.fix_err, args.fix_miss, args.fix_lag
+        self.fix_bias = (rng.gauss(0.0, 0.25 * args.fix_err), rng.gauss(0.0, 0.25 * args.fix_err)) if f else (0, 0)
+        self.far = args.runway or 20.0
         self.a0 = rng.uniform(-math.pi, math.pi)          # V frame to NED
         self.s0 = 1.0 + rng.gauss(0.0, args.vio_scale_err)  # VIO scale error
         self.yaw_drift = math.radians(rng.gauss(0.0, args.vio_yaw_drift)) / 60.0  # rad/s
@@ -83,7 +87,8 @@ class SimPi:
             self.next_health = t + 1.0
             busy = req == VIO_RUN
             core.push_pi_health(cpu=(45 if quality else 30) if busy else 3, temp=58 if busy else 45,
-                                freq=700 if busy else 600, lag=55 if busy else 0, mode=quality | (0x20 if ready else 0))
+                                freq=700 if busy else 600, lag=55 if busy else 0, mode=quality | (0x20 if ready else 0) |
+                                (0x08 if self.fixes and self.moving_since and t - self.moving_since > 25 else 0))
         n, e, h, vn, ve, vd, psi = self._truth(fdm, true_ne, ac)
         if req != VIO_RUN:
             self.status = ST_OFF
@@ -138,14 +143,26 @@ class SimPi:
             feats = self.features if st in (ST_OK, ST_DEGRADED) else (0 if st == ST_LOST else 8)
             msg = ("vio", t_us, pos, vel, yaw, 1.0, 0.15, feats, st, self.seq)
             self.queue.append((t + self.lag, msg))
-            # Place recognition near the take-off point (optional).
-            if self.fixes and st == ST_OK and h > 3.0 and math.hypot(n, e) < 30.0 and t - self.last_fix > 5.0:
-                self.last_fix = t
+            # The Pi recognising the runway (pi/vio/src/runway_map.*), as a
+            # model: position fixes on final, as many a second as asked for
+            # far out (> 60 m), on final (> 20 m) and at the end, with the
+            # errors and misses given. Not before the plane has been round.
+            if self.fixes and st == ST_OK and h > 0.15:
                 rh = self.runway_psi
                 cr, sr = math.cos(rh), math.sin(rh)
-                fpos = (s * (cr * n + sr * e) + self.rng.gauss(0, 1.5),
-                        s * (-sr * n + cr * e) + self.rng.gauss(0, 1.5), 0.0)
-                self.queue.append((t + 0.3, ("fix", t_us, fpos, 2.0, self.seq)))
+                al, side = cr * n + sr * e, -sr * n + cr * e
+                hd = (psi - rh + math.pi) % (2 * math.pi) - math.pi
+                back = math.cos(hd) < 0          # landing the other way
+                out = max(al - self.far if back else -al, 0.0)
+                if out < 150 and abs(side) < 60 and abs(math.sin(hd)) < 0.55 and t - self.moving_since > 25:
+                    hz = self.fixes[0] if out > 60 else self.fixes[1] if out > 20 else self.fixes[2]
+                    if hz > 0 and t - self.last_fix >= 1.0 / hz - 0.02:
+                        self.last_fix = t
+                        sg = self.fix_err * (0.3 + out * out / 4500.0)
+                        if self.rng.random() > self.fix_miss:
+                            fpos = (s * (al + self.rng.gauss(0, sg) + self.fix_bias[0]),
+                                    s * (side + self.rng.gauss(0, 0.7 * sg) + self.fix_bias[1]), 0.0)
+                            self.queue.append((t + self.fix_lag, ("fix", t_us, fpos, max(0.5, 1.2 * sg), self.seq)))
         due = [m for m in self.queue if m[0] <= t]
         self.queue = [m for m in self.queue if m[0] > t]
         for _, m in due:
