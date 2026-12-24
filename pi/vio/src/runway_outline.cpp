@@ -116,8 +116,8 @@ bool RunwayMap::outline(float edge) {
   for (int part = 0; part < 5; ++part) {
   float bestStep = 0.0f;
   Outline o = {false, false, edge, 0, 0, 0, 0, 0, 0};
-  for (int k = -6; k <= 6; ++k) {
-    const float slope = 0.0175f * k;
+  for (int k = -12; k <= 12; ++k) {
+    const float slope = 0.0175f * k * (k > 6 || k < -6 ? 2.0f : 1.0f);  // to 6 deg by one, to 24 by two
     float prof[kY];
     float sum[kY + 1], sq[kY + 1];
     int cnt[kY + 1];
@@ -162,7 +162,7 @@ bool RunwayMap::outline(float edge) {
         const float a = (sum[r] - sum[l]) / na, b = (sum[r + 12] - sum[r] + sum[l] - sum[l - 12]) / nb;
         if (absf(a - b) < 0.10f * b) continue;                // looks like its surroundings
         const float va = (sq[r] - sq[l]) / na - a * a, vb = (sq[r + 12] - sq[r] + sq[l] - sq[l - 12]) / nb - b * b;
-        const float step = absf(a - b) / (sqrtf(maxf(va, 0.0f) + maxf(vb, 0.0f)) + 2.0f) * sqrtf(static_cast<float>(na < 24 ? na : 24)) * (1.0f - 0.04f * (k < 0 ? -k : k));
+        const float step = absf(a - b) / (sqrtf(maxf(va, 0.0f) + maxf(vb, 0.0f)) + 2.0f) * sqrtf(static_cast<float>(na < 24 ? na : 24)) * (1.0f - 0.03f * (k < 0 ? -k : k));
         if (step > bestStep) {
           bestStep = step;
           o.slope = slope;
@@ -229,7 +229,7 @@ bool RunwayMap::outline(float edge) {
   dbg[6] = det > 1.0f ? (n * sxc - sx * sc) / det : 0.0f;
   if (n > 3.5f && det > 1.0f) {
     const float slope = (n * sxc - sx * sc) / det;
-    if (absf(slope) < 0.12f) {
+    if (absf(slope) < 0.5f) {
       out_.slope = slope;
       out_.centre = (sc - slope * sx) / n;
       out_.half = sh / n;

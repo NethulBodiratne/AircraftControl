@@ -51,6 +51,7 @@ jobs:
           node tests/test_runway.js & runway=$!
           node tests/test_field.js
           node tests/test_browser_sim.js
+          node tests/test_landing.js
           wait $runway
 
   pi-vio:

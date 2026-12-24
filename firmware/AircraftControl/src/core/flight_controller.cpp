@@ -1185,7 +1185,8 @@ void FlightController::runSafetyChecks(const FcSensorFrame& s) {
       emit(EV_FLIGHT_TIME);
       missionTimeUp_ = true;
     }
-    if (ft > p_.max_flight_s + 60.0f && phase_ != FC_PHASE_EMERGENCY_LAND &&
+    // (Time enough for one more circuit.)
+    if (ft > p_.max_flight_s + 150.0f && phase_ != FC_PHASE_EMERGENCY_LAND &&
         phase_ != FC_PHASE_FLARE && phase_ != FC_PHASE_APPROACH &&
         phase_ != FC_PHASE_RECOVERY) {
       enterEmergencyLand();
@@ -2048,38 +2049,57 @@ void FlightController::toRunway(float* x, float* y) const {
 // where the main wheels stood at take-off, tail_edge_m past the edge.
 const float FlightController::kRoundS = 3.0f;
 
+// How far off the position may be when no picture of the runway has corrected it
+// on this approach.
+float FlightController::landBlind() const {
+  return lastFixMs_ != 0 && nowMs_ - lastFixMs_ < 20000 ? 0.0f : 0.7f * nav_.out().posSd;
+}
+
 // Gusts scatter the touchdown: aim a little further in, so that the short ones
 // still reach the runway.
 float FlightController::landX() const {
   const NavOutput& no = nav_.out();
-  return p_.land_aim_m + minf(0.3f * sqrtf(no.wN * no.wN + no.wE * no.wE), 1.5f) + clampf(12.0f * (gustLp_ - 0.10f), 0.0f, 2.5f) - p_.tail_edge_m;
+  // No picture of the runway has corrected the position on this approach:
+  // further in by most of what it may be off, up to a quarter of the runway.
+  return minf(landBlind(), 0.25f * homeLength()) + p_.land_aim_m + minf(0.3f * sqrtf(no.wN * no.wN + no.wE * no.wE), 1.5f) + clampf(12.0f * (gustLp_ - 0.10f), 0.0f, 2.5f) - p_.tail_edge_m;
+}
+
+// The glide path: little steeper than the plane sinks by itself at the approach
+// speed (the idling propeller brakes too), or it would only gain speed. From the drag
+// learned in this flight (cd0_air until then), its weight and span; land_slope
+// at most.
+void FlightController::planSlope() {
+  const NavOutput& no = nav_.out();
+  const float cl = 2.0f * p_.mass_kg * kGravity / (1.2f * p_.wing_area_m2 * sqf(maxf(p_.land_vapp * tk_.speeds.vs, 3.0f)));
+  const float cd = (no.cdAir > 0.0f ? no.cdAir : p_.cd0_air) + cl * cl * p_.wing_area_m2 / (kPi * 0.8f * sqf(p_.wing_span_m));
+  landSlope_ = clampf(1.15f * cd / maxf(cl, 0.2f), 0.04f, maxf(p_.land_slope, 0.04f));
 }
 
 void FlightController::landShape(float* s1, float* len) const {
   const NavOutput& no = nav_.out();
   const float vg = maxf(sqrtf(no.vN * no.vN + no.vE * no.vE), 4.0f);
-  *s1 = minf(p_.flare_sink_mps / vg, p_.land_slope);
+  *s1 = minf(p_.flare_sink_mps / vg, landSlope_);
   *len = kRoundS * vg;
 }
 
 float FlightController::landHeight(float d, float* slope) const {
   float s1, len;
   landShape(&s1, &len);
-  const float k = (p_.land_slope - s1) / len;
+  const float k = (landSlope_ - s1) / len;
   if (d < len) {
     d = maxf(d, 0.0f);
     if (slope) *slope = s1 + k * d;
     return (s1 + 0.5f * k * d) * d;
   }
-  if (slope) *slope = p_.land_slope;
-  return (s1 + 0.5f * k * len) * len + p_.land_slope * (d - len);
+  if (slope) *slope = landSlope_;
+  return (s1 + 0.5f * k * len) * len + landSlope_ * (d - len);
 }
 
 float FlightController::landDist(float h) const {
   float s1, len;
   landShape(&s1, &len);
-  const float hl = 0.5f * (s1 + p_.land_slope) * len;
-  return len + maxf(h - hl, 0.0f) / p_.land_slope;
+  const float hl = 0.5f * (s1 + landSlope_) * len;
+  return len + maxf(h - hl, 0.0f) / landSlope_;
 }
 
 // Air speed as well as it is known: pitot, else the navigation.
@@ -2197,6 +2217,7 @@ void FlightController::runGuidedCircuit() {
       }
     }
   }
+  if (phase_ != FC_PHASE_APPROACH && phase_ != FC_PHASE_FLARE) planSlope();
   toRunway(&x, &y);
   const float vg = sqrtf(no.vN * no.vN + no.vE * no.vE);
   // Backwards from the touchdown point: down the profile of landHeight() from
@@ -2837,14 +2858,8 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       yawMode_ = YAW_STEER;
       thrTarget_ = p_.thr_climb;
       if (tp < dt * 1.5f) {  // first cycle of the roll
-        // The roll starts the way the plane points now, if the wind has
-        // turned it a little while arming (more than the abort limit:
-        // the veer check below stops it).
-        if (absf(wrapPi(headingRef_ - att_.yaw())) < 35.0f * kDegToRad) {
-          headingRef_ = att_.yaw();
-          hdgSp_ = headingRef_;
-          landHdg_ = headingRef_;
-        }
+        // Along the runway as it stood when it was armed, not the way the wind
+        // has turned it since: the runway may be narrow. Steering brings it back.
         tk_.rollSpeed = tk_.rollDist = 0.0f;
         rollAccelSum_ = rollPredSum_ = 0.0f;
         rollAccelN_ = 0;
@@ -3335,12 +3350,15 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
         // the flight-time limit says land. Judged by where it will be at the
         // touchdown point, not by where it is.
         const float d = landX() - x, off = landHeight(d, nullptr) - agl_;
-        if (agl_ < 4.0f && agl_ > 1.5f && mayGoAround() &&
-            (absf(y) > 1.2f + 0.08f * maxf(d, 0.0f) || absf(-no.vN * sinf(landHdg_) + no.vE * cosf(landHdg_)) > 2.0f || absf(off) > 1.2f || !runwaySeen())) {
+        // (From 45 m out: on a flat glide path the runway is not seen much earlier.)
+        // (No stricter than the position is known.)
+        const bool lined = !(absf(y) > 1.2f + 0.08f * maxf(d, 0.0f) + minf(landBlind(), 5.0f) || absf(-no.vN * sinf(landHdg_) + no.vE * cosf(landHdg_)) > 2.0f || absf(off) > 1.2f);
+        if (agl_ < 4.0f && agl_ > 1.5f && d < 45.0f && mayGoAround() && !(lined && runwaySeen())) {
           if (landOffSinceMs_ == 0) landOffSinceMs_ = nowMs_ ? nowMs_ : 1;
           if (nowMs_ - landOffSinceMs_ > 500) {
             if (gAround_ < 250) ++gAround_;
-            emit(EV_LAND_AROUND, absf(y) > absf(off) ? y : off);
+            if (lined) emit(EV_LAND_UNSEEN);
+            else emit(EV_LAND_AROUND, absf(y) > absf(off) ? y : off);
             landOffSinceMs_ = 0;
             landingStarted_ = false;
             resetControllers();
@@ -3973,7 +3991,7 @@ void FlightController::pushRunway(const pilink::Runway& r) {
     emit(EV_RWY_PLAIN);
   }
   // It stood lined up on it: anything far from that is a mistake.
-  if (!armed_ || !(absf(r.axis_rad) < 0.21f) || !(absf(r.centre_m) < 3.0f) || !(r.width_m > 0.3f && r.width_m < 60.0f) || !(r.length_m >= 0.0f && r.length_m < 3000.0f)) return;
+  if (!armed_ || !(absf(r.axis_rad) < 0.52f) || !(absf(r.centre_m) < 3.0f) || !(r.width_m > 0.3f && r.width_m < 60.0f) || !(r.length_m >= 0.0f && r.length_m < 3000.0f)) return;
   if (seen_.width_m <= 0.0f) emit(EV_RWY_SEEN, r.width_m);
   seen_ = r;
 }

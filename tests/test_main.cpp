@@ -220,6 +220,29 @@ struct Bench {
   }
 };
 
+// What the camera has learned of the runway: taken only while armed and only
+// when it can be the runway the plane stands on.
+static void testSeenRunway() {
+  Bench b;
+  b.run(3.0f);
+  const pilink::Runway good = {0.02f, 0.3f, 3.0f, 20.0f}, askew = {0.6f, 0.0f, 3.0f, 20.0f}, aside = {0.0f, 9.0f, 3.0f, 20.0f}, none = {0, 0, 0, 0};
+  b.fc.pushRunway(good);
+  CHECK(b.fc.seenRunway().width_m == 0.0f);  // not armed
+  b.s.mission_select = FC_MISSION_CIRCUIT;
+  b.s.arm_request = 1;
+  b.run(4.0f);
+  CHECK(b.out.armed == 1);
+  b.fc.pushRunway(askew);
+  b.fc.pushRunway(aside);
+  CHECK(b.fc.seenRunway().width_m == 0.0f && b.events[EV_RWY_SEEN] == 0);
+  b.fc.pushRunway(none);
+  b.fc.pushRunway(none);
+  CHECK(b.events[EV_RWY_PLAIN] == 1);
+  b.fc.pushRunway(good);
+  b.fc.pushRunway(good);
+  CHECK(b.fc.seenRunway().length_m == 20.0f && b.events[EV_RWY_SEEN] == 1);
+}
+
 // Safety behaviour added after the December 2026 design review.
 static void testSafetyReview() {
   printf("Safety: air restart, battery sag, abort at any speed, range cross-check\n");
@@ -1092,13 +1115,13 @@ static void testPiLink() {
 
   State st;
   memset(&st, 0, sizeof(st));
-  st.t_us = 7; st.phase = 5; st.vio_req = VIO_RUN; st.armed = 1; st.agl_m = -1.0f; st.heading_ref_rad = 0.5f;
+  st.t_us = 7; st.phase = 5; st.vio_req = VIO_RUN; st.armed = 1; st.agl_m = -1.0f; st.heading_ref_rad = 0.5f; st.yaw_rad = 0.6f;
   n = encodeState(st, buf, sizeof(buf));
   got = false;
   for (size_t i = 0; i < n; ++i) got = ps.feed(buf[i]);
   State sd;
   CHECK(got && decodeState(ps.payload(), ps.length(), &sd));
-  CHECK(sd.vio_req == VIO_RUN && sd.phase == 5 && sd.agl_m == -1.0f && sd.heading_ref_rad == 0.5f);
+  CHECK(sd.vio_req == VIO_RUN && sd.phase == 5 && sd.agl_m == -1.0f && sd.heading_ref_rad == 0.5f && sd.yaw_rad == 0.6f);
 
   Health h = {55, -3, 600, 48, 2, 12, 1, 0, 1};
   n = encodeHealth(h, buf, sizeof(buf));
@@ -1114,6 +1137,14 @@ static void testPiLink() {
   for (size_t i = 0; i < n; ++i) got = ps.feed(buf[i]);
   Fix fd;
   CHECK(got && decodeFix(ps.payload(), ps.length(), &fd) && fd.pos[1] == 2.0f && fd.sd_y == 0.7f && fd.reset_seq == 4);
+
+  const Runway rw = {-0.03f, 0.4f, 3.2f, 19.5f};
+  n = encodeRunway(rw, buf, sizeof(buf));
+  got = false;
+  for (size_t i = 0; i < n; ++i) got = ps.feed(buf[i]);
+  Runway rd;
+  CHECK(got && ps.type() == MSG_RUNWAY && decodeRunway(ps.payload(), ps.length(), &rd));
+  CHECK(rd.axis_rad == -0.03f && rd.centre_m == 0.4f && rd.width_m == 3.2f && rd.length_m == 19.5f);
 
   // One flipped bit: no frame, and the next good frame still decodes.
   n = encodeImu(im, buf, sizeof(buf));
@@ -1312,6 +1343,19 @@ static void testNavFilter() {
     printf("  16 s later with VIO: error %.1f m\n", static_cast<double>(later));
     CHECK(later < 10.0f);
     CHECK(mode == NAV_VIO);
+    // Many fixes that are all off the same way, then a few good ones: the
+    // last ones count, however sure the many have made it.
+    for (int i = 0; i < 40; ++i) {
+      f.t_us = static_cast<uint32_t>(sim.t * 1e6f);
+      f.pos[0] = nf.out().s * sim.pN + (i < 30 ? 6.0f : 0.0f);
+      f.pos[1] = nf.out().s * sim.pE - (i < 30 ? 4.0f : 0.0f);
+      f.sd = f.sd_y = i < 30 ? 3.0f : 0.5f;
+      nf.addFix(f);
+      runCircuit(sim, nf, sim.t + 0.25f, true, true, false, 0.0f, &mode);
+    }
+    const float last = sqrtf(sqf(nf.out().pN - sim.pN) + sqf(nf.out().pE - sim.pE));
+    printf("  30 fixes 7 m off, then 10 good ones: error %.1f m\n", static_cast<double>(last));
+    CHECK(last < 0.8f);
   }
   {
     printf("  disarmed: filter off, last VIO frame kept for display\n");
@@ -2472,6 +2516,7 @@ int main() {
   testPiPower();
   testRangePower();
   testCpuGovernor();
+  testSeenRunway();
   testSafetyReview();
   testEventText();
   testInflightCal();

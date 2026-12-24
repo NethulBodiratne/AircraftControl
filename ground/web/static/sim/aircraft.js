@@ -389,8 +389,9 @@ window.AIRCRAFT = {
    "range_dx_m": 0.144,
    "range_mount_m": 0.105,
    "main_half_track_m": 0.0955,
-   "runway_length_m": 25.0,
-   "runway_mu": 0.05
+   "runway_length_m": 0.0,
+   "runway_mu": 0.05,
+   "esc_3d": 1
   }
  }
 };

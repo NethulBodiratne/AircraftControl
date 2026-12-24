@@ -265,6 +265,9 @@ class FlightController {
   bool runwaySeen() const;
   pilink::Runway seen_ = {0, 0, 0, 0};  // the runway of this flight, by the camera
   bool seenPlain_ = false;
+  float landSlope_ = 0.08f;       // glide path of this landing, planSlope()
+  void planSlope();
+  float landBlind() const;
   void homeRunway(float* n, float* e, float* hdg) const;
   float homeLength() const;
   bool farEdgeKnown() const { return seen_.length_m > 3.0f || p_.runway_length_m > 0.5f; }

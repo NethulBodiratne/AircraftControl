@@ -135,6 +135,7 @@
   X(EV_LOG_WARN, 1, "flight log not working - flying without it") \
   X(EV_LAND_GUIDED, 0, "landing by position, 1 take-off point 2 runway:") \
   X(EV_LAND_TIMED, 1, "landing on headings and timers: position not good enough, m") \
+  X(EV_LAND_UNSEEN, 1, "going around: the camera has not recognised the runway") \
   X(EV_LAND_AROUND, 1, "going around: not lined up with the runway, m off") \
   X(EV_RWY_WAIT, 1, "circling: waiting for the runway to be found or confirmed") \
   X(EV_RWY_SEEN, 1, "camera has learned the runway (width, m)") \

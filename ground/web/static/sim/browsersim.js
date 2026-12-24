@@ -194,7 +194,7 @@ class BrowserSim {
         // "none" or "path" (the simple field + a tree on the climb-out).
         // fieldNew: a new random one never, or after every flight.
         obstacles: "field", fieldSeed: 1, fieldNew: "session",
-        runwaySize: "20x3", strip: null, piVision: true, visionHz: [2, 2, 4],   // the runway, m: its first edge is under the tail wheel; the Pi's recognition of it, pictures a second (> 60 m, > 20 m, closer)
+        runwaySize: "20x3", strip: null, piVision: true, visionHz: [1, 2, 4],   // the runway, m: its first edge is under the tail wheel; the Pi's recognition of it, pictures a second (> 60 m, > 20 m, closer)
         runwaySurface: "asphalt", grass: "short", wet: false,
         // Navigation hardware: the Pi running VIO, and the ESP32 dongle on the
         // laptop (link tiers, long-range mode, FTM and signal-strength ranges).
