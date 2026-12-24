@@ -2156,7 +2156,9 @@ bool FlightController::flyFinal() {
   // compass), and steering by it alone settles beside the line. What it takes
   // to stay on the line is learned on the way.
   const float kLine = 25.0f, kLearn = 6.0f;                 // m, s
-  if (d > 0.0f && absf(y) < 5.0f) lineOff_ = clampf(lineOff_ + 0.005f * y / (kLine * kLearn), -0.25f, 0.25f);
+  // (Only by pictures of the runway: a position that creeps by itself teaches nothing.)
+  if (lastFixMs_ == 0 || nowMs_ - lastFixMs_ > 3000) lineOff_ = 0.0f;
+  else if (d > 0.0f && absf(y) < 5.0f) lineOff_ = clampf(lineOff_ + 0.005f * y / (kLine * kLearn), -0.25f, 0.25f);
   if (h > turnAt) {
     rollSp_ = lineRoll(y, landHdg_ - lineOff_, h > 3.0f ? 20.0f : h > 1.0f ? 14.0f : 8.0f);
     yawMode_ = YAW_DAMPER;

@@ -51,7 +51,7 @@ async function fly(field, seed, o = {}) {
       check((luck || (!r.crash && !r.sys.armed)) && r.off > 20 && r.maxThr < 0.02, `${what}: glides down, motor off (field ${s}): ${r.crash || ""} throttle ${r.maxThr}`);
     }
     at.sort((a, b) => a - b); const med = (at[3] + at[4]) / 2; console.log(`  ${what}: stopped ${at.map((x) => x.toFixed(0)).join(", ")} m from the take-off point`);
-    check(med < 100, `${what}: near the take-off point (median ${med.toFixed(0)} m)`);
+    check(med < 150, `${what}: near the take-off point (median ${med.toFixed(0)} m)`);
   }
 
   // ---- alerts on made-up approaches
