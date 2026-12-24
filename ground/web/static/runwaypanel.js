@@ -8,7 +8,7 @@ const RWY = {
 };
 function rwySession() {
   if (!RWY.ses && window.RunwayFinder) RWY.ses = new RunwayFinder.Session();
-  if (RWY.ses) Object.assign(RWY.ses.opts, { land: S.settings.land_place === "original" ? "original" : "takeoff", confirm: S.settings.land_confirm !== false, hfov: +S.settings.camera_hfov || 90 });
+  if (RWY.ses) Object.assign(RWY.ses.opts, { land: S.settings.land_place === "original" ? "original" : "takeoff", confirm: S.settings.land_confirm !== false, hfov: +S.settings.camera_hfov || 90, search: rworkReady() });
   return RWY.ses;
 }
 // Every message in the order that matters: positions first, the phase last
@@ -32,10 +32,10 @@ function rwyPicture() {
   const s = rwySession(), sys = msg("SYS"); if (!s || !sys || !fresh("SYS", 3) || S.settings.runway_video === false) return;
   const air = !!sys.airborne, t = S.demo && sim ? sim.t : now(); if (Math.abs(t - RWY.lastGrab) < (air ? 0.3 : 1)) return;
   if (sys.armed && !air) return;                         // rolling: nothing to learn
-  RWY.lastGrab = t; const w = air ? 160 : 320, h = air ? 90 : 180, at = planeClock(); if (at == null) return;
+  RWY.lastGrab = t; const t0 = performance.now(), w = air ? 160 : 320, h = air ? 90 : 180, at = planeClock(); if (at == null) return;
   if (S.demo && sim) {
     if (!window.CamSim || sim.opts.fail.link || sim.opts.cameraVideo === false) return;
-    const pic = CamSim.render(sim.ac, sim.obstacles(), w, h, { hfov: sim.camera().hfov, dPitch: 0.012, dYaw: -0.01, dRoll: 0.01 }, sim.field.strip, 1, 4, sim.field); s.picture(at, pic); visGround(pic); return;
+    const pic = CamSim.render(sim.ac, sim.obstacles(), w, h, { hfov: sim.camera().hfov, dPitch: 0.012, dYaw: -0.01, dRoll: 0.01 }, sim.field.strip, 1, 4, sim.field); visGround(pic, performance.now() - t0); s.picture(at, pic); return;
   }
   const src = document.querySelector("[data-camview] canvas.h264") || document.querySelector("[data-camview] img");
   if (!src || S.camera.status !== "streaming" || (src.tagName === "IMG" && !src.naturalWidth)) return;
@@ -44,7 +44,7 @@ function rwyPicture() {
     const ctx = cv.getContext("2d", { willReadFrequently: true }); ctx.drawImage(src, 0, 0, w, h);
     const p = ctx.getImageData(0, 0, w, h).data, g = new Float32Array(w * h); let max = 0;
     for (let i = 0; i < g.length; i++) { g[i] = 0.3 * p[4 * i] + 0.59 * p[4 * i + 1] + 0.11 * p[4 * i + 2]; if (g[i] > max) max = g[i]; }
-    if (max > 8) { const pic = { w, h, data: g }; s.picture(at - (+S.settings.camera_delay_s || 0) * 1000, pic); visGround(pic); }   // (a canvas without a picture yet is black)
+    if (max > 8) { const pic = { w, h, data: g }; visGround(pic, performance.now() - t0); s.picture(at - (+S.settings.camera_delay_s || 0) * 1000, pic); }   // (a canvas without a picture yet is black)
   } catch (e) { RWY.note = "camera picture not readable: " + e.message; }
 }
 // The plane's land_at follows the setting; never touched while armed, and left

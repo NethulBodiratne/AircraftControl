@@ -41,6 +41,9 @@
   // (tracking lost while set, then a restart with a new frame and origin),
   // pi (the Pi stops answering).
   const VIO_RUN = 2, ST_OFF = 0, ST_INIT = 1, ST_OK = 2, ST_LOST = 4;
+  // Estimates for the Pi Zero 2 W, s: comparing a picture, tracking in one,
+  // exposure to compressed video. Option piSlow makes the Pi that much slower.
+  const PI_LOOK = 0.08, PI_TRACK = 0.03, PI_VIDEO = 0.045;
   class SimPi {
     constructor() {
       const g = () => FDM.gauss();
@@ -71,7 +74,10 @@
       const T = this.t0, [r, p, y] = ac.euler(), sc = this.s0 + this.sWalk, turn = this.yawDrift * (t - this.runSince), c = Math.cos(T.yaw + turn), s = Math.sin(T.yaw + turn), dn = ac.pos[0] - T.n, de = ac.pos[1] - T.e;
       const up = -ac.pos[2] - T.z; this.hOff += FDM.gauss() * 0.01 - 0.002 * this.hOff;
       const P = [sc * (dn * c + de * s), sc * (-dn * s + de * c), Math.max(0.2, up + 0.25 + (up > (sim.opts.rangeType === "tfluna" ? 7.5 : 1.3) ? this.hOff : this.hOff * 0.1)), r + this.tilt[0], p + this.tilt[1], Math.atan2(Math.sin(y - T.yaw - turn), Math.cos(y - T.yaw - turn))];
-      if (!Y.X.rw_wants(t, ...P)) return;
+      // One picture at a time, as on the Pi: while one is worked on, the ones
+      // that come are left out. How long one takes there is an estimate.
+      if (t < (this.lookEnd || 0) || !Y.X.rw_wants(t, ...P)) return;
+      const work = PI_LOOK * (sim.opts.piSlow || 1); this.lookEnd = t + work;
       const a = ac.pos[2] + T.z - 0.15;                     // the camera 0.25 m above the ground when standing
       const im = CamSim.render({ pos: [ac.pos[0], ac.pos[1], a], q: ac.q }, sim.obstacles(), Y.W, Y.H, { hfov: CAM.hfov, dPitch: 0, dYaw: 0, dRoll: 0 }, sim.field.strip, 0.8 + 0.4 * Math.random(), 4, sim.field, Y.top(p), Y.bottom, Y.X.rm_img());
       if (im.data) Y.img().set(Uint8Array.from(im.data));
@@ -80,7 +86,8 @@
       // for the Camera & vision tab: what went in and what came of it
       this.view = { t, ms, ok: !!got, learning: !this.fixes.length && dn > -5 && !got, fit: Y.X.rm_dbg(4), odo: { x: P[0], y: P[1], h: P[2], roll: P[3], pitch: P[4], yaw: P[5] },
         now: { x: P[0] + b[0], y: P[1] + b[1], h: P[2] * (1 + b[2]) + b[3], roll: P[3] + b[4], pitch: P[4] + b[5], yaw: P[5] + b[6] }, sx: Y.X.rw_belief_sd(0), sy: Y.X.rw_belief_sd(1) };
-      if (got) { this.nextRwy = Math.min(this.nextRwy, t + 0.2); const o = Y.out(); this.fixes.push([t, o[0], o[1], o[2], o[3], sc * (dn * Math.cos(T.yaw) + de * Math.sin(T.yaw)), sc * (-dn * Math.sin(T.yaw) + de * Math.cos(T.yaw))]); this.fixQ.push([t + 0.2, [Math.floor(t * 1e6) >>> 0, o[0], o[1], o[2], o[3], this.seq]]); }
+      const due = Y.X.rw_due(); if (!this.work || work / due >= this.work[0] / this.work[1]) this.work = [work, due];
+      if (got) { this.nextRwy = Math.min(this.nextRwy, t + 0.2); const o = Y.out(); this.fixes.push([t, o[0], o[1], o[2], o[3], sc * (dn * Math.cos(T.yaw) + de * Math.sin(T.yaw)), sc * (-dn * Math.sin(T.yaw) + de * Math.cos(T.yaw))]); this.fixQ.push([t + 0.12 + work, [Math.floor(t * 1e6) >>> 0, o[0], o[1], o[2], o[3], this.seq]]); }
     }
     step(t, X, ac, fail, sim) {
       while (this.fixQ.length && this.fixQ[0][0] <= t) X.fc_push_fix(...this.fixQ.shift()[1]);
@@ -89,7 +96,9 @@
       const req = X.fc_pi_state(0), quality = X.fc_pi_state(1), busy = req === VIO_RUN;
       if (t >= this.nextHealth) {
         this.nextHealth = t + 1;
-        X.fc_push_pi_health(busy ? (quality ? 45 : 30) : 3, busy ? 58 : 45, busy ? 700 : 600, busy ? 55 : 0, quality | (busy && sim && sim.vision && sim.opts.piVision && sim.vision.X.rw_ready() ? 8 : 0));
+        const w = this.work || [0, 0], slow = (sim && sim.opts.piSlow) || 1, over = busy ? Math.max(0, Math.round(20 - 1 / (PI_TRACK * slow))) : 0;
+        X.fc_pi_work(over, Math.round(1000 * w[0]), Math.round(1000 * w[1]), busy ? Math.round(1000 * PI_VIDEO) : 0); this.work = null;
+        X.fc_push_pi_health(busy ? Math.min(100, (quality ? 45 : 30) * slow) : 3, busy ? 58 : 45, busy ? 700 : 600, busy ? Math.round(55 * slow) : 0, quality | (busy && sim && sim.vision && sim.opts.piVision && sim.vision.X.rw_ready() ? 8 : 0));
       }
       if (!busy) { this.status = ST_OFF; this.runSince = null; this.queue = []; return; }
       const [n, e] = ac.pos, h = -ac.pos[2], [vn, ve, vd] = ac.vel, psi = ac.euler()[2];
@@ -106,14 +115,14 @@
         this.wasLost = false; this.seq = (this.seq + 1) & 255; this.origin = [n, e, h]; this.status = ST_OK; this.hWalk = 0;
       }
       if (t >= this.nextFrame) {
-        const dt = 1 / 20, g = () => FDM.gauss();
+        const slow = (sim && sim.opts.piSlow) || 1, dt = Math.max(1 / 20, PI_TRACK * slow), g = () => FDM.gauss();   // too slow for every picture: some are left out
         this.nextFrame = t + dt; this.frames++;
         this.hWalk += g() * 0.05 * Math.sqrt(dt); this.sWalk += g() * 0.002 * Math.sqrt(dt);
         const a = this.a0 + this.yawDrift * (t - this.runSince), sc = this.s0 + this.sWalk, c = Math.cos(a), sn = Math.sin(a);
         const dn = n - this.origin[0], de = e - this.origin[1];
         const st = this.status, feats = st === ST_OK ? Math.round(90 + 30 * g()) : st === ST_LOST ? 0 : 8;
         this.features = Math.max(0, feats);
-        this.queue.push([t + 0.06, [Math.floor(t * 1e6) >>> 0, sc * (c * dn + sn * de), sc * (-sn * dn + c * de), -sc * (h - this.origin[2]) + this.hWalk,
+        this.queue.push([t + 0.06 * slow, [Math.floor(t * 1e6) >>> 0, sc * (c * dn + sn * de), sc * (-sn * dn + c * de), -sc * (h - this.origin[2]) + this.hWalk,
           sc * (c * vn + sn * ve) + g() * 0.1, sc * (-sn * vn + c * ve) + g() * 0.1, sc * vd + g() * 0.1,
           ((psi - a + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI, 1.0, 0.15, this.features, st, this.seq]]);
       }
@@ -199,7 +208,7 @@ class BrowserSim {
         // "none" or "path" (the simple field + a tree on the climb-out).
         // fieldNew: a new random one never, or after every flight.
         obstacles: "field", fieldSeed: 1, fieldNew: "session",
-        runwaySize: "20x3", strip: null, piVision: true, visionHz: [2, 4, 8],   // the runway, m: its first edge is under the tail wheel; the Pi's recognition of it, pictures a second (> 60 m, > 20 m, closer)
+        runwaySize: "20x3", strip: null, piVision: true, piSlow: 1, visionHz: [2, 4, 8],   // the runway, m: its first edge is under the tail wheel; the Pi's recognition of it, pictures a second (> 60 m, > 20 m, closer)
         runwaySurface: "asphalt", grass: "short", wet: false,
         // Navigation hardware: the Pi running VIO, and the ESP32 dongle on the
         // laptop (link tiers, long-range mode, FTM and signal-strength ranges).

@@ -80,7 +80,7 @@ int main() {
   nv.wN = 2.5f; nv.wE = -1.5f; nv.va = 12.1f; nv.a = 0.5f; nv.s = 1.023f; nv.posSd = 7.8f;
   nv.height = 8.4f; nv.heightOk = true; nv.features = 64; nv.vioStatus = 2; nv.vioAgeMs = 40; nv.rejects = 3;
   tlm::encodeNav(buf, sizeof(buf), st, nv); fputs(buf, stdout);
-  pilink::Health ph = {47, 61, 700, 52, 1, 9, 1, 0x05, 0};
+  pilink::Health ph = {47, 61, 700, 52, 1, 9, 1, 0x05, 0, 90, 125, 41};
   tlm::encodePi(buf, sizeof(buf), st, ph, true, 2); fputs(buf, stdout);
   tlm::LnkInfo lk;
   memset(&lk, 0, sizeof(lk));

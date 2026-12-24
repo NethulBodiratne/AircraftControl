@@ -43,12 +43,13 @@ jobs:
       - name: Cold starts (the dongle somewhere new each flight; median of 5)
         run: python3 sim/coldstart.py --flights 5 --no-baseline --median
       - name: Ground-station link against the simulator
-        run: python3 tests/test_gcs_link.py
+        run: python3 tests/test_gcs_link.py && python3 tests/test_video_stats.py
       - name: Browser simulator and runway recognition (flight core compiled to WebAssembly)
         run: |
           sudo apt-get install -y clang lld
           sim/wasm/build.sh
           node tests/test_runway.js & runway=$!
+          node tests/test_placer.js
           node tests/test_field.js
           node tests/test_browser_sim.js
           node tests/test_landing.js

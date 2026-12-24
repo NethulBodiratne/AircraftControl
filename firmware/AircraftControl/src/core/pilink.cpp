@@ -78,7 +78,7 @@ const size_t kStateLen = 4 + 6 + 20;
 const size_t kVioLen = 4 + 12 + 12 + 4 + 4 + 4 + 2 + 1 + 1;
 const size_t kFixLen = 4 + 12 + 4 + 4 + 1;
 const size_t kRunwayLen = 16;
-const size_t kHealthLen = 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1;
+const size_t kHealthLen = 1 + 1 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 2 + 2 + 2;
 
 }  // namespace
 
@@ -228,6 +228,9 @@ size_t encodeHealth(const Health& m, uint8_t* buf, size_t cap) {
   w.u8(m.recording);
   w.u8(m.throttled);
   w.u8(m.mode);
+  w.u16(m.look_ms);
+  w.u16(m.look_due_ms);
+  w.u16(m.video_ms);
   return w.finish(MSG_HEALTH);
 }
 
@@ -243,6 +246,9 @@ bool decodeHealth(const uint8_t* p, size_t n, Health* m) {
   m->recording = r.u8();
   m->throttled = r.u8();
   m->mode = r.u8();
+  m->look_ms = r.u16();
+  m->look_due_ms = r.u16();
+  m->video_ms = r.u16();
   return true;
 }
 

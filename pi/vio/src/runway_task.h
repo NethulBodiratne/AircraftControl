@@ -41,6 +41,9 @@ class RunwayTask {
   bool fix(int64_t* tNs, RunwayFix* f);  // a new one, once
   bool learned() const;                  // it can be recognised from now on
   bool runway(pilink::Runway* r) const;  // what has been learned, or that nothing was
+  // The longest comparison since the last call, ms, and how long it could have
+  // taken before the next picture was wanted. 0: there was none.
+  void times(int* ms, int* dueMs);
   void counts(int* looks, int* sent, int* skipped, int* msMax);
 
  private:
@@ -83,7 +86,7 @@ class RunwayTask {
   int64_t fixT_ = 0;
   RunwayFix fix_{};
   pilink::Runway rwy_{};
-  int looks_ = 0, sent_ = 0, skipped_ = 0, msMax_ = 0;
+  int looks_ = 0, sent_ = 0, skipped_ = 0, msMax_ = 0, msNow_ = 0, dueNow_ = 0;
 };
 
 }  // namespace vio

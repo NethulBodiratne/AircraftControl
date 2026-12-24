@@ -337,7 +337,12 @@ static void testRunwayTask() {
   NEAR(ey, 0.0f, 0.4f);
   // Pictures come faster than they are worked on: the ones between are
   // skipped, none waits.
+  int due;
   int looks, sent, skipped, ms;
+  task.times(&ms, &due);
+  CHECK(ms >= 1 && (due == 500 || due == 250 || due == 125 || due == 50));  // time taken and time there was
+  task.times(&ms, &due);
+  CHECK(ms == 0 && due == 0);                  // reported once
   task.counts(&looks, &sent, &skipped, &ms);
   const int before = skipped;
   for (int i = 0; i < 40; ++i) see(-8 + 0.05f * i, 0.4f, 0.9f, 0.02f, 0.0f, FC_PHASE_APPROACH, false);

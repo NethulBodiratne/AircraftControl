@@ -476,6 +476,15 @@ EXPORT void fc_push_runway(float axis, float centre, float width, float length) 
   gFc.pushRunway(r);
 }
 
+// The Pi's working times and missed pictures, sent with the next health message
+pilink::Health gPiWork;
+EXPORT void fc_pi_work(int dropped, int look, int lookDue, int video) {
+  gPiWork.dropped = static_cast<uint16_t>(dropped);
+  gPiWork.look_ms = static_cast<uint16_t>(look);
+  gPiWork.look_due_ms = static_cast<uint16_t>(lookDue);
+  gPiWork.video_ms = static_cast<uint16_t>(video);
+}
+
 EXPORT void fc_push_pi_health(int cpu, int temp, int freq, int lag, int mode) {
   pilink::Health m;
   memset(&m, 0, sizeof(m));
@@ -484,6 +493,10 @@ EXPORT void fc_push_pi_health(int cpu, int temp, int freq, int lag, int mode) {
   m.freq_mhz = static_cast<uint16_t>(freq);
   m.lag_ms = static_cast<uint16_t>(lag);
   m.mode = static_cast<uint8_t>(mode);
+  m.dropped = gPiWork.dropped;
+  m.look_ms = gPiWork.look_ms;
+  m.look_due_ms = gPiWork.look_due_ms;
+  m.video_ms = gPiWork.video_ms;
   gFc.pushPiHealth(m);
 }
 

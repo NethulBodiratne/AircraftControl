@@ -253,7 +253,7 @@ WebAssembly (`sim/wasm/build.sh`), flying a JavaScript port of the aircraft
 model (`sim/wasm/export_aircraft.py` exports the JSBSim coefficients). See
 [ground-station.md](ground-station.md#simulator-in-the-browser). Check:
 `node tests/test_browser_sim.js`; the simulated fields, glides, landing alerts
-and surfaces: `node tests/test_field.js`; runway recognition with a simulated camera
+and surfaces: `node tests/test_field.js`; choosing a processor: `node tests/test_placer.js`; runway recognition with a simulated camera
 (`sim/camsim.js`): `node tests/test_runway.js`; the plane finding and landing on the
 runway it took off from (the Pi's own code on rendered pictures): `node tests/test_landing.js`.
 The camera picture is drawn in WebAssembly (`sim/wasm/camera_sim.cpp`, 5-10 ms); without

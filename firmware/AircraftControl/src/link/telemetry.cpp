@@ -462,6 +462,9 @@ size_t encodePi(char* buf, size_t cap, const FcStatus& s, const pilink::Health& 
   w.addUInt(h.recording);
   w.addHex(h.throttled);
   w.addUInt(h.mode);
+  w.addUInt(h.look_ms);
+  w.addUInt(h.look_due_ms);
+  w.addUInt(h.video_ms);
   return w.finish();
 }
 

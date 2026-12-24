@@ -395,6 +395,13 @@ void App::sendHealth(int64_t now) {
   h.mode = static_cast<uint8_t>(effectiveQuality() | (hot_ ? pilink::HEALTH_MODE_HOT : 0) |
                                 (ready() ? pilink::HEALTH_MODE_READY : 0) | (fault() ? pilink::HEALTH_MODE_FAULT : 0) |
                                 (powerOff_ ? pilink::HEALTH_MODE_POWEROFF : 0) | (runway_.running() && runway_.learned() ? pilink::HEALTH_MODE_RUNWAY : 0));
+  if (runway_.running()) {
+    int ms, due;
+    runway_.times(&ms, &due);
+    h.look_ms = static_cast<uint16_t>(std::min(ms, 65535));
+    h.look_due_ms = static_cast<uint16_t>(std::min(due, 65535));
+  }
+  h.video_ms = static_cast<uint16_t>(std::min<int64_t>(std::max(enc_.slowestNs(), jenc_.slowestNs()) / 1000000, 65535));
   readySent_ = ready();
   uint8_t buf[pilink::kMaxFrame];
   send(buf, pilink::encodeHealth(h, buf, sizeof(buf)));

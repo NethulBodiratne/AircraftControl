@@ -10,6 +10,8 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include "system.h"
+
 namespace vio {
 
 namespace {
@@ -238,6 +240,9 @@ void H264Encoder::drain(const std::function<void(const uint8_t*, size_t)>& sink)
     b.length = 1;
     b.m.planes = pl;
     if (xioctl(fd_, VIDIOC_DQBUF, &b) < 0) return;
+    // The driver hands each picture's time through.
+    const int64_t took = monotonicNs() - (b.timestamp.tv_sec * 1000000000LL + b.timestamp.tv_usec * 1000LL);
+    if (pl[0].bytesused && b.timestamp.tv_sec > 0 && took > 0) slowNs_ = std::max(slowNs_, took);
     if (pl[0].bytesused) sink(static_cast<const uint8_t*>(out_[b.index].p), pl[0].bytesused);
     pl[0].bytesused = 0;
     xioctl(fd_, VIDIOC_QBUF, &b);

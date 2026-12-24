@@ -296,7 +296,11 @@
         <div class="card"><h3>Its map of the ground, from above</h3><canvas id="vis-g-map" class="sq"></canvas></div>
       </div>
       <div class="card span-all"><h3>Vision pipeline</h3>
+        <p class="visholds" id="vis-holds"></p>
         <div class="visflow" id="vis-flow"></div>
+        <h3>Where this computer does its part</h3>
+        <div style="overflow-x:auto"><table class="t" id="vis-places"></table></div>
+        <p class="note" id="vis-busy"></p>
         <p class="note hidden" id="vis-real">The Pi's own pictures stay on the plane. Fly the simulator to see them.</p></div>
     </div>
 
@@ -416,6 +420,8 @@
 <script src="static/navproject.js"></script>
 <script src="static/navpanel.js"></script>
 <script src="static/runway.js"></script>
+<script src="static/placer.js"></script>
+<script src="static/runwaywork.js"></script>
 <script src="static/runwaypanel.js"></script>
 <script src="static/glidepanel.js"></script>
 <script src="static/visionpanel.js"></script>

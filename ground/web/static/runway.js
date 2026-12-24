@@ -13,6 +13,7 @@
  */
 "use strict";
 (function () {
+  const self = globalThis;             // a page, a worker or node
   const D2R = Math.PI / 180;
   const wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
   // Camera axes (forward, right, down) in north/east/down
@@ -155,8 +156,11 @@
     for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) { const v = d.data[i * N + j]; if (!Number.isNaN(v)) pts.push(i - C - rn, j - C - re, v); }
     return pts;
   }
+  // The places tried: the coarse grid (2 m, 2 deg), then round the best one
+  const window2 = (want) => Math.max(18, Math.min(50, 3 * want.sd));
+  const thinned = (pts) => Math.max(1, Math.round(pts.length / 3 / 2500)) | 1;
   function* matchSteps(pts, mosaic, want, win = 0, least = 700) {
-    win = win || Math.max(18, Math.min(50, 3 * want.sd));
+    win = win || window2(want);
     const D = mosaic.detail(want.n, want.e, 300).data, all = [];
     const score = (n, e, rot, step) => {
       const c = Math.cos(rot), s = Math.sin(rot); let m = 0, sa = 0, sb = 0, aa = 0, bb = 0, ab = 0;
@@ -168,7 +172,7 @@
       if (m * step < least) return null;
       const va = aa - sa * sa / m, vb = bb - sb * sb / m; return { n, e, rot, cells: m * step, score: (ab - sa * sb / m) / Math.sqrt(Math.max(1e-6, va * vb)) };
     };
-    const thin = Math.max(1, Math.round(pts.length / 3 / 2500)) | 1;
+    const thin = thinned(pts);
     yield;
     for (let r = -6; r <= 6; r += 2) for (let n = -win; n <= win; n += 2) {
       for (let e = -win; e <= win; e += 2) { const q = score(want.n + n, want.e + e, r * D2R, thin); if (q) all.push(q); }
@@ -302,6 +306,18 @@
     // Where the runway should be by the dongle alone
     _byDongle() { const d = this._dongle(), r = this.ref && this.ref.rel; return d && r && !this.isRef ? { n: d.n + r.n, e: d.e + r.e, sd: Math.hypot(d.sd, r.sd), hdg: this.ref.hdg } : null; }
 
+    // The page has the search done on another processor (runwaywork.js). One at
+    // a time; an answer for a flight that is over is thrown away.
+    _elsewhere(pts, live, want) {
+      const ref = this.ref, parts = this.parts, job = this.job = { away: true };
+      this.opts.search(pts, live, want).then((r) => { if (this.job === job && this.ref === ref && this.parts === parts) { this.job = null; this._found(r); } },
+        () => { if (this.job === job) this.job = null; });
+    }
+    _found(r) {
+      this.last = r;
+      if (sure(r)) { this.hits.push({ n: r.n, e: r.e, rot: r.rot }); if (this.hits.length > 6) this.hits.shift(); this._agree(); } else this._weak(r);
+    }
+
     // Call often; budget: ms of work a call may take
     step(budget = 8) {
       const s = this.m.SYS; if (!s || !this.wasArmed || !this.ref) return;
@@ -310,13 +326,16 @@
         this.lastMatch = s.t_ms; this.tries++;
         const live = new Mosaic(1e9); for (const p of this.parts) live.join(p);
         const by = this._byDongle(), on = this.on && this.on.state === "on", want = this.hits.length > 1 ? { ...this._hit(), sd: 6 } : by || { n: 0, e: 0, sd: on ? 6 : 17 };
-        const V = this.ref.views; if (V.length && live.n >= 20) this.job = matchSteps(V[this.tries % V.length], live, want);   // in turn
         if (by && this.hits.length < 2) { const f = findStrip(live, { ...want, hdg: this.ref.hdg }); this.strip = f ? { ...f, n: want.n, e: want.e } : this.strip; }
+        const V = this.ref.views, pts = V[this.tries % V.length];   // in turn
+        if (V.length && live.n >= 20) {
+          if (this.opts.search) this._elsewhere(pts, live, want); else this.job = matchSteps(pts, live, want);
+        }
       }
       const t = Date.now();
-      while (this.job) {
+      while (this.job && !this.job.away) {
         const r = this.job.next();
-        if (r.done) { this.job = null; this.last = r.value; if (sure(r.value)) { this.hits.push({ n: r.value.n, e: r.value.e, rot: r.value.rot }); if (this.hits.length > 6) this.hits.shift(); this._agree(); } else this._weak(r.value); }
+        if (r.done) { this.job = null; this._found(r.value); }
         if (Date.now() - t > budget) break;
       }
     }
@@ -383,5 +402,5 @@
       return c;
     }
   }
-  window.RunwayFinder = { axes, sample, focal, skyline, mergeSkylines, compareSkylines, wrap, Mosaic, refPoints, matchGround, findStrip, sure, Session, GRID: N };
+  self.RunwayFinder = { window2, thinned, matchSteps, axes, sample, focal, skyline, mergeSkylines, compareSkylines, wrap, Mosaic, refPoints, matchGround, findStrip, sure, Session, GRID: N };
 })();

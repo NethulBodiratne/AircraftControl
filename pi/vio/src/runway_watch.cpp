@@ -42,13 +42,16 @@ bool RunwayWatch::ahead(const RunwayPose& p, float* out) const {
   return absf(c) > 0.80f && d < 130.0f && d > -40.0f && absf(y) < 25.0f + 0.4f * maxf(d, 0.0f);
 }
 
+// Pictures a second, out metres from the runway
+float RunwayWatch::rate(float out) const { return out > 60.0f ? rates_.far : out > 20.0f ? rates_.mid : rates_.near; }
+
 bool RunwayWatch::wants(double t, const RunwayPose& p) const {
   if (!started_ || !map_.hasCamera() || absf(p.roll) > 0.6f) return false;
   const float dx = p.x - px_, dy = p.y - py_, way = way_ + sqrtf(dx * dx + dy * dy);
   if (way < kLearnWay && !have_) return way - learnAt_ > (p.h < 1.0f ? 1.0f : 2.0f);
   float out;
   if (!ready() || p.h < 0.42f || !ahead(p, &out)) return false;   // on the wheels the view is too flat to tell
-  const float hz = out > 60.0f ? rates_.far : out > 20.0f ? rates_.mid : rates_.near;
+  const float hz = rate(out);
   return hz > 0.0f && t - lastLook_ >= 1.0 / hz - 0.01;
 }
 
@@ -139,8 +142,10 @@ void RunwayWatch::fade(const RunwayPose& p, float d) {
 
 bool RunwayWatch::frame(double t, const uint8_t* img, int stride, const RunwayPose& p, RunwayFix* fix) {
   if (!wants(t, p)) return false;
+  const float since = at_ < 0.0 ? 0.5f : static_cast<float>(t - at_);
   moved(t, p);
   if (way_ < kLearnWay && !have_) {
+    due_ = maxf(0.05f, minf(since, 1.0f));                   // by metres flown, not by time
     learnAt_ = way_;
     map_.learn(img, stride, p);
     // Its shape as soon as the plane is off it, and again with all of the
@@ -160,6 +165,9 @@ bool RunwayWatch::frame(double t, const uint8_t* img, int stride, const RunwayPo
   }
   flown_ = 0.0f;
   lastLook_ = t;
+  float out;
+  ahead(p, &out);
+  due_ = 1.0f / maxf(rate(out), 0.01f);
   ++looks;
   // While it is followed only the last bit is fitted; else it is looked for.
   const RunwayBelief was = b_;

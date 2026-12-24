@@ -37,7 +37,12 @@ class H264Encoder {
   // Hands every finished piece of the H.264 stream to sink.
   void drain(const std::function<void(const uint8_t*, size_t)>& sink);
 
+ // Camera exposure (the tNs given in) to compressed picture, the longest
+  // since the last call, ns.
+  int64_t slowestNs() { const int64_t v = slowNs_; slowNs_ = 0; return v; }
+
  private:
+  int64_t slowNs_ = 0;
   struct Buf { void* p; size_t len; bool free; void* token; };
   int fd_ = -1;
   std::vector<Buf> in_, out_;

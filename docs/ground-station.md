@@ -102,8 +102,9 @@ units and 30 s live charts:
   work on (the runway laid over it, the learned runway from above, the last answers),
   and at the bottom the **vision pipeline**: which processor does what and how the
   data flows between them, live. The Pi's own pictures show in the simulator only: on
-  the real plane they stay on the Pi. Nothing here depends on the computer the page
-  runs on
+  the real plane they stay on the Pi. Every step shows the time it takes and may
+  take, and what holds the pipeline up is named above it ("Time limits and where
+  work runs" below)
 * Motor & ESC, Control surfaces, RC & manual input
 * Settings → **Geofence**: the furthest distance from the take-off point
   and the furthest radio range from the dongle (0 = off); both are drawn on
@@ -115,6 +116,54 @@ units and 30 s live charts:
   damaged frames, log file), Settings
 
 The ☀ button switches to a high-contrast theme for bright sunlight.
+
+## Time limits and where work runs
+
+**Time limits** (Camera & vision, vision pipeline). Each processor and link shows
+"time of limit". Over it, or with pictures left out, it turns red, the steps
+waiting for it amber, and the line above names both (kept for 3 s, to be readable).
+
+| Step | Time shown | Limit |
+|---|---|---|
+| Motion tracking | exposure to position, longest in the last second (Pi, `lag_ms`) | 150 ms; also late when pictures are left out (`dropped`) |
+| Runway recognition | one comparison (Pi, `look_ms`) | until the next picture is wanted: 500 / 250 / 125 ms on the way in |
+| Video compression | exposure to compressed picture (Pi, `video_ms`) | 2/7 of the avoidance delay (100 ms) |
+| Flight control | work in each control step (`cpu_pct`) | 5 ms |
+| Serial link | computed from message size and `pi_baud` | the time to the next message |
+| Between programs on the Pi | in memory, below 1 ms: not measured | the next picture |
+| Video over Wi-Fi | how much later than the quickest picture of the last 30 s (the Pi's clock is not ours, so the fixed part of the delay is not in it) | 1/7 (50 ms) |
+| Telemetry | longest gap between attitudes | 600 ms: beyond it a picture cannot be placed and is thrown away |
+| Runway finder | adding a picture; the search | the next picture (0.3 s); the next search (4 s) |
+| Obstacle detector | picture to answer | 6/7, all from the camera on (300 ms) |
+| Avoid command | simulator only | 1/7 (50 ms) |
+| Live picture | decoding one picture | 50 ms |
+
+The avoidance delay is the one the planner counts on (Settings, 0.35 s): if every
+step keeps its share, the plan holds. In the simulator the Pi's times are
+estimates; "The Pi is this many times slower" (Simulator panel) shows what a slow
+one does.
+
+**Where work runs on this computer** (`placer.js`). Nothing is assumed about the
+computer. Each way to do a piece of work is timed on the real work, and the
+quickest one at the moment gets the next job:
+
+* just before a job a small fixed one is run on each processor; if it takes
+  longer than it has at best, something else keeps that processor busy, and the
+  time expected there goes up with it
+* a processor our own work keeps busy for over 60 % of the time gets no more
+  while another one is in time
+* it changes only for a gain of 20 % or more, and times the others again now and
+  then; one that fails is left alone for 30 s
+
+| Work | Can run on |
+|---|---|
+| Runway search | a CPU core beside the page, or the GPU (WebGPU). Both give the same answer. Without either, the page itself in slices |
+| Adding pictures to the ground map | the page (under 1 ms a picture; sending it elsewhere would cost more) |
+| Live picture, H.264 | the video chip or the CPU (WebCodecs); changes at a key frame |
+| Live picture, MJPEG | the browser decides and does not say |
+| Obstacle detector | not written yet; to be added to the same chooser with an NPU, GPU and CPU way |
+
+An NPU does neural networks only, so it is of use to the obstacle detector alone.
 
 ## Warnings
 
@@ -618,7 +667,7 @@ numbers.
 ground/gcs.py            program: links, logging, camera, WebSocket server
 ground/protocol.py       telemetry encoder/decoder (matches the firmware)
 ground/web/index.html    the screen
-ground/web/static/       app.js (screen logic), runway.js (runway recognition), mapview.js (map zoom), glidepanel.js (glide range), sim/ (demo plane), style.css
+ground/web/static/       app.js (screen logic), runway.js (runway recognition), runwaywork.js + runwayworker.js (its search, on another core or the GPU), placer.js (which processor), visionpanel.js (vision pipeline), mapview.js (map zoom), glidepanel.js (glide range), sim/ (demo plane), style.css
 ground/logs/             telemetry logs (*.tlm), CSV exports
 ground/media/            photos and videos
 ground/settings.json     your settings (battery, motor/prop, camera URLs)

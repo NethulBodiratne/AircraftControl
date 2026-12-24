@@ -32,6 +32,9 @@ class RunwayWatch {
   // Its length by the latest pictures; 0 = its end was not seen.
   float length() const { return map_.length() > 0.0f ? map_.length() + (have_ ? b_.s[RunwayBelief::END] : 0.0f) : 0.0f; }
   const RunwayBelief& belief() const { return b_; }
+  // Seconds from the picture last used to the next one wanted: the time there
+  // is to work on it.
+  float due() const { return due_; }
   void doubt(float sd, float yawSd);
   bool following() const { return have_; }
   // For tests and the status line
@@ -39,6 +42,7 @@ class RunwayWatch {
 
  private:
   bool ahead(const RunwayPose& p, float* out) const;
+  float rate(float out) const;
   void moved(double t, const RunwayPose& p);
   static void turned(RunwayBelief* b, float dx, float dy);
   void cap(int i, float most);
@@ -56,6 +60,7 @@ class RunwayWatch {
   float learnAt_ = -1e9f;
   bool wait_ = false;                     // a first match, waiting for a second
   int wrong_ = 0, outlines_ = 0, passes_ = 0;
+  float due_ = 0.5f;
 };
 
 }  // namespace vio

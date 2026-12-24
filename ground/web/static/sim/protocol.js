@@ -22,7 +22,7 @@
     NAV: ["t_ms", "mode", "pn", "pe", "vn", "ve", "wn", "we", "va", "vio_hdg_off", "vio_scale",
       "pos_sd", "vio_h", "features", "vio_st", "vio_age_ms", "rejects"],
     PI: ["t_ms", "alive", "vio_req", "cpu_pct", "temp_c", "freq_mhz", "lag_ms", "dropped",
-      "blade_pct", "recording", "throttled", "mode"],
+      "blade_pct", "recording", "throttled", "mode", "look_ms", "look_due_ms", "video_ms"],
     LNK: ["t_ms", "tier", "rssi", "loss", "lr", "ftm_run", "frames", "period_ms", "reason", "valid_pct",
       "scatter", "range", "range_src", "range_age_ms", "bw", "bw_reason", "bw_sw", "dl_st", "dl_n", "dl_e",
       "dl_sd", "dl_r0", "dl_cands", "dl_clusters", "dl_lead", "dl_rechecks", "reach", "reach_range", "reach_st"],

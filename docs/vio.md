@@ -18,7 +18,7 @@ what is built and how to use it.
  phase, arming, quality ─ STATE 5 Hz ────────▶ start/stop,             (376×240 grey,
                                                 power, restart           blade mask,
  nav filter (50 Hz) ◀──── VIO 20 Hz ─────────── pose, velocity          manual exposure)
-   position, wind,  ◀──── HEALTH 1 Hz ──────── CPU, lag, drops ──▶ recorder (SD card):
+   position, wind,  ◀──── HEALTH 1 Hz ──────── CPU, times, drops▶ recorder (SD card):
    VIO scale/heading                                                  EuRoC frames + IMU,
  altitude estimator ◀─ VIO height (no baro)                          H.264 flight video
  telemetry: $NAV, $PI ─▶ ground station

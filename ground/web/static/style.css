@@ -293,9 +293,14 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
 .vispics canvas.wide { aspect-ratio: 16 / 9; } .vispics canvas.map { aspect-ratio: 10 / 3; } .vispics canvas.sq { aspect-ratio: 1; max-width: 300px; }
 .vispics .two { min-height: 2.8em; }
 #vis-fix { table-layout: fixed; } #vis-fix th, #vis-fix td { padding: 4px 5px; font-size: 12px; white-space: nowrap; overflow: hidden; }
-.visflow { overflow-x: auto; } .visflow svg { display: block; width: 100%; min-width: 960px; font-family: var(--sans); }
+.visholds { height: 58px; overflow: auto; line-height: 1.45; margin: 0 0 8px; padding: 6px 10px; border-left: 4px solid var(--ok); background: var(--bg); font-size: 13.5px; font-variant-numeric: tabular-nums; } .visholds.late { border-color: var(--crit); font-weight: 600; }
+#vis-places { table-layout: fixed; min-width: 680px; margin-bottom: 4px; } #vis-places td { height: 2.9em; vertical-align: top; font-variant-numeric: tabular-nums; } #vis-places th:nth-child(1), #vis-places th:nth-child(4) { width: 20%; } #vis-places th:nth-child(2) { width: 24%; }
+.visflow { overflow-x: auto; margin-bottom: 12px; } .visflow svg { display: block; width: 100%; min-width: 1020px; font-family: var(--sans); }
 .visflow .lane { fill: none; stroke: var(--line); stroke-dasharray: 4 4; } .visflow .lane-t { fill: var(--muted); font-size: 11px; letter-spacing: .06em; }
 .vf-box rect { fill: var(--bg); stroke: var(--line); stroke-width: 1.5; } .vf-box.on rect { stroke: var(--ok); } .vf-box.wait rect { stroke: var(--warn); }
 .vf-box circle { fill: var(--line); } .vf-box.on circle { fill: var(--ok); } .vf-box.wait circle { fill: var(--warn); }
 .vf-box .t { fill: var(--text); font-size: 14px; font-weight: 700; } .vf-box .w { fill: var(--accent); font-size: 11.5px; } .vf-box .v { fill: var(--text); font-size: 12px; font-variant-numeric: tabular-nums; }
 .vf-arrow path { fill: none; stroke: var(--line); stroke-width: 2; } .vf-arrow.on path { stroke: var(--accent); } .vf-arrow text { fill: var(--muted); font-size: 11.5px; } .vf-arrow.on text { fill: var(--text); }
+.vf-box .d { fill: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; } .vf-box .m0, .vf-box .m { stroke-width: 4; fill: none; stroke: var(--line); } .vf-box .m { stroke: var(--ok); } .vf-box.off .m0 { opacity: 0; }
+.vf-arrow .d { font-size: 11px; font-variant-numeric: tabular-nums; } .vf-arrow.on .d { fill: var(--muted); }
+.vf-box.late rect, .vf-box.late .m, .vf-arrow.late path { stroke: var(--crit); } .vf-box.late circle, .vf-box.late .d, .vf-arrow.late text, .vf-arrow.late .d { fill: var(--crit); }

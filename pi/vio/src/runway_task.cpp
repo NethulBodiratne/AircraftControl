@@ -40,7 +40,7 @@ bool RunwayTask::start(const std::vector<float>& rays, int w, int h, const float
   quit_ = false;
   next_.full = false;
   haveFix_ = learned_ = plain_ = false;
-  looks_ = sent_ = skipped_ = msMax_ = 0;
+  looks_ = sent_ = skipped_ = msMax_ = msNow_ = dueNow_ = 0;
   running_ = true;
   th_ = std::thread([this] { work(); });
   return true;
@@ -195,6 +195,11 @@ void RunwayTask::work() {
     const int ms = static_cast<int>((monotonicNs() - t0) / 1000000);
     std::lock_guard<std::mutex> l(m_);
     msMax_ = std::max(msMax_, ms);
+    const int due = std::max(1, static_cast<int>(1000.0f * watch_->due()));
+    if (dueNow_ == 0 || static_cast<long>(ms) * dueNow_ >= static_cast<long>(msNow_) * due) {  // the one nearest its limit
+      msNow_ = std::max(ms, 1);
+      dueNow_ = due;
+    }
     looks_ = watch_->looks;
     sent_ = watch_->sent;
     learned_ = watch_->ready();
@@ -232,6 +237,13 @@ bool RunwayTask::runway(pilink::Runway* r) const {
   if (!learned_ && !plain_) return false;
   *r = rwy_;
   return true;
+}
+
+void RunwayTask::times(int* ms, int* dueMs) {
+  std::lock_guard<std::mutex> l(m_);
+  *ms = msNow_;
+  *dueMs = dueNow_;
+  msNow_ = dueNow_ = 0;
 }
 
 void RunwayTask::counts(int* looks, int* sent, int* skipped, int* msMax) {

@@ -1373,7 +1373,7 @@ const detections = [];
 function updateDetections() {
   const o = fresh("OBS", 1.5) ? msg("OBS") : null;
   const t = now();
-  if (o && !detections.some((d) => d.t_ms === o.t_ms && d.cls === o.cls && d.bearing === o.bearing)) detections.push({ ...o, seen: t });
+  if (o && !detections.some((d) => d.t_ms === o.t_ms && d.cls === o.cls && d.bearing === o.bearing)) { detections.push({ ...o, seen: t }); VIS.obsAge = Math.max(0, planeClock() - o.t_ms); }   // camera to answer
   // keep only the latest batch (one detection per object), dropping old frames
   const newest = detections.reduce((m, d) => Math.max(m, d.t_ms), 0);
   for (let i = detections.length - 1; i >= 0; i--) {
@@ -1463,7 +1463,7 @@ function renderCamera() {
     if (S.demo) {
       let cv = box.querySelector("canvas.demo");
       if (!cv) { box.innerHTML = ""; cv = document.createElement("canvas"); cv.className = "demo"; cv.width = 640; cv.height = 360; box.appendChild(cv); }
-      drawDemoCamera(cv);
+      const t0 = performance.now(); drawDemoCamera(cv); VIS.draw = 0.9 * (VIS.draw || 0) + 0.1 * (performance.now() - t0);
     } else if (S.backend && streaming && cam.codec === "h264") {
       if (!box.querySelector("canvas.h264"))
         box.innerHTML = `<canvas class="h264" width="640" height="360"></canvas><canvas class="overlay" width="640" height="360"></canvas>`;
@@ -1492,10 +1492,26 @@ function renderCamera() {
 
 // H.264 live video (Pi program, live_codec h264): the ground station sends
 // one access unit per WebSocket message, starting at a key frame; the
-// browser's own decoder (WebCodecs, hardware where it has one) turns them
-// into pictures. One decoder feeds every H.264 canvas on the page.
+// browser's own decoder (WebCodecs) turns them into pictures. One decoder feeds
+// every H.264 canvas on the page. Where the computer has both a video chip and
+// a software decoder, both are timed and the quicker one is used (placer.js);
+// a change is only possible at a key frame.
 const H264VIEW = {
   ws: null, dec: null, canvases: new Set(), note: "", waitKey: true, ts: 0,
+  place: new Placer({ deadline: 50, every: 50, retry: 300 }), ways: null, way: null, t0: new Map(), took: [], shown: -1, ms: null,
+  // Which of the two there are, once per stream
+  async look(codec) {
+    this.ways = []; this.place.ways = []; this.place.cur = null;
+    for (const [id, proc, hardwareAcceleration] of [["chip", "video chip", "prefer-hardware"], ["cpu", "CPU", "prefer-software"]]) {
+      try { if ((await VideoDecoder.isConfigSupported({ codec, optimizeForLatency: true, hardwareAcceleration })).supported) this.place.add(id, proc); } catch (e) { /* not this one */ }
+    }
+  },
+  mid() { const v = this.took.slice().sort((a, b) => a - b); return v.length ? v[v.length >> 1] : null; },
+  // A key frame comes: the pictures since the last one say how quick this way is
+  next() {
+    const m = this.mid(); if (this.way && this.took.length >= 5) this.place.note(this.way, m, now(), 1, this.took.reduce((a, b) => a + b, 0));
+    this.took = []; return this.place.ways.length ? this.place.pick(now()) : null;
+  },
   attach(cv) {
     this.canvases.add(cv);
     if (this.ws) return;
@@ -1504,7 +1520,7 @@ const H264VIEW = {
     this.ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/camera/h264");
     this.ws.binaryType = "arraybuffer";
     this.ws.onmessage = (e) => this.feed(new Uint8Array(e.data));
-    this.ws.onclose = () => { this.ws = null; if (this.dec && this.dec.state !== "closed") this.dec.close(); this.dec = null; };
+    this.ws.onclose = () => { this.ws = null; if (this.dec && this.dec.state !== "closed") this.dec.close(); this.dec = null; this.ways = null; this.way = null; this.ms = null; this.t0.clear(); };
   },
   stop() {
     this.canvases.clear();
@@ -1524,22 +1540,36 @@ const H264VIEW = {
   },
   feed(au) {
     const { types, sps } = this.scan(au), key = types.includes(5);
+    let to = this.way;
+    if (key && sps && this.dec && this.dec.state !== "closed") {
+      to = this.next();
+      if (to !== this.way) { const old = this.dec; this.dec = null; old.flush().then(() => old.close(), () => {}); }   // what it still holds is shown first
+    }
     if (!this.dec || this.dec.state === "closed") {
       if (!sps) return;     // wait for a key frame with its SPS
+      if (this.dec && this.way) { const w = this.place.way(this.way); if (w && !w.n && !this.took.length) this.place.remove(this.way); else this.place.failed(this.way, now()); to = this.place.pick(now()); }
       const hex = (b) => b.toString(16).padStart(2, "0");
       const codec = `avc1.${hex(sps[0])}${hex(sps[1])}${hex(sps[2])}`;
-      this.dec = new VideoDecoder({
-        output: (frame) => { for (const cv of this.canvases) { if (cv.width !== frame.displayWidth) { cv.width = frame.displayWidth; cv.height = frame.displayHeight; } cv.getContext("2d").drawImage(frame, 0, 0); } frame.close(); },
-        error: (e) => { this.note = "H.264 decoder: " + e.message; this.waitKey = true; },
+      if (!this.ways) this.look(codec);
+      this.way = to; this.took = [];
+      const dec = this.dec = new VideoDecoder({
+        output: (frame) => {
+          const t = this.t0.get(frame.timestamp); this.t0.delete(frame.timestamp);
+          if (t && dec === this.dec) { const ms = performance.now() - t; this.took.push(ms); if (this.took.length > 200) this.took.shift(); this.ms = this.ms == null ? ms : 0.9 * this.ms + 0.1 * ms; }
+          if (frame.timestamp <= this.shown) { frame.close(); return; }     // the decoder before this one, late
+          this.shown = frame.timestamp; this.note = "";
+          for (const cv of this.canvases) { if (cv.width !== frame.displayWidth) { cv.width = frame.displayWidth; cv.height = frame.displayHeight; } cv.getContext("2d").drawImage(frame, 0, 0); } frame.close();
+        },
+        error: (e) => { if (dec !== this.dec) return; this.note = "H.264 decoder: " + e.message; this.waitKey = true; },
       });
       // No description: the decoder expects Annex B (start codes), as sent.
-      this.dec.configure({ codec, optimizeForLatency: true });
+      this.dec.configure({ codec, optimizeForLatency: true, hardwareAcceleration: to === "chip" ? "prefer-hardware" : to === "cpu" ? "prefer-software" : "no-preference" });
       this.waitKey = true;
     }
     if (this.waitKey && !key) return;
     this.waitKey = false;
     if (this.dec.decodeQueueSize > 10) { this.waitKey = true; return; }   // falling behind: skip to the next key frame
-    this.ts += 50000;
+    this.ts += 50000; this.t0.set(this.ts, performance.now()); if (this.t0.size > 60) this.t0.delete(this.t0.keys().next().value);
     try { this.dec.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: this.ts, data: au })); }
     catch (e) { this.note = "H.264 decoder: " + e.message; this.waitKey = true; }
   },

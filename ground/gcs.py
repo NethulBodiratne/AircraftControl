@@ -418,16 +418,27 @@ class VideoStats:
         self.fps = self.kbps = 0.0
         self.lost = 0
         self.jitter_ms = 0.0
+        self.late_ms = self.gap_ms = 0.0
         self.codec = None
         self.transport = None
         self._n = self._bytes = 0
         self._t = time.monotonic()
         self._prev = None
-        self._jit = 0.0
+        self._jit = self._late = self._gap = 0.0
+        self._best = []     # (time, smallest arrival minus capture) per second, half a minute
+        self._low = None
 
     def frame(self, nbytes, t_ms):
         now = time.monotonic()
+        # The Pi's clock is not ours: how much later than the quickest picture
+        # of the last half minute this one came is what the link added.
+        lag = now * 1000.0 - t_ms
+        if self._best and abs(lag - self._best[-1][1]) > 60000:
+            self._best, self._low = [], None    # the Pi restarted, or its clock wrapped
+        self._low = lag if self._low is None else min(self._low, lag)
+        self._late = max(self._late, lag - min([self._low] + [b for _, b in self._best]))
         if self._prev is not None:
+            self._gap = max(self._gap, (now - self._prev[0]) * 1000.0)
             dt_rx = (now - self._prev[0]) * 1000.0
             dt_tx = (t_ms - self._prev[1]) & 0xFFFFFFFF
             if dt_tx < 5000:
@@ -440,6 +451,10 @@ class VideoStats:
             self.fps = self._n / span
             self.kbps = self._bytes * 8 / 1000.0 / span
             self.jitter_ms = self._jit
+            self.late_ms, self.gap_ms = self._late, self._gap
+            self._best = [b for b in self._best if now - b[0] < 30.0] + [(now, self._low)]
+            self._low = None
+            self._late = self._gap = 0.0
             self._n = self._bytes = 0
             self._jit = 0.0
             self._t = now
@@ -447,7 +462,7 @@ class VideoStats:
     def info(self):
         return {"codec": self.codec, "transport": self.transport,
                 "kbps": round(self.kbps), "lost": self.lost,
-                "jitter_ms": round(self.jitter_ms)}
+                "jitter_ms": round(self.jitter_ms), "late_ms": round(self.late_ms), "gap_ms": round(self.gap_ms)}
 
 
 class _VideoUdp(asyncio.DatagramProtocol):

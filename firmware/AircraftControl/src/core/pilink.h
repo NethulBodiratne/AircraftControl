@@ -136,6 +136,11 @@ struct Health {
   uint8_t recording;    // 1 = dataset/video recording on
   uint8_t throttled;    // Pi firmware throttle flags (under-voltage etc.)
   uint8_t mode;         // bits 0-2: 0 light, 1 medium; HEALTH_MODE_* flags
+  // How long the work took in the last second (longest), and how long it may
+  // take; 0 = not done in that second.
+  uint16_t look_ms;     // comparing one picture with the learned runway
+  uint16_t look_due_ms; // until the next picture is wanted
+  uint16_t video_ms;    // camera exposure to compressed picture
 };
 // The runway of this flight is learned well enough to be recognised (FIX).
 const uint8_t HEALTH_MODE_RUNWAY = 0x08;

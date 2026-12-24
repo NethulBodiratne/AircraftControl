@@ -1123,13 +1123,13 @@ static void testPiLink() {
   CHECK(got && decodeState(ps.payload(), ps.length(), &sd));
   CHECK(sd.vio_req == VIO_RUN && sd.phase == 5 && sd.agl_m == -1.0f && sd.heading_ref_rad == 0.5f && sd.yaw_rad == 0.6f);
 
-  Health h = {55, -3, 600, 48, 2, 12, 1, 0, 1};
+  Health h = {55, -3, 600, 48, 2, 12, 1, 0, 1, 90, 125, 41};
   n = encodeHealth(h, buf, sizeof(buf));
   got = false;
   for (size_t i = 0; i < n; ++i) got = ps.feed(buf[i]);
   Health hd;
   CHECK(got && decodeHealth(ps.payload(), ps.length(), &hd));
-  CHECK(hd.cpu_pct == 55 && hd.temp_c == -3 && hd.freq_mhz == 600 && hd.blade_pct == 12 && hd.mode == 1);
+  CHECK(hd.cpu_pct == 55 && hd.temp_c == -3 && hd.freq_mhz == 600 && hd.blade_pct == 12 && hd.mode == 1 && hd.look_ms == 90 && hd.look_due_ms == 125 && hd.video_ms == 41);
 
   Fix f = {9, {1.0f, 2.0f, 3.0f}, 1.5f, 0.7f, 4};
   n = encodeFix(f, buf, sizeof(buf));
@@ -2059,7 +2059,7 @@ static void testPiState() {
     nv.rejects = 65535;
     char buf[tlm::kMaxLine];
     CHECK(tlm::encodeNav(buf, sizeof(buf), st, nv) > 0);
-    pilink::Health h = {100, -128, 65535, 65535, 65535, 255, 255, 255, 255};
+    pilink::Health h = {100, -128, 65535, 65535, 65535, 255, 255, 255, 255, 65535, 65535, 65535};
     CHECK(tlm::encodePi(buf, sizeof(buf), st, h, true, 2) > 0);
   }
   FlightController fc;

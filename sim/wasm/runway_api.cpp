@@ -40,6 +40,7 @@ API int rw_frame(double t, float x, float y, float h, float r, float p, float ya
   gOut[0] = f.x; gOut[1] = f.y; gOut[2] = f.sdx; gOut[3] = f.sdy;
   return 1;
 }
+API float rw_due() { return gWatch.due(); }
 API int rw_ready() { return gWatch.ready() ? 1 : 0; }
 API int rw_count(int k) { return k == 0 ? gWatch.looks : k == 1 ? gWatch.found : gWatch.sent; }
 API float rw_width() { return gMap.width(); }

@@ -37,7 +37,7 @@ const SIMFIELDS = [
   ["Sensors fitted", [
     ["fitAirspeed", "Airspeed (differential sensor)", "check"], ["fitPitotBaro", "Pitot barometer", "check"], ["fitImu2", "Backup IMU", "check"], ["fitMags", "Two compasses", "check"], ["fitCurrent", "Current sensor", "check"], ["fitRange", "Rangefinder", "check"], ["rangeType", "Rangefinder type", "select", ["tfluna", "vl53l1x"], ["TF-Luna lidar (8 m)", "VL53L1X ToF (1.3 m in sun)"]], ["fitGps", "GPS (not in v1)", "check"],
     ["fitEsc", "ESC telemetry (RPM)", "check"], ["detector", "Camera + obstacle detector", "check"],
-    ["fitPi", "Pi + camera running VIO (camera navigation)", "check"], ["fitDongle", "Ground dongle: radio link tiers, long range, FTM ranging", "check"],
+    ["fitPi", "Pi + camera running VIO (camera navigation)", "check"], ["piSlow", "The Pi is this many times slower", "range", 1, 4, 0.5], ["fitDongle", "Ground dongle: radio link tiers, long range, FTM ranging", "check"],
     ["rssiP0", "Dongle signal at 1 m (dBm; −30 ≈ link to 300 m, −40 ≈ 110 m)", "range", -50, -20, 1], ["ftmRange", "FTM works out to (m)", "range", 30, 300, 10],
     ["dongleN", "Dongle really at: m north of take-off (not told to the plane)", "range", -150, 150, 5], ["dongleE", "… m east of take-off", "range", -150, 150, 5],
     ["multipath", "Ground reflections (extra FTM m at low elevation)", "range", 0, 5, 0.5], ["ftmOutliers", "FTM sessions taken off a reflection (%)", "range", 0, 20, 1],

@@ -78,7 +78,8 @@ def main():
           nv["vio_h"] == 8.4 and nv["features"] == 64 and nv["vio_age_ms"] == 40 and nv["rejects"] == 3, f"NAV {nv}")
     pi = got["PI"]
     check(pi["alive"] == 1 and pi["vio_req"] == 2 and pi["cpu_pct"] == 47 and pi["temp_c"] == 61 and
-          pi["freq_mhz"] == 700 and pi["lag_ms"] == 52 and pi["blade_pct"] == 9 and pi["throttled"] == 5, f"PI {pi}")
+          pi["freq_mhz"] == 700 and pi["lag_ms"] == 52 and pi["blade_pct"] == 9 and pi["throttled"] == 5 and
+          pi["look_ms"] == 90 and pi["look_due_ms"] == 125 and pi["video_ms"] == 41, f"PI {pi}")
     r = got["RED"]
     check(r["imu_act"] == 2 and r["imu1_ok"] == 0 and r["imu2_ok"] == 1 and
           r["gyro_diff"] == 3.4 and r["mag1_n"] == 1.02 and r["mag_hdg"] == -123.4 and
