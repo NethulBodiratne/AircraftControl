@@ -215,11 +215,11 @@ Simulator (the Pi's own code on rendered pictures, runway 20 x 3 m, random field
 
 | Wind | flights | from – to | in the first metre | short of the edge | beside the middle, worst |
 |---|---|---|---|---|---|
-| none | 60 | −0.2 – 1.4 m | 47 | 2 (0.1 and 0.2 m) | 1.1 m |
-| 2 m/s, nearly ahead | 16 | 0.3 – 1.4 m | 14 | none | 1.0 m |
-| 2 m/s across | 16 | 0.2 – 1.5 m | 13 | none | 1.9 m |
-| 3 m/s ahead, gusty | 16 | 0.1 – 1.1 m | 13 | none | 0.9 m |
-| 3 m/s from behind, lands from the far end | 16 | 0.4 – 1.2 m | 11 | none | 0.9 m |
+| none | 60 | −0.3 – 1.2 m | 52 | 2 (0.2 and 0.3 m) | 1.0 m |
+| 2 m/s, nearly ahead | 16 | 0.4 – 1.2 m | 13 | none | 0.8 m |
+| 2 m/s across | 16 | −0.3 – 1.4 m | 9 | 2 (0.1 and 0.3 m) | 1.9 m |
+| 3 m/s ahead, gusty | 16 | −0.1 – 0.8 m | 15 | 1 (0.1 m) | 0.8 m |
+| 3 m/s from behind, lands from the far end | 16 | 0.6 – 1.1 m | 15 | none | 0.8 m |
 | none, camera recognition off | 24 | −3.4 – 5.9 m | 5 | 6 | 5.7 m |
 
 (An earlier version of this table was wrong: it took the place where the flight
