@@ -319,8 +319,15 @@ void SensorManager::process(const FcSensorFrame& in, FcSensorFrame& out,
   uint8_t baroSrc = b1 ? 1 : 0;
   if (!b1 && b2 && baro1Ms_ != 0) {
     // Static port lost: pitot (total) pressure minus the dynamic pressure.
-    // With as_src = 0 the differential sensor keeps q live; otherwise the
-    // last value is held (airspeed is gone, the controller flies on pitch).
+    // With as_src = 0 the differential sensor keeps q live. Otherwise it is
+    // worked out from the navigation's airspeed. (It used to be held at its
+    // last value: lost at 18 m/s and flown on at 10, the height read 13 m too
+    // much, and the plane turned its circles into the ground.)
+    if (qLive) qScale_ = 1.0f;
+    if (!qLive && vGuess_ >= 0.0f) {
+      qHold_ += (qScale_ * 0.6f * vGuess_ * vGuess_ - qHold_) * clampf(dt * 2.0f, 0.0f, 1.0f);
+      qValid_ = true;
+    }
     out.baro_pressure_pa = baro2Pa_ - (qValid_ ? qHold_ : 0.0f);
     out.baro_temp_c = baro1T_;
     out.baro_ok = 1;

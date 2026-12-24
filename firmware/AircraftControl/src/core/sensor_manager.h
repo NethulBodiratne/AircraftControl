@@ -68,6 +68,16 @@ class SensorManager {
   void process(const FcSensorFrame& in, FcSensorFrame& out, Params& p,
                uint32_t nowMs, float dt, bool airborne, float roll, float pitch);
 
+  // Airspeed as well as it is known without a sensor for it, m/s: with the
+  // static port lost, the pitot barometer's height hangs on it.
+  void setAirspeedGuess(float v) { vGuess_ = v; }
+  // The height from it is too high by e metres (the rangefinder sees the
+  // ground): the guess reads fast by that much, and goes on doing so.
+  void teachGuess(float e, float dt) {
+    const float q = 0.6f * vGuess_ * vGuess_;
+    if (st_.baro_src == 2 && q > 20.0f) qScale_ = clampf(qScale_ - clampf(dt, 0.0f, 0.05f) * 11.8f * e / q, 0.5f, 1.4f);
+  }
+
   // Heading from the active magnetometer (rad, magnetic + declination).
   bool headingValid() const { return magActive_ != 0; }
   float heading() const { return magHdg_; }
@@ -123,6 +133,8 @@ class SensorManager {
   float baro1Pa_, baro2Pa_, baro1T_;
   float qHold_;                  // dynamic pressure, Pa (filtered)
   bool qValid_;
+  float qScale_ = 1.0f;
+  float vGuess_ = -1.0f;         // m/s, below 0: none
 
   uint32_t mag1Ms_, mag2Ms_;
   uint32_t mag1BadUntil_, mag2BadUntil_;  // rejected: wait before trusting again

@@ -63,9 +63,13 @@ to be found.
   station centres the map on this flight's take-off, so the take-off point
   and the track could be drawn ~60 m off with no warning. Look at what the
   map should show (or warn) without VIO.
-* **A barometer failing while a hard-flying pilot has control**: 5-6 of 100
-  random flights end on a wingtip, all of this kind (glide-down with a height
-  only from the pitot barometer or the rangefinder). The same with older code.
+* (Fixed: a barometer failing while a pilot flies hard. The height from the
+  pitot barometer took off the dynamic pressure of the moment it failed: lost
+  at 18 m/s and gliding at 10, it read 13 m too high, the rangefinder was
+  called wrong, and the plane circled into the ground. The dynamic pressure
+  now follows the navigation's airspeed, corrected whenever the rangefinder
+  sees the ground. 140 such flights: 104 crashes before, 2 now, both without
+  the pitot barometer, so without any height source but the rangefinder.)
 * **CI and local results differ** for some seeds (vio_dropout seeds 2 and 3;
   1, 4 and 5 match), repeatably on each machine: likely floating-point
   differences in the compiled simulator. Relying on the 5-flight median.

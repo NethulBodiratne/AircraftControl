@@ -47,6 +47,10 @@ SCENARIOS = [
     ("with_airspeed_sensor", "--mission circuit --airspeed", {}),
     ("heavy_vibration", "--mission orbit --vibration 0.6", {}),
     ("battery_runs_low", "--mission orbit --battery-mah 150", {}),
+    # The same while a pilot flies it hard, faster than it glides later: the
+    # height from the pitot barometer must follow the speed.
+    ("baro_lost_hand_flown", "--mission orbit --radio --rssi-p0 -30 --arm-at 30 --manual 52-90 "
+     "--pilot random --wind 1.5 --fail baro@57 --duration 326", {"seeds": 10}),
     ("baro_fails_in_flight", "--mission orbit --fail baro@30", {}),
     ("rangefinder_fails", "--mission circuit --fail range@20", {}),
     ("upset_recovery", "--mission orbit --set target_alt_m=20 "

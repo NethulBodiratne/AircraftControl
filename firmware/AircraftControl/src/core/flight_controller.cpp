@@ -167,7 +167,14 @@ void FlightController::setPhase(uint8_t phase) {
     brakeV_ = phase_ == FC_PHASE_TAKEOFF_ROLL
                   ? tk_.rollSpeed
                   : touchdownGroundSpeed();
-    brakeActive_ = armed_ && (p_.brake_spoiler_deg > 0.5f || canReverse());
+    // (Speed sensor lost in flight and no camera: the ground speed is a guess,
+    // and reverse thrust on a plane that has nearly stopped stands it on its
+    // nose. It rolls out instead.)
+    bool guess = (faults_ & FC_FAULT_AIRSPEED) && (faults_ & (FC_FAULT_BARO_BACKUP | FC_FAULT_BARO));
+#if FC_NAV
+    guess = guess && nav_.out().mode != NAV_VIO;
+#endif
+    brakeActive_ = armed_ && !guess && (p_.brake_spoiler_deg > 0.5f || canReverse());
     if (brakeActive_ && canReverse()) emit(EV_BRAKE, brakeV_);
   }
   phase_ = phase;
@@ -519,6 +526,14 @@ void FlightController::update(const FcSensorFrame& raw, uint32_t nowUs,
 
 #if FC_REDUNDANCY
   // Pick healthy sensors, cross-check the redundant ones.
+  {
+    float v = -1.0f;
+#if FC_NAV
+    if (!airborne_) v = phase_ == FC_PHASE_TAKEOFF_ROLL ? tk_.rollSpeed : phase_ == FC_PHASE_ROLLOUT ? maxf(brakeV_, 0.0f) : 0.0f;
+    else if (nav_.out().mode != 0) v = clampf(nav_.out().va, 0.8f * tk_.speeds.vs, 35.0f);
+#endif
+    smgr_.setAirspeedGuess(v);
+  }
   smgr_.process(raw, sel_, p_, nowMs_, dt, airborne_, att_.roll(), att_.pitch());
   float evValue = 0.0f;
   for (int ev = smgr_.takeEvent(&evValue); ev != 0; ev = smgr_.takeEvent(&evValue))
@@ -865,6 +880,12 @@ void FlightController::updateEstimates(const FcSensorFrame& s, float dt) {
     if (baroUse) alt_.correctBaro(s.baro_pressure_pa);
 #if FC_NAV
     else if (vioHeightUsable()) alt_.correctHeight(nav_.out().height);
+    else if (airborne_) {
+      // Climbing is where the nose points, less the angle of attack: from the
+      // trim at cruise speed, more the slower it flies.
+      const float vc = p_.cruise_speed_mps, v = nav_.out().mode != 0 ? clampf(nav_.out().va, 0.7f * vc, 2.0f * vc) : vc;
+      alt_.correctClimb(v * sinf(att_.pitch() - p_.pitch_trim_deg * kDegToRad * vc * vc / (v * v)), dt);
+    }
 #endif
   }
   const bool baroAltLive = baroHealthy_ && alt_.hasReference() && armed_ &&
@@ -887,7 +908,10 @@ void FlightController::updateEstimates(const FcSensorFrame& s, float dt) {
   if (rangeHealthy_ && cosTilt > 0.8f && s.range_in_limits && baroAltLive) {
     const float h = rangeToWheelHeight(s.range_m, down, p_.range_dx_m, p_.main_half_track_m, p_.range_mount_m);
     const float diff = absf(alt_.baroAltitude() - h);
-    if (!rangeRejected_ && diff > 3.0f) {
+    // (With the static port lost and no airspeed the barometric height is the
+    // poorer of the two: only what cannot be is ignored then.)
+    const float most = (faults_ & FC_FAULT_BARO_BACKUP) && !airspeedHealthy_ ? 15.0f : 3.0f;
+    if (!rangeRejected_ && diff > most) {
       rangeRejected_ = true;
       rangeAgreeSinceMs_ = 0;
       rangeStuckAt_ = h;
@@ -896,7 +920,7 @@ void FlightController::updateEstimates(const FcSensorFrame& s, float dt) {
     } else if (rangeRejected_) {
       // (a reading stuck at one value agrees by itself once the plane is low:
       // it must have moved)
-      if (diff < 2.0f && absf(h - rangeStuckAt_) > 0.15f) {
+      if (diff < most - 1.0f && absf(h - rangeStuckAt_) > 0.15f) {
         if (rangeAgreeSinceMs_ == 0) rangeAgreeSinceMs_ = nowMs_;
         if (nowMs_ - rangeAgreeSinceMs_ > 1000) {
           rangeRejected_ = false;
@@ -926,7 +950,13 @@ void FlightController::updateEstimates(const FcSensorFrame& s, float dt) {
   if (aglFromRange_) {
     agl_ = lastRangeAgl_;
     const float maxCorr = baroHealthy_ ? 3.0f : 8.0f;
-    if (armed_ && agl_ < maxCorr && (alt_.hasReference() || !baroHealthy_)) alt_.correctRange(agl_);
+    if (armed_ && agl_ < maxCorr && (alt_.hasReference() || !baroHealthy_)) {
+#if FC_REDUNDANCY
+      if ((faults_ & FC_FAULT_BARO_BACKUP) && !airspeedHealthy_ && baroHealthy_) smgr_.teachGuess(alt_.baroAltitude() - agl_, dt);
+#endif
+      if (!baroHealthy_ && absf(alt_.altitude() - agl_) > 3.0f) alt_.setHeight(agl_);
+      alt_.correctRange(agl_);
+    }
   } else {
     agl_ = alt_.altitude();
   }
@@ -3509,7 +3539,7 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
         // Coasting on a smooth surface feels still too: with the camera the
         // speed itself decides.
         const bool quiet = brakeVio_ ? brakeV_ < 0.4f && gyroMag < 4.0f * kStillGyro
-                                     : gyroMag < kStillGyro && ax < 0.3f && (brakeV_ < 2.0f || tp > 10.0f);
+                                     : gyroMag < kStillGyro && ax < (tp > 5.0f ? 0.7f : 0.3f) && (brakeV_ < 2.0f || tp > 10.0f);
         // Reverse thrust also stops once the plane has been still for
         // 0.5 s, whatever the speed estimate says, so it never backs up.
         if (brakeActive_ && quiet && tp > 0.5f) {
@@ -3613,7 +3643,9 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       }
       // Roll out of the circle before the flare: a tail dragger landing in a
       // 15 degree bank can put a wingtip down. Below 3 m the wings go level.
-      if ((aglFromRange_ ? agl_ : (baroHealthy_ ? alt : 99.0f)) < 3.0f && !(gliding && gl_.active == 4)) rollSp_ = 0.0f;
+      // (A height worked out from the pitot barometer alone may be 2 m off.)
+      const float level = (faults_ & FC_FAULT_BARO_BACKUP) && !airspeedHealthy_ ? 5.5f : 3.0f;
+      if ((aglFromRange_ ? agl_ : (baroHealthy_ ? alt : 99.0f)) < level && !(gliding && gl_.active == 4)) rollSp_ = 0.0f;
       if (aglFromRange_ ? agl_ <= p_.flare_agl_m
                         : (baroHealthy_ && alt < p_.flare_agl_m + 0.6f)) {
         setPhase(FC_PHASE_FLARE);
@@ -3733,7 +3765,11 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
   }
   // Low-energy (stall) protection: limit the bank so the wing has lift to
   // spare (state from the previous cycle, see below).
-  const float rollLim = (lowEnergy_ ? 10.0f : p_.roll_max_deg) * kDegToRad;
+  // Close to the ground by a height that may be 2 m off (static port and
+  // airspeed lost, no rangefinder): nearly level, the wheels may touch any time.
+  const bool rough = (faults_ & FC_FAULT_BARO_BACKUP) && !airspeedHealthy_ && !aglFromRange_ && airborne_ &&
+                     (phase_ == FC_PHASE_FLARE || phase_ == FC_PHASE_EMERGENCY_LAND) && alt_.altitude() < 3.0f;
+  const float rollLim = (rough ? 5.0f : lowEnergy_ ? 10.0f : p_.roll_max_deg) * kDegToRad;
   rollSp_ = clampf(rollSp_, -rollLim, rollLim);
   // Twice the gain in the flare: at 8 m/s the ailerons have under half the
   // effect they have at cruise speed, and a gust near the ground let a wing
