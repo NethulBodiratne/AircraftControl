@@ -55,7 +55,8 @@ async function day(n, o) {
   const ses = new F.Session({ land: o.land, confirm: !!o.confirm });
   const sim = await BrowserSim.create((l) => { const [t, d] = Protocol.parseLine(l); last[t] = d; if (t === "EVT") evts.push(d.text); else if (t !== "console") ses.telemetry(t, d); lines++; }, (e) => { crash = e.text; });
   sim.setOptions({ obstacles: o.field || "field", fieldSeed: o.seed || 1, batteryMah: 2200,   // enough for circling and two go-arounds
-    wind: o.wind || 0, windDir: o.windDir || 0, turbulence: 0.3 });
+    wind: o.wind || 0, windDir: o.windDir || 0, turbulence: 0.3,
+    strip: { ...CamSim.STRIP, look: o.look || "asphalt" }, piVision: false });   // the ground station's own recognition; the Pi's: test_landing.js
   const cam = { hfov: 90, dPitch: 0.012, dYaw: -0.01, dRoll: 0.01 }, strip = { ...CamSim.STRIP, look: o.look || "asphalt" };
   let i = 0; const out = [];
   const run = (secs, each) => {

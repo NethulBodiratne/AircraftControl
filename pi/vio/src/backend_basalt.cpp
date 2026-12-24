@@ -88,6 +88,7 @@ class BasaltBackend : public VioBackend {
     // takes the cores of the thread that started it: pin around those calls.
     if (pin) pinThisThread({1});
     flow_ = basalt::OpticalFlowFactory::getOpticalFlow(vc, calib_);
+    flow_->input_queue.set_capacity(2);  // Basalt's own 10 would be half a second of old pictures
     if (pin) pinThisThread({2, 3});
     est_ = basalt::VioEstimatorFactory::getVioEstimator(vc, calib_, basalt::constants::g, true,
                                                         /*use_double=*/false);
@@ -184,7 +185,11 @@ class BasaltBackend : public VioBackend {
       uint16_t* d = m.ptr + y * m.pitch / sizeof(uint16_t);
       for (int x = 0; x < w; ++x) d[x] = static_cast<uint16_t>(s[x] << 8);
     }
-    flow_->input_queue.try_push(in);  // a full queue = Basalt is behind: drop this frame
+    // Basalt is behind: the oldest waiting picture makes room. What is worked
+    // on next is always the newest there is.
+    basalt::OpticalFlowInput::Ptr old;
+    while (!flow_->input_queue.try_push(in) && flow_->input_queue.try_pop(old)) {
+    }
   }
 
   bool poll(VioResult* r) override {
@@ -213,6 +218,21 @@ class BasaltBackend : public VioBackend {
   }
 
   int lastFeatures() const override { return features_; }
+
+  bool cameraRays(int w, int h, std::vector<float>* dir, float arm[3]) const override {
+    if (!calibLoaded_ || calib_.intrinsics.empty() || calib_.resolution[0][0] != w || calib_.resolution[0][1] != h) return false;
+    const Eigen::Matrix3d R = calib_.T_i_c[0].so3().matrix();
+    dir->resize(static_cast<size_t>(3 * w) * h);
+    for (int v = 0; v < h; ++v)
+      for (int u = 0; u < w; ++u) {
+        Eigen::Vector4d p(0, 0, 1, 0);
+        const bool ok = calib_.intrinsics[0].unproject(Eigen::Vector2d(u, v), p);
+        const Eigen::Vector3d d = ok ? Eigen::Vector3d(R * p.head<3>().normalized()) : Eigen::Vector3d(0, 0, 1);  // (straight down: never used)
+        for (int k = 0; k < 3; ++k) (*dir)[static_cast<size_t>(3 * (v * w + u) + k)] = static_cast<float>(d[k]);
+      }
+    for (int k = 0; k < 3; ++k) arm[k] = static_cast<float>(calib_.T_i_c[0].translation()[k]);
+    return true;
+  }
 
  private:
   const Config& cfg_;

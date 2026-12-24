@@ -46,7 +46,7 @@ async function readyCountdown() {
   let hb = 0;
   const run = (s) => { for (let i = 0; i < s * 20; i++) { sim.advance(0.05); if (i % 10 === 0) sim.rx(Protocol.heartbeat(hb++)); } };
   run(4); sim.rx(Protocol.command("mission 3")); run(0.5); sim.rx(Protocol.command("arm yes")); run(3);
-  check(sys.phase === "WAITRDY" && sys.armed === 0 && rdy.stage === 2 && rdy.left_s > 2.5 && rdy.left_s < 3.5 && out.us_esc === 1000,
+  check(sys.phase === "WAITRDY" && sys.armed === 0 && rdy.stage === 2 && rdy.left_s > 2.5 && rdy.left_s < 3.5 && out.us_esc === 1500,   // the middle: a bidirectional controller, stopped
     `5 s countdown, motor off: ${sys.phase} ${JSON.stringify(rdy)}`);
   sim.rx(Protocol.command("disarm")); run(8);
   check(sys.phase === "DISARM" && rdy.stage === 0, "disarm stops the countdown for good");

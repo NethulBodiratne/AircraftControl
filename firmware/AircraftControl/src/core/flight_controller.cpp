@@ -2477,6 +2477,7 @@ bool FlightController::tryArm(const FcSensorFrame& s) {
   gAround_ = bounces_ = 0;
   lastFixMs_ = 0;
   memset(&seen_, 0, sizeof(seen_));
+  seenPlain_ = false;
   gustLp_ = 0.0f;
   bounceSinceMs_ = 0;
   missionTimeUp_ = false;
@@ -3967,6 +3968,10 @@ void FlightController::pushFix(const pilink::Fix& m) {
 }
 
 void FlightController::pushRunway(const pilink::Runway& r) {
+  if (armed_ && r.width_m == 0.0f && !seenPlain_) {
+    seenPlain_ = true;
+    emit(EV_RWY_PLAIN);
+  }
   // It stood lined up on it: anything far from that is a mistake.
   if (!armed_ || !(absf(r.axis_rad) < 0.21f) || !(absf(r.centre_m) < 3.0f) || !(r.width_m > 0.3f && r.width_m < 60.0f) || !(r.length_m >= 0.0f && r.length_m < 3000.0f)) return;
   if (seen_.width_m <= 0.0f) emit(EV_RWY_SEEN, r.width_m);

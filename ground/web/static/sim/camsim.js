@@ -25,6 +25,7 @@
     const g = grass(n, e, px);
     if (!strip || strip.look === "none" || n < strip.n0 || n > strip.n1 || Math.abs(e) > strip.half) return g;
     if (strip.look === "mown") return g + 14;
+    if (strip.look === "concrete") return 158 + 0.25 * (g - 105);
     if (strip.half < 3.5) return 78 + 0.25 * (g - 105);           // a paved path: no paint
     const mark = (Math.abs(e) < 0.25 && ((n - strip.n0) % 9 + 9) % 9 < 4.5) || (n < strip.n0 + 8 && n > strip.n0 + 2 && Math.floor((e + 50) / 0.45) % 2 === 0);
     return mark && px < 1 ? 225 : 78 + 0.25 * (g - 105);

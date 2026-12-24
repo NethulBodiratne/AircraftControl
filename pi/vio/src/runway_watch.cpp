@@ -18,14 +18,14 @@ void RunwayWatch::start(float tailM) {
   map_.clear();
   edge_ = -tailM;
   started_ = true;
-  extended_ = have_ = wait_ = false;
-  lastLearn_ = lastLook_ = -1e9;
+  have_ = wait_ = false;
+  lastLook_ = -1e9;
   px_ = py_ = way_ = ox_ = oy_ = oyaw_ = 0.0f;
   sx_ = sy_ = 0.1f;
   syaw_ = 0.008f;
   yawAt_ = -1.0;
   learnAt_ = -1e9f;
-  wrong_ = 0;
+  wrong_ = outlines_ = passes_ = 0;
   looks = found = sent = 0;
 }
 
@@ -65,14 +65,14 @@ bool RunwayWatch::frame(double t, const uint8_t* img, int stride, const RunwayPo
   if (way_ < kLearnWay && !have_) {
     learnAt_ = way_;
     map_.learn(img, stride, p);
-    if (!extended_ && (p.x > 30.0f || way_ > 45.0f)) {
-      map_.extend(edge_);
+    // Its shape as soon as the plane is off it, and again with all of the
+    // climb-out seen.
+    if ((outlines_ == 0 && (p.x > 30.0f || way_ > 45.0f)) || (outlines_ == 1 && way_ > kLearnWay - 25.0f)) {
+      ++outlines_;
       map_.outline(edge_);
-      extended_ = true;
     }
     return false;
   }
-  if (looks == 0) map_.outline(edge_);                       // with all of the take-off seen
   lastLook_ = t;
   ++looks;
   RunwayPose q = p;
@@ -116,15 +116,25 @@ bool RunwayWatch::frame(double t, const uint8_t* img, int stride, const RunwayPo
   sy_ = maxf(sy_ * sqrtf(1.0f - ky), 0.7f * f.sdy);
   *fix = f;
   ++sent;
-  // Seen from here the ground in front of the runway is new: learn it, for the
-  // next pictures and the next time round.
+  // A pass over it shows more: learn that too. If the far end was not seen at
+  // take-off it may be now.
   if (sx_ < 1.0f && sy_ < 0.6f) {
     q.x = p.x + ox_;
     q.y = p.y + oy_;
     q.yaw = p.yaw + oyaw_;
     map_.learn(img, stride, q);
+    float out;
+    if (map_.length() <= 0.0f && q.h > 2.0f && ahead(p, &out) && out <= 0.0f && ++passes_ % 6 == 0) map_.findEnd();
   }
   return true;
+}
+
+// Its track was lost and taken up again: more doubt about the position.
+void RunwayWatch::doubt(float sd, float yawSd) {
+  sx_ = minf(sqrtf(sx_ * sx_ + sd * sd), 12.0f);
+  sy_ = minf(sqrtf(sy_ * sy_ + sd * sd), 12.0f);
+  syaw_ = minf(sqrtf(syaw_ * syaw_ + yawSd * yawSd), 0.06f);
+  wait_ = false;
 }
 
 }  // namespace vio

@@ -122,7 +122,7 @@ struct Fix {
 struct Runway {
   float axis_rad;    // its direction, from the runway heading of STATE
   float centre_m;    // y of its middle at x = 0
-  float width_m;
+  float width_m;     // 0: it looks like its surroundings and cannot be recognised
   float length_m;    // from the edge the tail stood on; 0 = far end not seen
 };
 

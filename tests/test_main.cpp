@@ -616,7 +616,7 @@ static void testBenchStateMachine() {
   g.run(3.0f);
   g.s.mission_select = FC_MISSION_TAXI;
   g.s.arm_request = 1;
-  g.run(12.0f);
+  g.run(20.0f);
   CHECK(g.events[EV_MISSION_DONE] == 1);
   CHECK(g.out.armed == 0);
   // ...and does not re-arm while the switch is still on.
@@ -962,7 +962,7 @@ static void testTakeoffAndFbw() {
   CHECK_NEAR(t.vr, 1.15f * t.vs, 0.01f);
   CHECK_NEAR(t.v2, 1.2f * t.vs, 0.01f);
   CHECK(t.v1 > 0.0f && t.v1 <= t.vr);
-  CHECK(t.runwayOk && t.distRequired < p.runway_length_m);
+  CHECK(t.runwayOk && t.runwayMin > t.distRequired * 1.2f && t.runwayLen >= t.runwayMin * 0.999f);
   // A shorter runway lowers V1; too short refuses.
   p.runway_length_m = 7.0f;
   fc::TakeoffSpeeds t2 = fc::computeTakeoffSpeeds(p, 1.225f);

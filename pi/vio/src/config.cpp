@@ -77,6 +77,13 @@ bool Config::load(const std::string& path, std::string* err) {
     else if (k == "thermal_fps") thermalFps = i;
     else if (k == "pin_threads") pinThreads = asBool(v);
     else if (k == "vio_skip_frames") vioSkipFrames = i;
+    else if (k == "runway") runway = asBool(v);
+    else if (k == "runway_hz_far") runwayHzFar = x;
+    else if (k == "runway_hz_mid") runwayHzMid = x;
+    else if (k == "runway_hz_near") runwayHzNear = x;
+    else if (k == "runway_max_down_deg") runwayMaxDownDeg = x;
+    else if (k == "tail_edge_m") tailEdgeM = x;
+    else if (k == "cam_height_m") camHeightM = x;
     else if (k == "blade_mask") blade.enabled = asBool(v);
     else if (k == "blade_dark_level") blade.darkLevel = i;
     else if (k == "blade_darker_by") blade.darkerBy = i;

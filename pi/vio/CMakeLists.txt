@@ -15,7 +15,7 @@ set(CORE ${CMAKE_CURRENT_SOURCE_DIR}/../../firmware/AircraftControl/src)
 
 add_library(viocore STATIC
   src/app.cpp src/blade_mask.cpp src/camera.cpp src/config.cpp src/encoder.cpp src/live.cpp
-  src/recorder.cpp src/system.cpp src/uart.cpp src/backend_null.cpp src/backend_basalt.cpp
+  src/recorder.cpp src/runway_map.cpp src/runway_outline.cpp src/runway_task.cpp src/runway_watch.cpp src/system.cpp src/uart.cpp src/backend_null.cpp src/backend_basalt.cpp
   ${CORE}/core/pilink.cpp)
 target_include_directories(viocore PUBLIC src ${CORE})
 target_compile_options(viocore PRIVATE -Wall -Wextra -Wno-unused-parameter)

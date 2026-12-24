@@ -26,6 +26,7 @@ const SIMFIELDS = [
       ["Random", "Large park", "Farmland", "Edge of a suburb", "Lakeside", "Hill country", "Simple: flat, eight obstacles", "Simple + a tree on the climb-out", "Nothing at all"]],
     ["fieldNew", "New random field", "select", ["session", "flight"], ["when I ask for one", "after every flight (plane carried back)"]],
     ["runwaySurface", "Runway", "select", ["asphalt", "concrete", "short", "long"], ["Asphalt", "Concrete", "Short grass", "Long grass"]],
+    ["runwaySize", "Runway size", "select", ["20x3", "25x5", "40x8", "60x10", "190x16"], ["20 × 3 m", "25 × 5 m", "40 × 8 m", "60 × 10 m", "190 × 16 m (airfield)"]],
     ["grass", "Around it", "select", ["short", "long"], ["Short grass", "Long grass"]], ["wet", "Everything wet", "check"]]],
   ["Weather", [
     ["wind", "Wind (m/s)", "range", 0, 10, 0.5], ["windDir", "Wind from (°)", "range", 0, 359, 5],
@@ -60,11 +61,11 @@ function simSet(path, v) {
   if (path.startsWith("fail.")) sim.setOptions({ fail: { [path.slice(5)]: v } });
   else if (path === "cgShift") sim.setOptions({ cgShift: v / 100 });
   else sim.setOptions({ [path]: v });
-  if (["obstacles", "fieldNew", "runwaySurface", "grass", "wet"].includes(path)) fieldStore();
+  if (["obstacles", "fieldNew", "runwaySurface", "runwaySize", "grass", "wet"].includes(path)) fieldStore();
   if (path === "obstacles") fieldChanged();
 }
 // The field is kept for the next visit, as the pilot left it.
-function fieldStore() { const o = sim.opts; store("simfield", { obstacles: o.obstacles, fieldSeed: o.fieldSeed, fieldNew: o.fieldNew, runwaySurface: o.runwaySurface, grass: o.grass, wet: o.wet }); }
+function fieldStore() { const o = sim.opts; store("simfield", { obstacles: o.obstacles, fieldSeed: o.fieldSeed, fieldNew: o.fieldNew, runwaySurface: o.runwaySurface, runwaySize: o.runwaySize, grass: o.grass, wet: o.wet }); }
 function fieldInit() {                                     // a new random one each session, unless something else was chosen
   const s = load("simfield", {}); if (!s.obstacles || s.obstacles === "random") { s.obstacles = "random"; s.fieldSeed = 1 + Math.floor(Math.random() * 9999); }
   sim.setOptions(s); fieldStore();

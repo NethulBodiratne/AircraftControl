@@ -25,7 +25,9 @@
 #include "exposure.h"
 #include "frames.h"
 #include "live.h"
+#include "core/fc_types.h"
 #include "recorder.h"
+#include "runway_task.h"
 #include "pool.h"
 #include "system.h"
 
@@ -241,6 +243,110 @@ static void testRecorder() {
   std::getline(cam, l);
   std::getline(cam, l);
   CHECK(l == "123456789,123456789.pgm");
+}
+
+// A flight past a made-up runway: 3 m wide, 20 m long, paler than the grass,
+// seen by a 90 degree camera. The odometry has drifted by the time it returns.
+static float groundShade(float x, float y) {
+  const float g = 100.0f + 8.0f * std::sin(0.31f * x + 1.0f) * std::sin(0.23f * y) + 5.0f * std::sin(1.3f * x) * std::sin(1.1f * y + 0.4f);
+  return x > -0.65f && x < 19.35f && std::fabs(y) < 1.5f ? 150.0f + 0.3f * (g - 100.0f) : g;
+}
+
+static void testRunwayTask() {
+  const int w = 376, h = 240;
+  std::vector<float> rays(3 * w * h);
+  const float f = w / 2.0f;
+  for (int v = 0; v < h; ++v)
+    for (int u = 0; u < w; ++u) {
+      const float y = (u + 0.5f - w / 2.0f) / f, z = (v + 0.5f - h / 2.0f) / f, n = std::sqrt(1 + y * y + z * z);
+      float* d = &rays[3 * (v * w + u)];
+      d[0] = 1 / n; d[1] = y / n; d[2] = z / n;
+    }
+  Config cfg;
+  cfg.pinThreads = false;
+  RunwayTask task(cfg);
+  const float arm[3] = {0.2f, 0, 0};
+  CHECK(!RunwayTask(cfg).start(rays, w + 1, h, arm));
+  CHECK(task.start(rays, w, h, arm));
+  // The V frame is turned 40 degrees from the compass, whose runway is at 70.
+  const float hdg = 1.22f, turn = 0.70f;
+  float driftX = 0, driftY = 0;                             // m, in T
+  int64_t t = 1000000000LL;
+  std::vector<uint8_t> img(w * h);
+  unsigned seed = 3;
+  auto see = [&](float x, float y, float alt, float pitch, float yaw, uint8_t phase, bool wait) {
+    const float cp = std::cos(pitch), sp = std::sin(pitch), cy = std::cos(yaw), sy = std::sin(yaw);
+    const float H = alt + 0.25f, cx = x + arm[0] * cp * cy, cyy = y + arm[0] * cp * sy;
+    for (int i = 0; i < w * h; ++i) {
+      const float* d = &rays[3 * i];
+      const float fx = cp * d[0] + sp * d[2], fz = -sp * d[0] + cp * d[2];
+      float g = 200;
+      if (fz > 0.004f) { const float k = H / fz; g = groundShade(cx + k * (fx * cy - d[1] * sy), cyy + k * (fx * sy + d[1] * cy)); }
+      seed = seed * 1103515245u + 12345u;
+      img[i] = static_cast<uint8_t>(g + static_cast<float>((seed >> 16) % 7) - 3.0f);
+    }
+    // The pose, as Basalt gives it: world z up, turned.
+    VioResult r;
+    r.tNs = t;
+    const float a = hdg + turn, ox = x + driftX, oy = y + driftY, yv = yaw + a;
+    const double vx = std::cos(a) * ox - std::sin(a) * oy + 5, vy = std::sin(a) * ox + std::cos(a) * oy - 3;
+    r.pos[0] = vx; r.pos[1] = -vy; r.pos[2] = alt + 1;
+    const double RV[9] = {cp * std::cos(yv), -std::sin(yv), sp * std::cos(yv), cp * std::sin(yv), std::cos(yv), sp * std::sin(yv), -sp, 0, cp};
+    for (int i = 0; i < 9; ++i) r.R[i] = i < 3 ? RV[i] : -RV[i];
+    pilink::State s;
+    std::memset(&s, 0, sizeof(s));
+    s.armed = 1;
+    s.phase = phase;
+    s.heading_ref_rad = hdg;
+    s.yaw_rad = hdg + yaw;
+    s.altitude_m = alt;
+    s.agl_m = -1;
+    task.state(s, t - 80000000LL);
+    task.frame(t, img.data());
+    task.result(r);
+    if (wait) usleep(15000);
+    t += 100000000LL;
+  };
+  for (int i = 0; i < 5; ++i) see(0, 0, 0, 0.1f, 0, FC_PHASE_ARMING, false);
+  for (float x = 0; x < 125; x += 1.0f) see(x, 0, std::max(0.0f, 0.12f * (x - 9)), x < 4 ? 0.1f : 0.05f, 0, x < 9 ? FC_PHASE_TAKEOFF_ROLL : FC_PHASE_CLIMB, true);
+  usleep(200000);
+  CHECK(task.learned());
+  pilink::Runway rw;
+  CHECK(task.runway(&rw));
+  NEAR(rw.width_m, 3.0f, 0.4f);
+  NEAR(rw.length_m, 20.0f, 2.0f);
+  NEAR(rw.axis_rad, 0.0f, 0.03f);
+  NEAR(rw.centre_m, 0.0f, 0.25f);
+  driftX = 2.0f;
+  driftY = -1.2f;
+  int64_t ft;
+  RunwayFix fx;
+  int fixes = 0;
+  float ex = 9, ey = 9;
+  for (float x = -90; x < -9; x += 1.0f) {
+    see(x, 0.4f, 0.08f * -x + 0.3f, 0.02f, 0.0f, FC_PHASE_APPROACH, true);
+    usleep(20000);
+    if (task.fix(&ft, &fx)) {
+      ++fixes;
+      ex = fx.x - (x - 1e-8f * static_cast<float>(t - 100000000LL - ft));
+      ey = fx.y - 0.4f;
+    }
+  }
+  CHECK(fixes >= 5);
+  NEAR(ex, 0.0f, 0.8f);  // the drift is gone
+  NEAR(ey, 0.0f, 0.4f);
+  // Pictures come faster than they are worked on: the ones between are
+  // skipped, none waits.
+  int looks, sent, skipped, ms;
+  task.counts(&looks, &sent, &skipped, &ms);
+  const int before = skipped;
+  for (int i = 0; i < 40; ++i) see(-8 + 0.05f * i, 0.4f, 0.9f, 0.02f, 0.0f, FC_PHASE_APPROACH, false);
+  task.counts(&looks, &sent, &skipped, &ms);
+  std::printf("runway task: %d looks, %d fixes, last off by %.2f %.2f m, %d ms at most, %d skipped\n", looks, sent, ex, ey, ms, skipped - before);
+  // The odometry starts again in a new frame: it carries on.
+  task.lost();
+  task.stop();
+  CHECK(!task.running());
 }
 
 // End to end: run the program on a pseudo-terminal, act as the Nano.
@@ -516,6 +622,7 @@ int main() {
   testRecorder();
   testRecorderFrames();
   testPool();
+  testRunwayTask();
   testLink();
   testLive();
   std::printf("%d checks, %d failures\n", gChecks, gFails);

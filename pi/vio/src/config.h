@@ -61,6 +61,13 @@ struct Config {
   // Basalt: estimate on every n-th tracked frame (1 = every frame). Test
   // 2 on replayed flights before flying it: tracking in hard turns.
   int vioSkipFrames = 1;
+  // Runway recognition (runway_task.h): pictures a second compared on the way
+  // in, more than 60 m from the edge / 60 to 20 m / closer.
+  bool runway = true;
+  float runwayHzFar = 1.0f, runwayHzMid = 2.0f, runwayHzNear = 4.0f;
+  float runwayMaxDownDeg = 26.0f;    // further below the nose the fuselage is in the way
+  float tailEdgeM = 0.65f;           // main wheels to the runway's edge at the start (flight computer: tail_edge_m)
+  float camHeightM = 0.25f;          // camera above the ground, standing
   // Blade mask and exposure
   BladeMaskConfig blade;
   ExposureConfig exposure;

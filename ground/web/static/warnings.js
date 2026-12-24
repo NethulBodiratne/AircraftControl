@@ -163,7 +163,7 @@ function collectAlerts() {
   // ---- stall / energy ----
   if (airborne && !settling && ((aspdOk && alt.airspeed < Vs * (landing ? 0.97 : 1.05)) || ((f & (1 << 12)) && !(landing && agl < 2))))
     add("stall", "warning", aspdOk ? `STALL — airspeed ${alt.airspeed.toFixed(1)} m/s (stall ≈ ${Vs.toFixed(1)})` : "STALL — elevator at full nose-up and not climbing", { say: "Stall. Stall.", every: 3, pfd: "STALL", sound: "shaker" });
-  else if (airborne && !settling && aspdOk && alt.airspeed < Vs * (landing ? 1.08 : 1.25))
+  else if (airborne && !settling && aspdOk && alt.airspeed < Vs * (landing ? 1.04 : 1.25))
     add("aspdlow", "caution", `AIRSPEED LOW ${alt.airspeed.toFixed(1)} m/s`, { say: "Airspeed low", every: 6, pfd: "AIRSPEED LOW" });
   if (airborne && aspdOk && alt.airspeed > ws("vne"))
     add("overspeed", "warning", `OVERSPEED ${alt.airspeed.toFixed(1)} m/s (limit ${ws("vne")})`, { say: "Overspeed", every: 4, pfd: "OVERSPEED", sound: "clacker" });

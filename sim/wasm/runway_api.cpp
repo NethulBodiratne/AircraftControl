@@ -12,14 +12,12 @@ API uint8_t* rm_img() { return gImg; }
 API float* rm_out() { return gOut; }
 API int rm_camera(int w, int h, float maxDown) { gW = w; return gMap.setCamera(gDir, w, h, maxDown) ? 1 : 0; }
 API void rm_clear() { gMap.clear(); }
-API float rm_extend(float edge) { gMap.extend(edge); gMap.outline(edge); return gMap.width(); }
-API int rm_known() { return gMap.known(); }
-API int rm_ready() { return gMap.ready() ? 1 : 0; }
+API float rm_extend(float edge) { gMap.outline(edge); return gMap.width(); }
 API int rm_learn(float x, float y, float h, float r, float p, float yaw) { return gMap.learn(gImg, gW, vio::RunwayPose{x, y, h, r, p, yaw}); }
 API int rm_match(float x, float y, float h, float r, float p, float yaw, float search) {
-  vio::RunwayFix f = {0, 0, 0, 0, 0, 0, 0, 0};
+  vio::RunwayFix f = {0, 0, 0, 0, 0, 0};
   const bool ok = gMap.match(gImg, gW, vio::RunwayPose{x, y, h, r, p, yaw}, search, &f);
-  gOut[0] = f.x; gOut[1] = f.y; gOut[2] = f.sdx; gOut[3] = f.sdy; gOut[4] = f.blocks; gOut[5] = f.dyaw; gOut[6] = gMap.dbg[0]; gOut[7] = gMap.dbg[1];
+  gOut[0] = f.x; gOut[1] = f.y; gOut[2] = f.sdx; gOut[3] = f.sdy; gOut[4] = f.dyaw;
   return ok ? 1 : 0;
 }
 API float rm_dbg(int i) { return gMap.dbg[i]; }
@@ -34,17 +32,16 @@ API void rw_start(float tail, float far, float mid, float near) {
 }
 API int rw_wants(double t, float x, float y, float h, float r, float p, float yaw) { return gWatch.wants(t, vio::RunwayPose{x, y, h, r, p, yaw}) ? 1 : 0; }
 API int rw_frame(double t, float x, float y, float h, float r, float p, float yaw) {
-  vio::RunwayFix f = {0, 0, 0, 0, 0, 0, 0, 0};
+  vio::RunwayFix f = {0, 0, 0, 0, 0, 0};
   if (!gWatch.frame(t, gImg, gW, vio::RunwayPose{x, y, h, r, p, yaw}, &f)) return 0;
-  gOut[0] = f.x; gOut[1] = f.y; gOut[2] = f.sdx; gOut[3] = f.sdy; gOut[4] = f.blocks;
+  gOut[0] = f.x; gOut[1] = f.y; gOut[2] = f.sdx; gOut[3] = f.sdy;
   return 1;
 }
 API int rw_ready() { return gWatch.ready() ? 1 : 0; }
 API int rw_count(int k) { return k == 0 ? gWatch.looks : k == 1 ? gWatch.found : gWatch.sent; }
 API float rw_width() { return gMap.width(); }
-API const float* rm_pred() { return gMap.predicted(); }
-API const float* rm_score() { return gMap.scores(); }
 API float rm_length() { return gMap.length(); }
 API float rm_at(float x, float y) { return gMap.at(x, y); }
 API float rm_slope() { return gMap.slope(); }
 API float rm_centre() { return gMap.centre(); }
+API int rw_plain() { return gWatch.plain() ? 1 : 0; }

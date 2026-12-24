@@ -1569,9 +1569,11 @@ function takeoffHeading(track) {
 // Runway: north from the take-off point (the arming position and heading), asphalt with a dashed
 // centre line and threshold bars at both ends.
 const RUNWAY = {
-  n0: -60, n1: 130, half: 8,
+  get now() { return (S.demo && sim && sim.field && sim.field.strip) || { n0: -0.65, n1: Math.max((msg("TKO") || {}).runway || 0, 10) - 0.65, half: 1.5 }; },
+  get n0() { return this.now.n0; }, get n1() { return this.now.n1; }, get half() { return this.now.half; },
   paint() {
     const { n0, n1, half } = this, out = [{ fill: "#5d5f61", pts: [[n0, -half], [n1, -half], [n1, half], [n0, half]] }];
+    if (half < 3.5) return out;                              // a paved path: no paint
     for (let n = n0 + 12; n < n1 - 12; n += 9) out.push({ fill: "#e8e8e8", pts: [[n, -0.15], [n + 4.5, -0.15], [n + 4.5, 0.15], [n, 0.15]] });
     for (const [a, b] of [[n0 + 2, n0 + 8], [n1 - 8, n1 - 2]])
       for (let e = -half + 0.6; e < half - 0.5; e += 0.9) out.push({ fill: "#e8e8e8", pts: [[a, e], [b, e], [b, e + 0.45], [a, e + 0.45]] });

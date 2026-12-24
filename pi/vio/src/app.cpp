@@ -23,7 +23,7 @@ const float kMaxSpeed = 80.0f;              // m/s: faster than this = VIO diver
 const int kDegradedFeatures = 20;
 }  // namespace
 
-App::App(const Config& cfg) : cfg_(cfg), backend_(makeBackend(cfg)) {
+App::App(const Config& cfg) : cfg_(cfg), backend_(makeBackend(cfg)), runway_(cfg_) {
   blade_.configure(cfg.blade);
   ae_.configure(cfg.exposure);
 }
@@ -157,6 +157,7 @@ void App::onState(const pilink::State& s) {
     return;
   }
   shutdownAsked_ = 0;
+  if (clock_.valid()) runway_.state(s, clock_.nanoToPi(s.t_us));
   if (s.vio_req == pilink::VIO_RUN && !running_) {
     fcResetSeq_ = s.reset_seq;
     quality_ = s.quality;
@@ -265,6 +266,7 @@ bool App::onFrame(const CameraFrame& f) {
   work_.resize(static_cast<size_t>(f.width) * f.height);
   const float masked = blade_.apply(f.grey, f.stride, work_.data(), f.width, f.width, f.height);
   bladeMax_ = std::max(bladeMax_, masked);
+  runway_.frame(f.tNs, work_.data());
   backend_->frame(f.tNs, work_.data(), f.width, f.height, f.width);
   lastFrameFedNs_ = monotonicNs();
   ++framesFed_;
@@ -296,6 +298,7 @@ void App::pollVio(int64_t now) {
       pathM_ += std::sqrt(dx * dx + dy * dy);
     }
     std::memcpy(lastPos_, r.pos, sizeof(lastPos_));
+    runway_.result(r);
     haveResult_ = true;
     lastResultNs_ = now;
     lagMaxMs_ = std::max(lagMaxMs_, static_cast<int>((now - r.tNs) / 1000000));
@@ -323,6 +326,7 @@ void App::pollVio(int64_t now) {
       rec_.line("vio.csv", line);
     }
   }
+  sendRunwayFix();
   // Frames are going in but nothing comes out: tracking lost.
   if (haveResult_ && lastFrameFedNs_ - lastResultNs_ > kLostAfterNs) {
     restartVio("no output");
@@ -330,6 +334,27 @@ void App::pollVio(int64_t now) {
   }
   // Before the first result, tell the flight computer we are starting (5 Hz).
   if (!haveResult_ && now - lastStatusNs_ > kSec / 5) sendVioStatus(now, pilink::VIO_ST_INIT);
+}
+
+void App::sendRunwayFix() {
+  int64_t t;
+  RunwayFix f;
+  if (!runway_.fix(&t, &f)) return;
+  pilink::Fix m;
+  std::memset(&m, 0, sizeof(m));
+  m.t_us = clock_.piToNano(t);
+  m.pos[0] = f.x;
+  m.pos[1] = f.y;
+  m.sd = f.sdx;
+  m.sd_y = f.sdy;
+  m.reset_seq = seq_;
+  uint8_t buf[pilink::kMaxFrame];
+  send(buf, pilink::encodeFix(m, buf, sizeof(buf)));
+  if (rec_.active()) {
+    char line[160];
+    std::snprintf(line, sizeof(line), "%lld,%u,%.3f,%.3f,%.3f,%.3f\n", static_cast<long long>(t), m.t_us, f.x, f.y, f.sdx, f.sdy);
+    rec_.line("runway.csv", line);
+  }
 }
 
 void App::sendVioStatus(int64_t now, uint8_t status) {
@@ -366,10 +391,12 @@ void App::sendHealth(int64_t now) {
   else if (hot_ && h.temp_c < cfg_.thermalResumeC) setHot(false, h.temp_c);
   h.mode = static_cast<uint8_t>(effectiveQuality() | (hot_ ? pilink::HEALTH_MODE_HOT : 0) |
                                 (ready() ? pilink::HEALTH_MODE_READY : 0) | (fault() ? pilink::HEALTH_MODE_FAULT : 0) |
-                                (powerOff_ ? pilink::HEALTH_MODE_POWEROFF : 0));
+                                (powerOff_ ? pilink::HEALTH_MODE_POWEROFF : 0) | (runway_.running() && runway_.learned() ? pilink::HEALTH_MODE_RUNWAY : 0));
   readySent_ = ready();
   uint8_t buf[pilink::kMaxFrame];
   send(buf, pilink::encodeHealth(h, buf, sizeof(buf)));
+  pilink::Runway rw;
+  if (runway_.running() && runway_.runway(&rw)) send(buf, pilink::encodeRunway(rw, buf, sizeof(buf)));
   lagMaxMs_ = 0;
   dropped_ = 0;
   bladeMax_ = 0;
@@ -457,12 +484,21 @@ void App::startRun() {
   pathM_ = 0;
   lastFrameFedNs_ = lastResultNs_ = 0;
   if (!backend_->start(effectiveQuality(), &err)) log("VIO: %s", err.c_str());
+  std::vector<float> rays;
+  float arm[3] = {0, 0, 0};
+  if (cfg_.runway && backend_->cameraRays(cfg_.width, cfg_.height, &rays, arm)) runway_.start(rays, cfg_.width, cfg_.height, arm);
   sendVioStatus(runStartNs_, pilink::VIO_ST_INIT);
 }
 
 void App::stopRun() {
   if (!running_) return;
   log("RUN: stop");
+  if (runway_.running()) {
+    int looks, sent, skipped, ms;
+    runway_.counts(&looks, &sent, &skipped, &ms);
+    log("runway: %d pictures compared, %d positions sent, %d newer pictures taken instead of older, %d ms at most", looks, sent, skipped, ms);
+    runway_.stop();
+  }
   backend_->stop();
   camera_.stop();
   serviceEncoder();
@@ -486,6 +522,7 @@ void App::stopRun() {
 void App::restartVio(const char* why) {
   log("VIO restart: %s", why);
   sendVioStatus(monotonicNs(), pilink::VIO_ST_LOST);
+  runway_.lost();
   backend_->stop();
   ++seq_;  // new V frame
   haveResult_ = false;

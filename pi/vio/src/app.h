@@ -21,6 +21,7 @@
 #include "exposure.h"
 #include "live.h"
 #include "recorder.h"
+#include "runway_task.h"
 #include "system.h"
 #include "uart.h"
 #include "vio_backend.h"
@@ -61,6 +62,7 @@ class App {
   void powerOff();
   void sendVioStatus(int64_t now, uint8_t status);
   void sendHealth(int64_t now);
+  void sendRunwayFix();
   void send(const uint8_t* buf, size_t n);
   void log(const char* fmt, ...);
 
@@ -82,6 +84,7 @@ class App {
   Recorder rec_;
   System sys_;
   ClockSync clock_;
+  RunwayTask runway_;
   BladeMask blade_;
   ExposureControl ae_;
   pilink::Parser parser_;

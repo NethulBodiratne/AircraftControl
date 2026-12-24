@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "config.h"
 
@@ -34,6 +35,13 @@ class VioBackend {
   // A file descriptor that becomes readable when a result is waiting, so the
   // main loop sleeps instead of polling; -1 if the backend has none.
   virtual int resultFd() const { return -1; }
+  // The direction each pixel of a w x h picture looks in (w*h unit vectors,
+  // body axes) and where the camera sits from the IMU, from the calibration.
+  // After start(). false: not known.
+  virtual bool cameraRays(int w, int h, std::vector<float>* dir, float arm[3]) const {
+    (void)w; (void)h; (void)dir; (void)arm;
+    return false;
+  }
   // Features tracked in the latest frame (from the optical flow).
   virtual int lastFeatures() const = 0;
 };

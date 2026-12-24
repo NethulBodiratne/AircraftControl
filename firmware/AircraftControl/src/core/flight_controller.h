@@ -264,6 +264,7 @@ class FlightController {
   bool mayGoAround() const;
   bool runwaySeen() const;
   pilink::Runway seen_ = {0, 0, 0, 0};  // the runway of this flight, by the camera
+  bool seenPlain_ = false;
   void homeRunway(float* n, float* e, float* hdg) const;
   float homeLength() const;
   bool farEdgeKnown() const { return seen_.length_m > 3.0f || p_.runway_length_m > 0.5f; }

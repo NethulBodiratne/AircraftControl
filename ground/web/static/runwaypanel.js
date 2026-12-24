@@ -35,7 +35,7 @@ function rwyPicture() {
   RWY.lastGrab = t; const w = air ? 160 : 320, h = air ? 90 : 180, at = planeClock(); if (at == null) return;
   if (S.demo && sim) {
     if (!window.CamSim || sim.opts.fail.link || sim.opts.cameraVideo === false) return;
-    s.picture(at, CamSim.render(sim.ac, sim.obstacles(), w, h, { hfov: sim.camera().hfov, dPitch: 0.012, dYaw: -0.01, dRoll: 0.01 }, CamSim.STRIP, 1, 4, sim.field)); return;
+    s.picture(at, CamSim.render(sim.ac, sim.obstacles(), w, h, { hfov: sim.camera().hfov, dPitch: 0.012, dYaw: -0.01, dRoll: 0.01 }, sim.field.strip, 1, 4, sim.field)); return;
   }
   const src = document.querySelector("[data-camview] canvas.h264") || document.querySelector("[data-camview] img");
   if (!src || S.camera.status !== "streaming" || (src.tagName === "IMG" && !src.naturalWidth)) return;

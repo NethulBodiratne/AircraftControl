@@ -25,7 +25,11 @@ class RunwayWatch {
   // Uses it. true: fix is where the plane was, to be sent.
   bool frame(double t, const uint8_t* img, int stride, const RunwayPose& p, RunwayFix* fix);
 
-  bool ready() const { return extended_ && map_.ready(); }  // enough learned to recognise it
+  bool ready() const { return outlines_ > 0 && map_.width() > 0.0f; }  // learned: it can be recognised
+  bool plain() const { return outlines_ > 1 && map_.width() <= 0.0f; }  // looked at, but it looks like its surroundings
+  // The odometry started again: the poses from now on may be off by this much
+  // more.
+  void doubt(float sd, float yawSd);
   // For tests and the status line
   int looks = 0, found = 0, sent = 0;
 
@@ -35,17 +39,17 @@ class RunwayWatch {
   RunwayMap& map_;
   Rates rates_;
   float edge_ = -0.65f;
-  bool started_ = false, extended_ = false, have_ = false;
-  double lastLearn_ = -1e9, lastLook_ = -1e9;
+  bool started_ = false, have_ = false;
+  double lastLook_ = -1e9;
   float px_ = 0, py_ = 0, way_ = 0;       // odometry position and metres flown
   float ox_ = 0, oy_ = 0, oyaw_ = 0;      // odometry -> map: what the last fix said
   float syaw_ = 0.01f;                    // rad
   double yawAt_ = 0;
   float sx_ = 0.1f, sy_ = 0.1f;           // m, how well that is known
-  float learnAt_ = -1e9f, learnX_ = 0;
+  float learnAt_ = -1e9f;
   bool wait_ = false;                     // a first match, waiting for a second
   float wx_ = 0, wy_ = 0, wsx_ = 0, wsy_ = 0, wayW_ = 0;
-  int wrong_ = 0;
+  int wrong_ = 0, outlines_ = 0, passes_ = 0;
 };
 
 }  // namespace vio

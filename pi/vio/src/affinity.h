@@ -4,6 +4,8 @@
 #pragma once
 #include <pthread.h>
 #include <sched.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <initializer_list>
@@ -33,5 +35,8 @@ inline void unpinThisThread() {
   for (int c = 0; c < onlineCores(); ++c) CPU_SET(c, &set);
   pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
 }
+
+// The calling thread runs behind the others on the same cores.
+inline void lowerThisThread() { setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 10); }
 
 }  // namespace vio

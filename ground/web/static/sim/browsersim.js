@@ -67,7 +67,7 @@
       // The runway frame lies along the flight computer's runway heading: as
       // it has it when the roll is under way.
       if (this.t0.yaw === null) this.t0.yaw = ac.euler()[2] + X.fc_pi_heading(1) - X.fc_pi_heading(0);
-      if (Y.X.rw_ready() && Y.X.rw_width() > 0 && t >= (this.nextRwy || 0)) { this.nextRwy = t + 1; X.fc_push_runway(Y.X.rm_slope(), Y.X.rm_centre(), Y.X.rw_width(), Y.X.rm_length()); }
+      if ((Y.X.rw_ready() || Y.X.rw_plain()) && t >= (this.nextRwy || 0)) { this.nextRwy = t + 1; X.fc_push_runway(Y.X.rm_slope(), Y.X.rm_centre(), Y.X.rw_width(), Y.X.rm_length()); }
       const T = this.t0, [r, p, y] = ac.euler(), sc = this.s0 + this.sWalk, turn = this.yawDrift * (t - this.runSince), c = Math.cos(T.yaw + turn), s = Math.sin(T.yaw + turn), dn = ac.pos[0] - T.n, de = ac.pos[1] - T.e;
       const up = -ac.pos[2] - T.z; this.hOff += FDM.gauss() * 0.01 - 0.002 * this.hOff;
       const P = [sc * (dn * c + de * s), sc * (-dn * s + de * c), Math.max(0.2, up + 0.25 + (up > 1.3 ? this.hOff : this.hOff * 0.1)), r + this.tilt[0], p + this.tilt[1], Math.atan2(Math.sin(y - T.yaw - turn), Math.cos(y - T.yaw - turn))];
@@ -194,7 +194,7 @@ class BrowserSim {
         // "none" or "path" (the simple field + a tree on the climb-out).
         // fieldNew: a new random one never, or after every flight.
         obstacles: "field", fieldSeed: 1, fieldNew: "session",
-        runwayLen: 20, runwayWid: 3, strip: null, piVision: true, visionHz: [2, 2, 4],   // the runway, m: its first edge is under the tail wheel; the Pi's recognition of it, pictures a second (> 60 m, > 20 m, closer)
+        runwaySize: "20x3", strip: null, piVision: true, visionHz: [2, 2, 4],   // the runway, m: its first edge is under the tail wheel; the Pi's recognition of it, pictures a second (> 60 m, > 20 m, closer)
         runwaySurface: "asphalt", grass: "short", wet: false,
         // Navigation hardware: the Pi running VIO, and the ESP32 dongle on the
         // laptop (link tiers, long-range mode, FTM and signal-strength ranges).
@@ -231,7 +231,8 @@ class BrowserSim {
       set("tail_dragger", this.opts.tailWheel ? 1 : 0);
       // retractable mains, like the real plane (the stand-in keeps fixed gear)
       set("gear_type", this.opts.tailWheel ? 2 : 1);
-      if (P.runway_length_m === undefined) set("runway_length_m", 30);
+      if (P.runway_length_m === undefined) set("runway_length_m", 0);   // not known: the camera sees it
+      if (P.esc_3d === undefined) set("esc_3d", 1);         // the motor controller of hardware.md: reverse thrust
       // Gear servo feedback as calibrated on the bench (ADC counts up / down).
       set("gear_fb_up", 900);
       set("gear_fb_down", 3100);
@@ -320,7 +321,7 @@ class BrowserSim {
     }
     // Builds the field when its settings changed; true if it did
     // The runway: from just under the tail wheel (0.65 m behind the main wheels)
-    _strip() { const o = this.opts; if (this.field) this.field.strip = o.strip || { n0: -0.65, n1: o.runwayLen - 0.65, half: o.runwayWid / 2, look: o.runwaySurface === "short" || o.runwaySurface === "long" ? "mown" : "asphalt" }; }
+    _strip() { const o = this.opts; if (this.field) this.field.strip = o.strip || { n0: -0.65, n1: +String(o.runwaySize).split("x")[0] - 0.65, half: +String(o.runwaySize).split("x")[1] / 2, look: { concrete: "concrete", short: "mown", long: "mown" }[o.runwaySurface] || "asphalt" }; }
     _field() {
       const o = this.opts, key = [o.obstacles, o.obstacles === "random" ? o.fieldSeed : 0, o.dongleN, o.dongleE].join();
       if (this.fieldKey === key) return false;
@@ -331,7 +332,7 @@ class BrowserSim {
     setOptions(p) {
       Object.assign(this.opts, p);
       if (p.obstacles !== undefined || p.fieldSeed !== undefined || p.dongleN !== undefined || p.dongleE !== undefined) this._field();
-      if (p.runwayLen !== undefined || p.runwayWid !== undefined || p.strip !== undefined || p.runwaySurface !== undefined) this._strip();
+      if (p.runwaySize !== undefined || p.strip !== undefined || p.runwaySurface !== undefined) this._strip();
       if (p.runwaySurface !== undefined || p.wet !== undefined) {   // the pilot enters it for the take-off distance
         this._param("runway_mu"); if (this.pidx.runway_mu >= 0) this.fc.X.fc_param_set_at(this.pidx.runway_mu, this.field.surface(0, 0, this.opts).roll);
       }
