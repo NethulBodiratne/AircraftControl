@@ -79,7 +79,8 @@ function buildPlan() {
   $("#plan-name").oninput = (e) => { PLN.name = e.target.value; store("plan", { name: PLN.name, plan: planGet() }); };
   $("#plan-save").onclick = () => { const nm = PLN.name.trim(); if (!nm) { toast("Give the plan a name first."); return; } planStore({ ...planSaved(), [nm]: JSON.parse(JSON.stringify(planGet())) }); toast("Saved: " + nm); planChanged(); };
   $("#plan-list").onchange = (e) => { const p = planSaved()[e.target.value]; if (p) { PLN.plan = FlightPlan.read(p); PLN.name = e.target.value; PLN.sel = -1; planChanged(); } };
-  $("#plan-del").onclick = () => { const nm = $("#plan-list").value, all = { ...planSaved() }; if (!nm || !(nm in all) || !confirm(`Delete the saved plan "${nm}"?`)) return; delete all[nm]; planStore(all); planChanged(); };
+  $("#plan-del").onclick = () => { const nm = $("#plan-list").value, all = { ...planSaved() }; const b = $("#plan-del"); if (!nm || !(nm in all)) { toast("Choose a saved plan first."); return; }
+    if (b.textContent === "Delete") { b.textContent = "Really delete?"; setTimeout(() => { b.textContent = "Delete"; }, 3000); return; } b.textContent = "Delete"; delete all[nm]; planStore(all); planChanged(); };
   $("#plan-out").onclick = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify({ name: PLN.name, ...planGet() }, null, 1)], { type: "application/json" })); a.download = (PLN.name.replace(/[^\w -]+/g, "") || "flight plan") + ".json"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
   $("#plan-in").onclick = () => $("#plan-file").click();
   $("#plan-file").onchange = async (e) => { const f = e.target.files[0]; e.target.value = ""; if (!f) return; try { const o = JSON.parse(await f.text()); PLN.plan = FlightPlan.read(o); PLN.name = String(o.name || f.name.replace(/\.json$/i, "")).slice(0, 40); planChanged(); } catch (err) { toast("This file is not a flight plan."); } };
