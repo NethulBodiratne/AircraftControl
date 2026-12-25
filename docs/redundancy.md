@@ -87,7 +87,8 @@ they agree within 2 m for 1 s. That also catches a reading through a dirty
 hole or off a bush. Without a rangefinder the flare runs on the barometer
 (see [takeoff-landing.md](takeoff-landing.md)).
 
-**Motor.** If the throttle is above 50 % for 2 s and the pack current stays
+**Motor.** If the throttle is above 50 % (or above 33 % while the plane flies
+slowly enough for the propeller to pull) for 2 s and the pack current stays
 below `motor_fail_a` (1 A), the motor or ESC has failed: `MOTOR` fault,
 event, and the glide-down landing (needs the current sensor). On the
 take-off roll the same check aborts and brakes at any speed.
