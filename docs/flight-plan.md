@@ -79,6 +79,6 @@ buildings you have not drawn** as no-fly areas ([no-fly.md](no-fly.md)).
 JSBSim, dongle 0-60 m from the runway, wind up to 3 m/s, 24 flights of four points or
 circles: all flown and landed, circles held within a metre or two. A zigzag of eight
 points with turns of 78-174 deg in the browser simulator, 10 flights: points passed at 2.6 m
-on average, 9 m at most (0-30 m, 13 m on average, when corners were cut), for 12 % more way
+on average, 10 m at most (0-30 m, 13 m on average, when corners were cut), for 13 % more way
 in still air and up to 30 % in 3 m/s of wind. What is left is mostly the navigation's own error. `tests/test_plan.js`, regression
 scenarios `plan_*`.

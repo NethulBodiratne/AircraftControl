@@ -3880,6 +3880,9 @@ bool FlightController::easeSetpoints() const {
 #if FC_NAV
     case FC_PHASE_PLAN:
 #endif
+#if FC_NAV
+      if (nfSide_ != 0) return false;   // turning away from a no-fly area
+#endif
       return true;
     case FC_PHASE_APPROACH:
       return (aglFromRange_ ? agl_ : alt_.altitude()) > kEaseAglM;
@@ -3941,7 +3944,7 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
   // More gain in the flare: at 8 m/s the ailerons have under half the
   // effect they have at cruise speed, and a gust near the ground let a wing
   // drop 14 deg with most of their travel unused.
-  const float rollK = phase_ == FC_PHASE_FLARE || precise_ ? 1.2f : 1.0f;
+  const float rollK = phase_ == FC_PHASE_FLARE || precise_ ? 1.8f : 1.0f;
   const PidGains rollG = {rollK * p_.roll_kp, p_.roll_ki, rollK * p_.roll_kd, 0.3f, -1.0f,
                           1.0f};
   const bool onGround = !airborne_;

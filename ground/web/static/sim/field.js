@@ -147,7 +147,7 @@
   };
   function build(which, seed, tower = [-35, 30]) {
     if (which === "none") return new Field({ id: which, name: "Open field, nothing on it", tower });
-    if (which === "classic" || which === "field" || which === "path") return new Field({ id: which, name: PRESETS.classic[0], tower, objects: CLASSIC.map((o) => ({ ...o })).concat(which === "path" ? [{ n: 105, e: 2, h: 17, r: 4, cls: "tree" }] : []) });
+    if (which === "classic" || which === "field" || which === "path") return new Field({ id: which, name: PRESETS.classic[0], tower, objects: CLASSIC.map((o) => ({ ...o })).concat(which === "path" ? [{ n: 105, e: 0, h: 17, r: 4, cls: "tree" }] : []) });
     if (PRESETS[which]) { const f = make(PRESETS[which][1], PRESETS[which][0], PRESETS[which][2], tower); f.id = which; return f; }
     const R = rng(seed + 9001), x = (p, k) => (R() < p ? k * (0.3 + R()) : 0);
     const f = make(seed, `Random field no. ${seed}`, { woods: x(0.7, 1), trees: 0.3 + R(), houses: x(0.5, 1.2), barns: x(0.4, 1), hedges: x(0.6, 1), fences: x(0.6, 1), roads: x(0.6, 1), poles: x(0.6, 1), paths: x(0.6, 1), ponds: x(0.5, 1.2), crops: x(0.6, 1), hills: x(0.75, 8) }, tower);

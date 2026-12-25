@@ -118,3 +118,13 @@ to be found.
   batched UDP, the FTM spread that includes the plane's motion, per-width
   statistics that never reset, and the dongle's untracked fall-back to 20 MHz;
   then run the bench switching and 40 MHz jitter tests.
+
+## Roll gain and the navigation (Dec 25)
+
+`roll_kp` went from 1.2 to 1.6, not to the 2.5 that rolls fastest: in the simulator the
+largest position error of a flight without the dongle grows with the gain (31, 35, 48, 55 m
+at 1.2, 1.6, 2.0, 2.5; 48 flights each) and landings after a wind shift miss more often.
+Why is not known. Set it on the real plane with the in-flight calibration.
+
+A plan flight that comes out of the search right beside a no-fly area can still clip it
+(browser simulator: 1 of 45 flights, 4 m; the same flight did before the new path).
