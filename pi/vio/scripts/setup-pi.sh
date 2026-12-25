@@ -1,7 +1,7 @@
 #!/bin/sh
 # One-time set-up of a Pi Zero 2 W for the aircraft, on Raspberry Pi OS Lite
 # (64-bit, Bookworm). Turns off everything that draws power and is not used
-# in flight, enables the UART to the Nano and installs the VIO service.
+# in flight, enables the UART to the flight computer and installs the VIO service.
 #
 #   sudo sh setup-pi.sh            # keep Wi-Fi (SSH at the field)
 #   sudo sh setup-pi.sh --no-wifi  # Wi-Fi off at boot (lowest power)
@@ -18,7 +18,7 @@ add() { grep -qxF "$1" "$CFG" || echo "$1" >> "$CFG"; }
 
 echo "== config.txt =="
 add "# --- aircraft-vio (setup-pi.sh) ---"
-add "enable_uart=1"            # GPIO14/15 to the Nano
+add "enable_uart=1"            # GPIO14/15 to the flight computer
 add "dtoverlay=disable-bt"     # Bluetooth off; also gives the UART the good PL011
 add "camera_auto_detect=1"
 add "dtparam=audio=off"
@@ -30,7 +30,7 @@ add "dtparam=act_led_activelow=on"  # activity LED off
 add "arm_boost=0"
 [ $NOWIFI = 1 ] && add "dtoverlay=disable-wifi"
 
-echo "== serial console off (the UART belongs to the Nano) =="
+echo "== serial console off (the UART belongs to the flight computer) =="
 sed -i 's/console=serial0,[0-9]* //' /boot/firmware/cmdline.txt 2>/dev/null || true
 systemctl disable --now serial-getty@ttyAMA0.service serial-getty@serial0.service 2>/dev/null || true
 

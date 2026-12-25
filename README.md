@@ -30,6 +30,10 @@ same code, and a ground station.
 
 ## The v1 aircraft
 
+> **No hardware exists yet.** No parts have been bought, nothing has been
+> bench-tested and nothing has flown. Every result in this repository comes
+> from simulators, tests on PCs and CI machines, or published figures.
+
 A 2 m, about 0.8–1.25 kg 3D-printed plane with the motor in the nose, a
 tail wheel and folding main legs, flown from an ESP32-S3-DevKitC-1 N16R8
 (the default build for "ESP32S3 Dev Module" is its `DEVKITC1_V1` profile:

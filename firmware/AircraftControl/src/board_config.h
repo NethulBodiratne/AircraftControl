@@ -1,16 +1,16 @@
 // board_config.h - Pin maps and hardware options for each supported board.
 //
-// The project targets the ESP32 first, but keeps the same wiring on the
-// classic Arduino Nano so you can move between them:
+// The v1 aircraft flies on the ESP32-S3-DevKitC-1. Other boards also build:
 //
-//   * Arduino Nano ESP32 (ESP32-S3)  <- recommended: Nano footprint, 3.3 V
+//   * ESP32-S3-DevKitC-1 N16R8       <- the v1 aircraft (DEVKITC1_V1 below)
+//   * Arduino Nano ESP32 (ESP32-S3)  <- the alternative (NANO_ESP32_V1)
 //   * Seeed XIAO ESP32-S3            <- smallest (21 x 17.5 mm), fewer pins
 //   * any ESP32 DevKit
 //   * AVR boards with >= 64 KB flash (e.g. ATmega2560) - compile-tested;
 //     no on-board flight log, no parameter names in the console.
 //     NOTE: the classic Nano / Uno (ATmega328P) is TOO SMALL: the complete
 //     autopilot with its safety logic needs ~55 KB of flash, the 328P has
-//     30 KB. Use the Arduino Nano ESP32 (same footprint and pin labels).
+//     30 KB. The Arduino Nano ESP32 has the same footprint and pin labels.
 //   * other Arduino cores (Nano RP2040 Connect, Nano 33 BLE, Nano Every):
 //     the code only uses standard Arduino APIs plus the Servo library there;
 //     add a pin map below (not compile-tested in this repository).
@@ -23,7 +23,8 @@
 #include <Arduino.h>
 
 // ---------------------------------------------------------------------------
-// Build profile: NANO_ESP32_V1 = the v1 aircraft on an Arduino Nano ESP32.
+// Build profile: NANO_ESP32_V1 = the v1 aircraft on the alternative board,
+// an Arduino Nano ESP32 (the default board's profile, DEVKITC1_V1, follows).
 //   * Wi-Fi telemetry (TELEM_UART 2)
 //   * Pi Zero power switch on D2 (the RC PPM input is then off)
 //   * landing-gear servo on D1, its position on A3

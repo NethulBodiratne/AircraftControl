@@ -171,7 +171,7 @@ void App::onState(const pilink::State& s) {
     startRun();
   }
   if (running_ && !calib_ && clock_.valid()) {
-    const int64_t t = clock_.nanoToPi(s.t_us);
+    const int64_t t = clock_.fcToPi(s.t_us);
     runway_.state(s, t);
     vio_.state(s, t);
     if (vio_.wrong()) restartVio("the estimate disagrees with the flight computer");
@@ -205,7 +205,7 @@ void App::onImu(const pilink::ImuSample& s, int64_t arrivalNs, size_t frameBytes
   const int64_t wire = static_cast<int64_t>(frameBytes * uart_.byteTime() * 1e9);
   clock_.add(s.t_us, arrivalNs, wire);
   if (!running_ || !clock_.valid()) return;
-  const int64_t t = clock_.nanoToPi(s.t_us);
+  const int64_t t = clock_.fcToPi(s.t_us);
   if (rec_.active()) rec_.imu(t, s.imu_id, s.gyro, s.accel);
   if (calib_) return;
   if (!vio_.imu(t, s.imu_id, s.gyro, s.accel))
@@ -325,12 +325,12 @@ void App::pollVio(int64_t now) {
     lagMaxMs_ = std::max(lagMaxMs_, static_cast<int>((now - r.tNs) / 1000000));
     pilink::Vio m;
     std::memset(&m, 0, sizeof(m));
-    m.t_us = clock_.piToNano(r.tNs);
+    m.t_us = clock_.piToFc(r.tNs);
     worldToV(r.pos, m.pos);
     worldToV(r.vel, m.vel);
     m.yaw_rad = yawInV(r.R);
-    // Basalt gives no covariance cheaply: a drift model (about 2 % of the
-    // path flown, the Pi Zero benchmark figure) stands in for it.
+    // Basalt gives no covariance cheaply: a drift model (2 % of the path
+    // flown, about what the drawn test flights show) stands in for it.
     m.pos_sd = static_cast<float>(0.3 + 0.02 * pathM_);
     m.features = static_cast<uint16_t>(std::min(r.features, 65535));
     m.vel_sd = m.features >= 40 ? 0.15f : 0.4f;
@@ -367,7 +367,7 @@ void App::sendRunwayFix() {
   if (!runway_.fix(&t, &f)) return;
   pilink::Fix m;
   std::memset(&m, 0, sizeof(m));
-  m.t_us = clock_.piToNano(t);
+  m.t_us = clock_.piToFc(t);
   m.pos[0] = f.x;
   m.pos[1] = f.y;
   m.sd = f.sdx;
@@ -390,7 +390,7 @@ void App::sendVioStatus(int64_t now, uint8_t status) {
   status_ = status;
   pilink::Vio m;
   std::memset(&m, 0, sizeof(m));
-  m.t_us = clock_.valid() ? clock_.piToNano(now) : 0;
+  m.t_us = clock_.valid() ? clock_.piToFc(now) : 0;
   m.status = status;
   m.reset_seq = seq_;
   m.pos_sd = 1e3f;

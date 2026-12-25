@@ -94,8 +94,8 @@ Everything else that saves power:
   ~0.15–0.25 W), `record_frames 0` (no replay data), `fps 15` (less CPU; VIO
   is less robust in fast turns).
 
-The power figures above are estimates from published Pi Zero 2 W
-measurements, not measured on this aircraft yet. Measure them in phase 4:
+The power figures above are estimates from other people's published Pi Zero
+2 W measurements; this project has no Pi yet. Measure them in phase 4:
 with the plane on the bench and the INA226 fitted, compare `batt_a` with
 `pi off`, in standby and in `VIO_RUN` (arm with the propeller off). On a
 1000 mAh 3S pack (11.1 Wh) 2 W is about 18 % of the energy per hour; the

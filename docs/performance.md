@@ -2,7 +2,9 @@
 
 How the flight controller (ESP32-S3) and the vision computer (Pi Zero 2 W)
 keep the control loop on time and the battery drain low, how to measure it,
-and what was measured. The plan behind these changes is the "Optimization
+and what was measured. **All measurements here are from PCs and CI machines:
+nothing has run on the ESP32 or a Pi yet**, so figures for them are estimates.
+The plan behind these changes is the "Optimization
 review" section of the design review document.
 
 ## Measuring

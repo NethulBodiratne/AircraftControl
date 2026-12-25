@@ -2,7 +2,7 @@
 //
 // Basalt: world W is gravity-aligned with z UP; the IMU frame i is the
 // flight computer's body frame (x forward, y right, z down), because the
-// Nano sends its samples in those axes and the camera-IMU calibration was
+// flight computer sends its samples in those axes and the camera-IMU calibration was
 // made from the same stream. The link's V frame has z DOWN (like NED):
 // V = W turned 180 degrees about x, i.e. (x, -y, -z).
 #pragma once

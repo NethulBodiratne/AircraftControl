@@ -43,7 +43,7 @@ bool Recorder::start(const std::string& baseDir, bool frames, std::string* err) 
     if (FILE* f = file(name)) std::fputs(text, f);
   };
   head("mav0/cam0/data.csv", "#timestamp [ns],filename\n");
-  head("vio.csv", "t_ns,nano_us,status,features,px,py,pz,vx,vy,vz,yaw,reset_seq\n");
+  head("vio.csv", "t_ns,fc_us,status,features,px,py,pz,vx,vy,vz,yaw,reset_seq\n");
   head("state.csv", "t_ns,phase,vio_req,armed,airborne,quality,altitude,agl,throttle\n");
   running_ = true;
   thread_ = std::thread(&Recorder::worker, this);

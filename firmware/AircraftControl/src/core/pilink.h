@@ -1,4 +1,4 @@
-// pilink.h - Binary link between the flight computer (Nano ESP32) and the
+// pilink.h - Binary link between the flight computer (ESP32-S3) and the
 // Pi Zero 2 W that runs visual-inertial odometry (VIO).
 //
 // Plain C++11, no Arduino and no STL: the same file is compiled into the
@@ -9,14 +9,14 @@
 //   crc16 = CRC-16/CCITT-FALSE over type, len and the payload.
 //   Multi-byte fields are little-endian. Floats are IEEE-754 binary32.
 //
-// Clocks: every time stamp on the link is the NANO's microsecond clock
-// (micros(), wraps every 71 minutes). The Nano stamps each IMU sample; the
+// Clocks: every time stamp on the link is the flight computer's (FC's) clock
+// (micros(), µs, wraps every 71 minutes). The FC stamps each IMU sample; the
 // Pi learns the offset to its own clock from the IMU frames' arrival times
 // (lowest one-way delay over a sliding window, see pi/vio/src/clock_sync.h)
-// and converts its camera time stamps back to Nano time before it sends a
-// VIO result. The Nano never has to know the Pi's clock.
+// and converts its camera time stamps back to FC time before it sends a
+// VIO result. The FC never has to know the Pi's clock.
 //
-// Low power: the Nano streams IMU samples only while the Pi is asked to run
+// Low power: the FC streams IMU samples only while the Pi is asked to run
 // VIO (STATE.vio_req = 2). The Pi keeps its camera off otherwise.
 #ifndef FC_PILINK_H
 #define FC_PILINK_H
@@ -32,12 +32,12 @@ const size_t kMaxPayload = 64;
 const size_t kMaxFrame = kMaxPayload + 6;
 
 enum MsgType : uint8_t {
-  MSG_IMU = 0x01,     // Nano -> Pi, 200 Hz while VIO runs
-  MSG_STATE = 0x02,   // Nano -> Pi, 5 Hz
-  MSG_VIO = 0x10,     // Pi -> Nano, at the VIO rate (about 20 Hz)
-  MSG_FIX = 0x11,     // Pi -> Nano, a position fix from place recognition
-  MSG_HEALTH = 0x12,  // Pi -> Nano, 1 Hz
-  MSG_RUNWAY = 0x13,  // Pi -> Nano, 1 Hz once it has learned the runway
+  MSG_IMU = 0x01,     // FC -> Pi, 200 Hz while VIO runs
+  MSG_STATE = 0x02,   // FC -> Pi, 5 Hz
+  MSG_VIO = 0x10,     // Pi -> FC, at the VIO rate (about 20 Hz)
+  MSG_FIX = 0x11,     // Pi -> FC, a position fix from place recognition
+  MSG_HEALTH = 0x12,  // Pi -> FC, 1 Hz
+  MSG_RUNWAY = 0x13,  // Pi -> FC, 1 Hz once it has learned the runway
 };
 
 // IMU sample, body FRD axes as used by the flight core (bias NOT removed:
@@ -47,7 +47,7 @@ enum MsgType : uint8_t {
 //   accel 1/500  m/s^2 per count  (+-65.5 m/s^2 = +-6.7 g)
 // Out-of-range values saturate and set the matching flag bit.
 struct ImuSample {
-  uint32_t t_us;      // Nano time when the sample was read
+  uint32_t t_us;      // FC time when the sample was read
   float gyro[3];      // rad/s
   float accel[3];     // m/s^2 (specific force)
   uint8_t imu_id;     // 0 = main IMU, 1 = backup (instead of the main one; in VIO_CALIB both)
@@ -102,7 +102,7 @@ enum VioStatus : uint8_t {
 // where VIO started (the plane on the runway). Distances carry VIO's own
 // scale error, also estimated by the filter.
 struct Vio {
-  uint32_t t_us;     // Nano time of the camera frame this result is for
+  uint32_t t_us;     // FC time of the camera frame this result is for
   float pos[3];      // m, V frame
   float vel[3];      // m/s, V frame
   float yaw_rad;     // body heading in the V frame (atan2(y, x) of the nose)

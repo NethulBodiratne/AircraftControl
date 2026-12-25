@@ -46,26 +46,26 @@ static int gChecks = 0, gFails = 0;
 using namespace vio;
 
 static void testClockSync() {
-  // Nano clock runs from 4294000000 us (wraps soon); Pi = Nano + 5 s.
+  // Flight-computer clock runs from 4294000000 us (wraps soon); Pi = flight computer + 5 s.
   ClockSync c;
   const int64_t offset = 5000000000LL;
-  uint32_t nano = 4294000000u;
-  int64_t nanoExt = nano;
+  uint32_t fcUs = 4294000000u;
+  int64_t fcExt = fcUs;
   unsigned seed = 1;
   for (int i = 0; i < 2000; ++i) {
     const int64_t wire = 500000;  // 0.5 ms on the wire
     seed = seed * 1103515245u + 12345u;
     const int64_t jitter = (seed >> 8) % 3000000;  // up to 3 ms extra (scheduling)
-    c.add(nano, nanoExt * 1000 + offset + wire + jitter, wire);
-    nano += 5000;  // 200 Hz, crosses the 32-bit wrap
-    nanoExt += 5000;
+    c.add(fcUs, fcExt * 1000 + offset + wire + jitter, wire);
+    fcUs += 5000;  // 200 Hz, crosses the 32-bit wrap
+    fcExt += 5000;
   }
   CHECK(c.valid());
   // The minimum filter keeps the offset within the smallest jitter seen.
   NEAR(static_cast<double>(c.offsetNs() - offset), 0.0, 100000.0);
-  const int64_t t = c.nanoToPi(nano);
-  NEAR(static_cast<double>(t - (nanoExt * 1000 + offset)), 0.0, 100000.0);
-  CHECK(c.piToNano(t) - nano + 100 < 200);  // round trip within 0.1 ms
+  const int64_t t = c.fcToPi(fcUs);
+  NEAR(static_cast<double>(t - (fcExt * 1000 + offset)), 0.0, 100000.0);
+  CHECK(c.piToFc(t) - fcUs + 100 < 200);  // round trip within 0.1 ms
 }
 
 static void testBladeMask() {
@@ -355,7 +355,7 @@ static void testRunwayTask() {
   CHECK(!task.running());
 }
 
-// End to end: run the program on a pseudo-terminal, act as the Nano.
+// End to end: run the program on a pseudo-terminal, act as the flight computer.
 static void testLink() {
   const int master = posix_openpt(O_RDWR | O_NOCTTY);
   CHECK(master >= 0);
@@ -423,17 +423,17 @@ static void testLink() {
   st.vio_req = pilink::VIO_RUN;
   st.armed = 1;
   uint8_t frame[pilink::kMaxFrame];
-  const uint32_t nanoStart = 4294960000u;  // wraps during the test
+  const uint32_t fcStart = 4294960000u;  // wraps during the test
   const int64_t t0 = monotonicNs();
   for (int i = 0; i < 300; ++i) {
-    const uint32_t nanoUs = nanoStart + static_cast<uint32_t>((monotonicNs() - t0) / 1000);
+    const uint32_t fcUs = fcStart + static_cast<uint32_t>((monotonicNs() - t0) / 1000);
     if (i % 40 == 0) {
-      st.t_us = nanoUs;
+      st.t_us = fcUs;
       if (write(master, frame, pilink::encodeState(st, frame, sizeof(frame))) < 0) {}
     }
     pilink::ImuSample im;
     std::memset(&im, 0, sizeof(im));
-    im.t_us = nanoUs;
+    im.t_us = fcUs;
     im.accel[2] = -9.81f;
     if (write(master, frame, pilink::encodeImu(im, frame, sizeof(frame))) < 0) {}
     pump(5);
@@ -464,14 +464,14 @@ static void testLink() {
   bool bothImus = false;
   auto imuFor = [&](int n) {
     for (int i = 0; i < n; ++i) {
-      const uint32_t nanoUs = nanoStart + static_cast<uint32_t>((monotonicNs() - t0) / 1000);
+      const uint32_t fcUs = fcStart + static_cast<uint32_t>((monotonicNs() - t0) / 1000);
       if (i % 40 == 0) {
-        st.t_us = nanoUs;
+        st.t_us = fcUs;
         if (write(master, frame, pilink::encodeState(st, frame, sizeof(frame))) < 0) {}
       }
       pilink::ImuSample im;
       std::memset(&im, 0, sizeof(im));
-      im.t_us = nanoUs;
+      im.t_us = fcUs;
       im.imu_id = imuId;
       im.accel[2] = -9.81f;
       if (write(master, frame, pilink::encodeImu(im, frame, sizeof(frame))) < 0) {}

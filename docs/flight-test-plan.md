@@ -1,5 +1,8 @@
 # From simulator to first autonomous flight
 
+**Not started: no hardware has been bought yet.** Every step below is still
+to be done.
+
 Work through this in order. Do every step with the **propeller removed**
 until it says otherwise. The v1 aircraft has no RC receiver: "manual" means
 the ground station's Manual panel over Wi-Fi.
