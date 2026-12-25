@@ -378,6 +378,10 @@ window.AIRCRAFT = {
   "empty_kg": 1.0,
   "default_mass": 1.1,
   "static_thrust_full_n": 8.4,
+  "motor": [
+   1400.0,
+   0.065
+  ],
   "params": {
    "tail_dragger": 1,
    "wing_area_m2": 0.29,
