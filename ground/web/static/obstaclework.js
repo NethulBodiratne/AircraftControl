@@ -90,5 +90,5 @@ async function obstStep() {
 // Where they are now, for the planner and the screen
 function obstDetections() {
   if (obstKind() !== "network" || !OBST.tracks || !OBST.last || now() - OBST.last.at > 2.5) return null;
-  const t = planeClock(), pos = t == null ? null : OBST.poses.at(t); return pos ? OBST.tracks.now(pos, t / 1000).map((d) => ({ ...d, t_ms: t, seen: now() })) : null;
+  const t = planeClock(), pos = t == null ? null : OBST.poses.at(t); return pos ? OBST.tracks.now(pos, t / 1000, /^(APPRCH|FLARE|EMLAND)$/.test((msg("SYS") || {}).phase)).map((d) => ({ ...d, t_ms: t, seen: now() })) : null;
 }

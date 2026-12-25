@@ -304,8 +304,11 @@ function collectAlerts() {
   if (W.prev.hadGps && !fresh("GPS", 3)) add("gpslost", "caution", "GPS LOST", { say: "G P S lost", every: 20 });
   if (fresh("GPS", 3)) W.prev.hadGps = true;
   // Obstacle on the flight path: the planner says how long and what to do
-  const plan = (S.plans || [])[0];
-  if (airborne && plan && plan.onCourse && plan.tHit < 12) {
+  // At once when it is close, else after 0.6 s: a single picture is no reason
+  // to worry. Beyond 8 s (100 m) the camera cannot tell how far it is.
+  const plan = (S.plans || [])[0], ahead = airborne && plan && plan.onCourse && plan.tHit < 8;
+  W.prev.obstSince = ahead ? W.prev.obstSince || now() : 0;
+  if (ahead && (plan.tHit < 4 || now() - W.prev.obstSince > 0.6)) {
     const lvl = !plan.best || plan.urgency === "now" || plan.tHit < 5 ? "warning" : "caution";
     const act = plan.best ? { climb: "Climb", left: "Turn left", right: "Turn right" }[plan.best.kind] : "Avoid";
     add("obstacle", lvl, `OBSTACLE AHEAD — ${plan.det.cls} ${plan.det.dist_m.toFixed(0)} m: ${planText(plan)}`,

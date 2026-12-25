@@ -30,6 +30,14 @@ for (const [h, pitch, roll] of [[8, 0, 0], [8, 4, 0], [15, -3, 5], [5, 2, -6]]) 
   check(find(answer([], pose), pose).length === 0, "nothing there, nothing found");
   check(find(answer([{ cls: "tree", d: 600, y: 0, h: 20, r: 10 }], pose), pose).length === 0, "far away: left out");
 }
+{ // The attitude some degrees off: the horizon in the picture puts it right
+  const things = [{ cls: "building", d: 40, y: 3, h: 12, r: 4 }], F = (dp, dr) => find(answer(things, { h: 8, pitch: 3 * D, roll: 2 * D, hfov: 90 }), { h: 8, pitch: (3 + dp) * D, roll: (2 + dr) * D, hfov: 90 });
+  for (const [dp, dr] of [[0, 0], [5, 0], [-6, 2], [10, -3]]) { const L = F(dp, dr), o = L[0]; check(L.length >= 1 && near(o.dist, 40, 5) && near(L.horizon.pitch / D, 3, 0.5) && near(L.horizon.roll / D, 2, 0.6), `attitude ${dp}/${dr} deg off: ${o && o.dist.toFixed(1)} m, horizon ${(L.horizon.pitch / D).toFixed(2)} ${(L.horizon.roll / D).toFixed(2)}`); }
+}
+{ // A patch of ground (runway, road) taken for a building: flat from 60 to 90 m. A house 6 m high there: reported.
+  const go = (flat, landing) => { const T = new Tracker(); let n = 0; for (let k = 0; k < 24; k++) { const d = 60 - 2.4 * k, h = 8, top = flat ? -Math.atan2(h, d + 30) : Math.atan2(6 - h, d); T.see([{ cls: "building", p: 0.7, bearing: 0.02, width: 0.1, top, foot: -Math.atan2(h, d), dist: d }], { n: 2.4 * k, e: 0, yaw: 0, h }, 0.2 * k); n += T.now({ n: 2.4 * k, e: 0, yaw: 0, h }, 0.2 * k, landing).length; } return n; };
+  check(go(true) === 0, "flat ground is no building: " + go(true)); check(go(false) >= 18, "a low house is: " + go(false));
+}
 { // tracker: noisy pictures while flying past; far and low ones are left out
   let a = 1; const R = () => ((a = (a * 16807) % 2147483647) / 2147483647 - 0.5) * 2;
   let T = new Tracker(); const see = (k, o) => { const n = 5 * k, dn = 90 - n, de = 6, d = Math.hypot(dn, de); T.see([{ cls: "tree", p: 0.6, bearing: Math.atan2(de, dn) + 0.01 * R(), width: 2 * Math.atan(3 / d), top: Math.atan2(4, d), foot: -Math.atan2(8, d), dist: d * (1 + 0.2 * R()), ...o }], { n, e: 0, yaw: 0, h: 8 }, k * 0.4); return T.now({ n, e: 0, yaw: 0, h: 8 }, k * 0.4); };

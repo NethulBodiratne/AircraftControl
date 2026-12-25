@@ -4,7 +4,9 @@
 // gravity direction slowly pulls roll/pitch back to remove drift. For a
 // fixed-wing aircraft the accelerometer also sees centripetal acceleration
 // in turns, so when airspeed is known we subtract it (V*r, -V*q) and we
-// trust the accelerometer less whenever |accel| is far from 1 g.
+// trust the accelerometer less whenever |accel| is far from 1 g. Speeding up
+// or braking looks like a pitch angle as well (2 m/s2 = 12 deg): the change of
+// the airspeed is subtracted too.
 //
 // Yaw is gyro-only (no magnetometer in v1) and therefore drifts slowly; it is
 // only used for short-term heading hold on the runway and during climb-out.
@@ -57,6 +59,9 @@ class AttitudeEstimator {
   float kp_, ki_;
   float trustScale_;
   float roll_, pitch_, yaw_;
+  // Low-passed airspeed, its change, and what the accelerometer reads along
+  // the nose beyond gravity, low-passed the same way (m/s, m/s2, m/s2).
+  float speed_, accelX_, alongX_;
 };
 
 }  // namespace fc
