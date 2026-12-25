@@ -193,6 +193,9 @@ class FtmController {
   float scatterBw(int bw) const { return scatBw_[bw & 1]; }
   uint16_t sessionsBw(int bw) const { return nBw_[bw & 1]; }
   uint32_t sessionMs(uint8_t frames, uint8_t period100ms) const;
+  // Longest wait for the session just chosen: twice its expected length, at
+  // least 5 s. Without a result by then it counts as failed (FtmSession).
+  uint32_t timeoutMs() const;
   const FtmChoice& last() const { return last_; }
 
   static const float kExchangeMs;  // airtime of one FTM frame + ACK (estimate)
@@ -299,6 +302,40 @@ class BandwidthController {
   uint8_t reason_, seq_;
   uint16_t switches_, fallbacks_;
 };
+
+// The session in progress: one at a time, given up after its time limit.
+// The driver's report carries no session number, so a result that comes
+// after the limit must not be booked on the next session: no new one starts
+// for kQuietMs after giving up, and a report without a session is dropped.
+class FtmSession {
+ public:
+  static const uint32_t kQuietMs = 1000;
+  bool running() const { return run_; }
+  uint32_t startMs() const { return startMs_; }
+  bool canStart(uint32_t nowMs) const { return !run_ && (!quiet_ || static_cast<int32_t>(nowMs - quietMs_) >= 0); }
+  void start(uint32_t nowMs, uint32_t limitMs) { run_ = true; quiet_ = false; startMs_ = nowMs; limitMs_ = limitMs; }
+  // A report arrived: true = it belongs to the running session (now over).
+  bool finish() { const bool mine = run_; run_ = false; return mine; }
+  // True once, when the session is given up: end it in the driver, count a failure.
+  bool expired(uint32_t nowMs) {
+    if (!run_ || nowMs - startMs_ <= limitMs_) return false;
+    run_ = false;
+    quiet_ = true;
+    quietMs_ = nowMs + kQuietMs;
+    return true;
+  }
+
+ private:
+  bool run_ = false, quiet_ = false;
+  uint32_t startMs_ = 0, limitMs_ = 0, quietMs_ = 0;
+};
+
+// Spread of one session's frames, m: tS = when each was measured (s), dM =
+// its distance (m). A straight line is taken off first, so the plane's own
+// movement during the session does not count, and frames far off the line
+// (reflections) barely do: 1.48 x the median distance from the line. NaN
+// with fewer than 6 frames. n <= 64.
+float ftmFrameSpread(const float* tS, const float* dM, int n);
 
 // One finished FTM session as a navigation measurement: the time it
 // represents (middle of the session), range and its 1-sigma.

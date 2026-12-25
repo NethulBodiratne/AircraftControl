@@ -7,7 +7,7 @@
 // while sending telemetry-sized UDP packets at the normal rate, and prints
 // one CSV line per FTM session:
 //
-//   ftm,dist_m,bw_mhz,frames_req,period_ms,status,session_ms,dist_est_m,rtt_ns,entries,ping_ms_max,airtime_pct
+//   ftm,dist_m,bw_mhz,frames_req,period_ms,status,session_ms,dist_est_m,rtt_ns,entries,ping_ms_max,airtime_pct,frame_sd_m,free_heap
 //
 // and every 10 s a summary of the UDP round trip ("$PING" -> dongle -> back):
 //
@@ -35,6 +35,8 @@
 //     ftm_sd20_m / ftm_sd40_m), valid frames, and the cost of a width change.
 // Copy the serial output into a file and keep it with the flight logs.
 #include <WiFi.h>
+#include <math.h>
+#include <stdlib.h>
 #include <WiFiUdp.h>
 #include <esp_idf_version.h>
 #include <esp_wifi.h>
@@ -59,6 +61,7 @@ int gFi = 0, gPi = 0, gDone = 0;
 
 volatile bool gReport = false;
 volatile uint8_t gStatus = 0, gEntries = 0;
+volatile float gFrameSd = NAN;  // spread of the frames within the session, m (stand still)
 volatile uint32_t gDistCm = 0, gRttPs = 0, gEndMs = 0;
 uint32_t gStartMs = 0;
 bool gInSession = false;
@@ -86,9 +89,29 @@ static void onFtm(arduino_event_id_t event, arduino_event_info_t info) {
   gDistCm = r.dist_est;
   gRttPs = r.rtt_est;
   gEntries = r.ftm_report_num_entries;
-#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 2, 0)
-  free(r.ftm_report_data);
-#endif
+  // Every frame's own round trip. Fetching also frees the driver's copy, so
+  // it is done after failed sessions too (watch free_heap).
+  float sd = NAN;
+  const int n = gEntries > 64 ? 64 : gEntries;
+  wifi_ftm_report_entry_t* e =
+      n > 1 ? static_cast<wifi_ftm_report_entry_t*>(malloc(n * sizeof(wifi_ftm_report_entry_t))) : nullptr;
+  if (e && esp_wifi_ftm_get_report(e, static_cast<uint8_t>(n)) == ESP_OK) {
+    float m = 0.0f, m2 = 0.0f;
+    int k = 0;
+    for (int i = 0; i < n; ++i) {
+      if (e[i].rtt == 0xFFFFFFFFu) continue;
+      const float d = static_cast<float>(static_cast<int32_t>(e[i].rtt)) * 1.49896e-4f;
+      ++k;
+      const float dm = d - m;
+      m += dm / k;
+      m2 += dm * (d - m);
+    }
+    if (k > 1) sd = sqrtf(m2 / (k - 1));
+  } else {
+    esp_wifi_ftm_get_report(nullptr, 0);
+  }
+  free(e);
+  gFrameSd = sd;
   gEndMs = millis();
   gReport = true;
 }
@@ -208,7 +231,7 @@ void setup() {
   gUdp.begin(14561);
   Serial.println(F("# FTM bench: 'd METRES' sets the tape distance, 'run' starts, 'stop' stops,"));
   Serial.println(F("# 'bw 20' / 'bw 40' sets the channel width (both ends), 'bwtime' times 10 width changes"));
-  Serial.println(F("ftm,dist_m,bw_mhz,frames_req,period_ms,status,session_ms,dist_est_m,rtt_ns,entries,ping_ms_max,airtime_pct"));
+  Serial.println(F("ftm,dist_m,bw_mhz,frames_req,period_ms,status,session_ms,dist_est_m,rtt_ns,entries,ping_ms_max,airtime_pct,frame_sd_m,free_heap"));
 }
 
 void loop() {
@@ -251,13 +274,14 @@ void loop() {
       gReport = false;
       gInSession = false;
       const uint32_t sms = gEndMs - gStartMs;
-      Serial.printf("ftm,%.1f,%u,%u,%u,%u,%lu,%.2f,%.1f,%u,%.0f,%.2f\n", gDistM, gBw, frames(), periodMs(), gStatus,
+      Serial.printf("ftm,%.1f,%u,%u,%u,%u,%lu,%.2f,%.1f,%u,%.0f,%.2f,%.2f,%lu\n", gDistM, gBw, frames(), periodMs(), gStatus,
                     static_cast<unsigned long>(sms), gDistCm * 0.01f, gRttPs * 0.001f, gEntries, gPingMaxSession,
-                    sms ? frames() * 0.3f / sms * 100.0f : 0.0f);
+                    sms ? frames() * 0.3f / sms * 100.0f : 0.0f, gFrameSd,
+                    static_cast<unsigned long>(ESP.getFreeHeap()));
       next();
     } else if (ms - gStartMs > 20000) {
       gInSession = false;
-      Serial.printf("ftm,%.1f,%u,%u,%u,timeout,,,,,,\n", gDistM, gBw, frames(), periodMs());
+      Serial.printf("ftm,%.1f,%u,%u,%u,timeout,,,,,,,,\n", gDistM, gBw, frames(), periodMs());
       next();
     }
     return;
@@ -274,7 +298,7 @@ void loop() {
   if (WiFi.initiateFTM(frames(), periodMs() / 100)) {
     gInSession = true;
   } else {
-    Serial.printf("ftm,%.1f,%u,%u,%u,refused,,,,,,\n", gDistM, gBw, frames(), periodMs());
+    Serial.printf("ftm,%.1f,%u,%u,%u,refused,,,,,,,,\n", gDistM, gBw, frames(), periodMs());
     gDone = kSessionsEach - 1;
     next();
   }

@@ -22,9 +22,14 @@ struct RadioSim {
   radio::FtmController ftm;
   // FTM session in progress
   bool sess = false;
-  uint32_t sessStart = 0, sessEnd = 0, sessMid = 0;
-  float sessTruth = 0.0f;   // slant range at the middle of the session
-  bool midTaken = false;
+  uint32_t sessStart = 0, sessEnd = 0;
+  // Its frames, measured one by one as on the plane: 4 or 8 bursts spread
+  // evenly over the session, the true range at each burst.
+  float frT[64], frD[64];
+  int frN = 0, burst = 0;   // valid frames so far, bursts done
+  float trueSum = 0.0f;     // of the true range at each burst
+  float sessValid = 0.84f;  // chance of a frame coming back valid
+  float sessNoise = 2.0f;   // per-frame spread, m
   radio::FtmChoice ch;
   // error model
   uint32_t seed = 4242;
@@ -154,9 +159,16 @@ inline int step(RadioSim& r, fc::FlightController& fc, uint32_t now_ms, float sl
   // FTM sessions.
   r.bias += (0.0f - r.bias) * 0.002f + 0.03f * r.gauss();  // ~1 m, wandering over tens of seconds
   if (r.sess) {
-    if (!r.midTaken && now_ms >= r.sessMid) {
-      r.sessTruth = slant_m;
-      r.midTaken = true;
+    const int bursts = r.ch.frames <= 24 ? 4 : 8;
+    const uint32_t periodMs = r.ch.period100ms * 100u;
+    while (r.burst < bursts && now_ms >= r.sessStart + r.burst * periodMs + periodMs / 2) {
+      for (int k = 0; k < r.ch.frames / bursts; ++k)
+        if (r.uni() < r.sessValid && r.frN < 64) {
+          r.frT[r.frN] = (now_ms - r.sessStart) * 0.001f;
+          r.frD[r.frN++] = slant_m + r.sessNoise * r.gauss();
+        }
+      r.trueSum += slant_m;
+      ++r.burst;
     }
     if (now_ms >= r.sessEnd) {
       r.sess = false;
@@ -165,23 +177,25 @@ inline int step(RadioSim& r, fc::FlightController& fc, uint32_t now_ms, float sl
       if (r.bwc.tainted(r.sessStart, now_ms)) {
         ++r.sessionsTainted;
       } else {
-        const bool ok = r.heardEver && (now_ms - r.lastHeardMs) < 500 && r.sessTruth < r.ftmMaxRange &&
+        const float truth = r.burst ? r.trueSum / r.burst : slant_m;  // within reach or not: the real range
+        float mean = 0.0f;
+        for (int k = 0; k < r.frN; ++k) mean += r.frD[k] / r.frN;
+        const bool ok = r.heardEver && (now_ms - r.lastHeardMs) < 500 && r.frN > 0 && truth < r.ftmMaxRange &&
                         !r.lq.longRange() && r.apBw == r.sessBw;
         uint8_t valid = 0;
         float scatter = NAN;
         if (ok) {
           const bool w = r.sessBw != 0;
-          const float vf = fminf(fmaxf(0.84f + 0.08f * r.gauss(), 0.3f), 1.0f);
-          valid = static_cast<uint8_t>(r.ch.frames * vf);
-          scatter = 2.0f * (0.8f + 0.2f * r.uni()) * (w ? r.ftm40Gain : 1.0f);  // per-frame spread, m
+          valid = static_cast<uint8_t>(r.frN);
+          scatter = radio::ftmFrameSpread(r.frT, r.frD, r.frN);  // as on the plane
           // Ground reflections lengthen the measured path most at low
           // elevation, varying with range (the bounce goes in and out of
           // phase); 40 MHz separates them a little better.
           const fc::Params& pp = fc.params();
           const float dz = fc.status().altitude_m - pp.anchor_up_m;
-          const float el = asinf(fminf(fmaxf(dz / fmaxf(r.sessTruth, 1.0f), -1.0f), 1.0f)) * 57.29578f;
-          const float mp = r.mpAmp * expf(-fabsf(el) / 8.0f) * (0.6f + 0.4f * sinf(r.sessTruth / 7.0f)) * (w ? 0.7f : 1.0f);
-          float meas = r.sessTruth + r.bias + (w ? r.bias40 : 0.0f) + mp + scatter / sqrtf(fmaxf(valid, 1)) * r.gauss();
+          const float el = asinf(fminf(fmaxf(dz / fmaxf(truth, 1.0f), -1.0f), 1.0f)) * 57.29578f;
+          const float mp = r.mpAmp * expf(-fabsf(el) / 8.0f) * (0.6f + 0.4f * sinf(truth / 7.0f)) * (w ? 0.7f : 1.0f);
+          float meas = mean + r.bias + (w ? r.bias40 : 0.0f) + mp;
           if (r.outlierPct > 0.0f && r.uni() * 100.0f < r.outlierPct) meas += 5.0f + 10.0f * r.uni();
           const radio::FtmRange fr = radio::ftmToRange(r.sessStart, now_ms, meas * 100.0f, valid, scatter);
           const fc::RangeMeas fm = radio::ftmMeas(pp, fr, r.sessBw);
@@ -209,11 +223,13 @@ inline int step(RadioSim& r, fc::FlightController& fc, uint32_t now_ms, float sl
     if (r.ch.run) {
       r.sess = true;
       r.sessBw = r.bwc.bw();
-      r.midTaken = false;
+      r.frN = r.burst = 0;
+      r.trueSum = 0.0f;
+      r.sessValid = fminf(fmaxf(0.84f + 0.08f * r.gauss(), 0.3f), 1.0f);
+      r.sessNoise = 2.0f * (0.8f + 0.2f * r.uni()) * (r.sessBw ? r.ftm40Gain : 1.0f);
       r.sessStart = now_ms;
       const uint32_t dur = (r.ch.frames <= 24 ? 4u : 8u) * r.ch.period100ms * 100u;
       r.sessEnd = now_ms + dur;
-      r.sessMid = now_ms + dur / 2;
     }
   }
   return (r.heardEver && (now_ms - r.lastHeardMs) < 500) ? 1 : 0;

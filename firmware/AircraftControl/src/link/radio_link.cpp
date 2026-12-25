@@ -197,6 +197,11 @@ uint32_t FtmController::sessionMs(uint8_t frames, uint8_t period100ms) const {
   return static_cast<uint32_t>(bursts * period100ms * 100.0f * msPerBurst_);
 }
 
+uint32_t FtmController::timeoutMs() const {
+  const uint32_t t = 2u * sessionMs(last_.frames, last_.period100ms);
+  return t < 5000u ? 5000u : t;
+}
+
 void FtmController::report(uint32_t nowMs, bool ok, uint8_t requested, uint8_t valid, uint32_t durationMs,
                            float scatterM, uint8_t bw) {
   const int b = bw & 1;
@@ -276,7 +281,9 @@ FtmChoice FtmController::next(const FtmContext& c) {
       budget = budget < 1.0f ? budget : 1.0f;
       reason = FTM_R_WEAK;
     }
-    if (c.powerSave) { budget = budget < 1.0f ? budget : 1.0f; if (wantPeriod < 5) wantPeriod = 5; reason = FTM_R_SAVE; }
+    // (Power saving does not slow the search either: it doubled the time to
+    // find the dongle, and that costs far more motor energy than it saves.)
+    if (c.powerSave && reason != FTM_R_ACQUIRE) { budget = budget < 1.0f ? budget : 1.0f; if (wantPeriod < 5) wantPeriod = 5; reason = FTM_R_SAVE; }
     period = wantPeriod;
     // Frames: the most that fit the budget at this period. Poor sessions
     // (many invalid frames or a wide spread) want more frames; good ones
@@ -448,6 +455,45 @@ float lostLinkMinRange(float p0Dbm, float n, bool longRange) {
   if (n < 0.5f) n = 2.2f;
   // 0.7: the path-loss exponent and P0 are rough; stay on the safe side.
   return 0.7f * powf(10.0f, (p0Dbm - sens) / (10.0f * n));
+}
+
+static float medianOf(float* v, int n) {
+  for (int i = 1; i < n; ++i) {  // insertion sort: n <= 64
+    const float x = v[i];
+    int j = i - 1;
+    for (; j >= 0 && v[j] > x; --j) v[j + 1] = v[j];
+    v[j + 1] = x;
+  }
+  return n & 1 ? v[n / 2] : 0.5f * (v[n / 2 - 1] + v[n / 2]);
+}
+
+float ftmFrameSpread(const float* tS, const float* dM, int n) {
+  if (n < 6) return NAN;
+  if (n > 64) n = 64;
+  float r[64];
+  float spread = NAN, a = 0.0f, b = 0.0f;
+  // Fit a line, leave out what is far from it, fit again.
+  for (int pass = 0; pass < 3; ++pass) {
+    float sw = 0.0f, st = 0.0f, sd = 0.0f;
+    const float lim = pass == 0 ? 1e9f : 3.0f * (spread > 0.05f ? spread : 0.05f);
+    for (int i = 0; i < n; ++i) {
+      if (pass > 0 && fabsf(dM[i] - a - b * tS[i]) > lim) continue;
+      sw += 1.0f; st += tS[i]; sd += dM[i];
+    }
+    if (sw < 3.0f) break;
+    const float mt = st / sw, md = sd / sw;
+    float stt = 0.0f, std = 0.0f;
+    for (int i = 0; i < n; ++i) {
+      if (pass > 0 && fabsf(dM[i] - a - b * tS[i]) > lim) continue;
+      stt += (tS[i] - mt) * (tS[i] - mt);
+      std += (tS[i] - mt) * (dM[i] - md);
+    }
+    b = stt > 1e-6f ? std / stt : 0.0f;
+    a = md - b * mt;
+    for (int i = 0; i < n; ++i) r[i] = fabsf(dM[i] - a - b * tS[i]);
+    spread = 1.4826f * medianOf(r, n);
+  }
+  return spread;
 }
 
 FtmRange ftmToRange(uint32_t startMs, uint32_t endMs, float distCm, uint8_t valid, float scatterM) {

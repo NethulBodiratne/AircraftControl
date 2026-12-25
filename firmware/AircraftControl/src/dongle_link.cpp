@@ -52,15 +52,16 @@ uint32_t gNextRssiMs = 0;
 const uint8_t kBroadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 bool gNowOk = false;
 
-// FTM session in flight (results arrive on the Wi-Fi task).
-volatile bool gSessRun = false;
+// FTM session in flight. The result arrives on the event task: it fills
+// these, then sets gSessDone; the loop reads them and clears it.
+radio::FtmSession gSess;
 volatile bool gSessDone = false;
-volatile uint32_t gSessStartMs = 0, gSessEndMs = 0;
+volatile uint32_t gSessEndMs = 0;
 volatile int32_t gSessDistCm = 0;
 volatile uint8_t gSessValid = 0, gSessStatus = 0;
+volatile float gSessSpread = NAN;  // per-frame spread without the plane's movement, m
 float gLastValidPct = NAN, gLastScatter = NAN;
 uint8_t gSessFrames = 0;
-float gPrevRange = NAN;  // spread between sessions stands in for the per-frame spread
 
 // Ground lines that came over ESP-NOW: a small ring, filled on the Wi-Fi
 // task, read in the loop.
@@ -91,15 +92,40 @@ void onNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
 #endif
 
 #if DONGLE_FTM
+// Every report is fetched, failed ones too: fetching is what frees the
+// driver's copy (up to 64 frames of ~48 bytes).
 void onFtmReport(arduino_event_id_t event, arduino_event_info_t info) {
   (void)event;
   const wifi_event_ftm_report_t& r = info.wifi_ftm_report;
+  int valid = r.ftm_report_num_entries;
+  float spread = NAN;
+  const int n = valid > 64 ? 64 : valid;
+  wifi_ftm_report_entry_t* e =
+      r.status == FTM_STATUS_SUCCESS && n > 0 ? static_cast<wifi_ftm_report_entry_t*>(malloc(n * sizeof(*e))) : nullptr;
+  if (e && esp_wifi_ftm_get_report(e, static_cast<uint8_t>(n)) == ESP_OK) {
+    static float tS[64], dM[64];  // only this task runs here
+    int k = 0;
+    for (int i = 0; i < n; ++i) {
+      if (e[i].rtt == 0xFFFFFFFFu) continue;  // a frame the driver discarded
+      // Round trip in ps to metres one way. Signed: very close, the
+      // calibration can take it just below zero.
+      dM[k] = static_cast<float>(static_cast<int32_t>(e[i].rtt)) * 1.49896e-4f;
+      // t2: arrival by this chip's clock, ps. 0 or running backwards: by count.
+      const int64_t dt = static_cast<int64_t>(e[i].t2 - e[0].t2);
+      const float t = static_cast<float>(dt) * 1e-12f;
+      tS[k] = t >= 0.0f && t < 30.0f ? t : 0.05f * i;
+      ++k;
+    }
+    valid = k;
+    spread = radio::ftmFrameSpread(tS, dM, k);
+  } else {
+    esp_wifi_ftm_get_report(nullptr, 0);
+  }
+  free(e);
   gSessStatus = static_cast<uint8_t>(r.status);
   gSessDistCm = static_cast<int32_t>(r.dist_est);
-  gSessValid = r.ftm_report_num_entries;
-#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 2, 0)
-  free(r.ftm_report_data);  // older IDF hands the per-frame table to the app
-#endif
+  gSessValid = static_cast<uint8_t>(valid);
+  gSessSpread = spread;
   gSessEndMs = millis();
   gSessDone = true;
 }
@@ -196,36 +222,34 @@ tlm::Profile service(uint32_t nowMs, fc::FlightController& fc, tlm::Profile base
   }
 
 #if DONGLE_FTM
+  if (gSessDone && !gSess.running()) gSessDone = false;  // too late: that session was given up
   if (gSessDone) {
+    const uint32_t startMs = gSess.startMs(), endMs = gSessEndMs;
+    const uint8_t valid = gSessValid;
+    const float distCm = static_cast<float>(gSessDistCm), spread = gSessSpread;
+    const bool ok = gSessStatus == FTM_STATUS_SUCCESS && distCm > 0.0f && valid > 0;
     gSessDone = false;
-    gSessRun = false;
-    const bool ok = gSessStatus == FTM_STATUS_SUCCESS && gSessDistCm > 0;
-    float scatter = NAN;
+    gSess.finish();
     // A session that overlapped a change of channel width is thrown away.
-    if (gBw.tainted(gSessStartMs, gSessEndMs)) {
-      gPrevRange = NAN;
-    } else {
+    if (!gBw.tainted(startMs, endMs)) {
       if (ok) {
-        const float range = gSessDistCm * 0.01f;
-        // Without the per-frame table (newer IDF), the change between
-        // sessions bounds the spread from above (it includes the movement).
-        if (gPrevRange == gPrevRange) scatter = fabsf(range - gPrevRange) * 0.5f;
-        gPrevRange = range;
-        const radio::FtmRange fr = radio::ftmToRange(gSessStartMs, gSessEndMs, static_cast<float>(gSessDistCm),
-                                                     gSessValid, scatter == scatter && scatter < 5.0f ? scatter : 2.0f);
-        const fc::RangeMeas fm = radio::ftmMeas(p, fr, gSessBw);
+        const fc::RangeMeas fm = radio::ftmMeas(p, radio::ftmToRange(startMs, endMs, distCm, valid, spread), gSessBw);
         fc.pushRange(fm);
         fc.ftmSession(true, fm.range, true);
-        gLastValidPct = gSessFrames ? 100.0f * gSessValid / gSessFrames : NAN;
-        gLastScatter = scatter;
+        gLastValidPct = gSessFrames ? 100.0f * valid / gSessFrames : NAN;
+        gLastScatter = spread;
       }
       // A failure says the plane may be out of FTM's reach only if the link
       // itself is fine (dongle heard, not long range).
       if (!ok) fc.ftmSession(false, 0.0f, gLq.heardWithin(nowMs, 500) && !gLrOn);
-      gFtm.report(nowMs, ok, gSessFrames, ok ? gSessValid : 0, gSessEndMs - gSessStartMs, scatter, gSessBw);
+      gFtm.report(nowMs, ok, gSessFrames, ok ? valid : 0, endMs - startMs, spread, gSessBw);
     }
   }
-  if (!gSessRun) {
+  if (gSess.expired(nowMs)) {  // no result: a failure; stop it in the driver
+    esp_wifi_ftm_end_session();
+    gFtm.report(nowMs, false, gSessFrames, 0, 0, NAN);
+  }
+  if (gSess.canStart(nowMs)) {
     radio::FtmContext c;
     radio::fillFtmContext(c, fc, nowMs, gLq.tier(), gLrOn, WiFi.status() == WL_CONNECTED, cmdPending, powerSave,
                           gAcq, gBw.pauseFtm(nowMs));
@@ -233,13 +257,14 @@ tlm::Profile service(uint32_t nowMs, fc::FlightController& fc, tlm::Profile base
     if (gChoice.run) {
       gSessBw = gBw.bw();
       gSessFrames = gChoice.frames;
-      gSessStartMs = nowMs;
-      gSessRun = WiFi.initiateFTM(gChoice.frames, gChoice.period100ms);
-      if (!gSessRun) gFtm.report(nowMs, false, gChoice.frames, 0, 0, NAN);
+      gSessDone = false;
+      // Running before the call: the result comes on another task.
+      gSess.start(nowMs, gFtm.timeoutMs());
+      if (!WiFi.initiateFTM(gChoice.frames, gChoice.period100ms)) {
+        gSess.finish();
+        gFtm.report(nowMs, false, gChoice.frames, 0, 0, NAN);
+      }
     }
-  } else if (nowMs - gSessStartMs > 15000) {
-    gSessRun = false;  // no report: count it as a failure
-    gFtm.report(nowMs, false, gSessFrames, 0, 0, NAN);
   }
 #else
   (void)cmdPending;
@@ -287,7 +312,7 @@ void fillLnk(tlm::LnkInfo& li, const fc::NavOutput& nav, uint32_t nowMs) {
   li.rssi = static_cast<int16_t>(gLq.rssi(nowMs));
   li.lossPct = gLq.loss() * 100.0f;
   li.longRange = gLrOn ? 1 : 0;
-  li.ftmRun = gSessRun ? 1 : 0;
+  li.ftmRun = gSess.running() ? 1 : 0;
   li.ftmFrames = gChoice.frames;
   li.ftmPeriodMs = static_cast<uint16_t>(gChoice.period100ms * 100);
   li.ftmReason = gChoice.reason;

@@ -2228,6 +2228,68 @@ static void testRadioLink() {
     CHECK(r.tMidMs == 1800 && fabsf(r.range - 84.5f) < 1e-3f && fabsf(r.sd - 0.4f) < 1e-3f);
   }
   {
+    printf("Radio: FTM per-frame spread, session limit, power saving\n");
+    // 32 frames in 8 bursts, 2 m of noise: the same spread standing still
+    // and flying past at 15 m/s, with 3 frames off by a reflection too.
+    float t[64], d0[64], d1[64], d2[64];
+    uint32_t seed = 7;
+    float sum0 = 0.0f, sum1 = 0.0f, sum2 = 0.0f;
+    const int runs = 200;
+    for (int k = 0; k < runs; ++k) {
+      for (int i = 0; i < 32; ++i) {
+        float g = 0.0f;
+        for (int j = 0; j < 12; ++j) { seed = seed * 1664525u + 1013904223u; g += (seed >> 8) / 16777216.0f; }
+        t[i] = 0.2f * (i / 4);
+        d0[i] = 80.0f + 2.0f * (g - 6.0f);
+        d1[i] = d0[i] + 15.0f * t[i];
+        d2[i] = d1[i] + (i % 11 == 5 ? 20.0f : 0.0f);
+      }
+      sum0 += ftmFrameSpread(t, d0, 32) / runs;
+      sum1 += ftmFrameSpread(t, d1, 32) / runs;
+      sum2 += ftmFrameSpread(t, d2, 32) / runs;
+    }
+    CHECK(fabsf(sum0 - 2.0f) < 0.3f);
+    CHECK(fabsf(sum1 - sum0) < 0.05f);
+    CHECK(fabsf(sum2 - sum0) < 0.5f);
+    CHECK(!(ftmFrameSpread(t, d0, 5) == ftmFrameSpread(t, d0, 5)));  // too few: unknown
+    for (int i = 0; i < 16; ++i) { t[i] = 1.0f; d0[i] = 50.0f; }
+    CHECK(ftmFrameSpread(t, d0, 16) < 0.01f);  // no time base, no noise
+    // One session at a time; given up at its limit; a late report is dropped.
+    FtmSession s;
+    CHECK(s.canStart(0) && !s.finish());
+    s.start(1000, 5000);
+    CHECK(s.running() && !s.canStart(1100) && !s.expired(6000));
+    CHECK(s.finish() && s.canStart(6000));
+    s.start(7000, 5000);
+    CHECK(s.expired(12001) && !s.running() && !s.expired(12002));
+    CHECK(!s.finish());                              // the late report
+    CHECK(!s.canStart(12500) && s.canStart(13001));  // quiet, then the next one
+    s.start(0xFFFFFF00u, 5000);                      // across the clock's wrap
+    CHECK(!s.expired(100) && s.expired(5000));
+    // Limit: twice the expected length, at least 5 s.
+    FtmController f;
+    FtmContext c;
+    memset(&c, 0, sizeof(c));
+    c.mode = 1;
+    c.airtimePct = 3.0f;
+    c.connected = c.armed = c.acquire = c.powerSave = true;
+    c.acqPeriod100ms = 3;
+    c.tier = TIER_GOOD;
+    c.posSd = 20.0f;
+    c.horiz = -1.0f;
+    c.height = 10.0f;
+    // Power saving leaves the search alone, and slows the rest.
+    FtmChoice a = f.next(c);
+    CHECK(a.frames == 16 && a.period100ms == 3 && a.reason == FTM_R_ACQUIRE && f.timeoutMs() == 5000);
+    c.acquire = false;
+    a = f.next(c);
+    CHECK(a.period100ms >= 5 && a.airtimePct <= 1.0f && a.reason == FTM_R_SAVE);
+    FtmController g;
+    c.armed = c.powerSave = false;
+    g.next(c);  // ground ring: 64 frames, 500 ms, 4 s
+    CHECK(g.timeoutMs() == 8000);
+  }
+  {
     // Acquire (bearing to the dongle unresolved): 16 frames every 200 ms.
     // On the ground: 64 frames at 500 ms for the ring. Width changing: none.
     FtmController f;

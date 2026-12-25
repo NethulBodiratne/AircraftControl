@@ -94,7 +94,19 @@ the battery:
 * **Frames**: 32 normally; 64 when sessions come back poor (under 60 %
   valid frames, or more than 3 m spread); 16 when little is needed. Then the
   most frames that fit the airtime budget (`ftm_airtime_pct`, 3 %), stretching
-  the period if needed. A weak link or power saving caps the budget at 1 %.
+  the period if needed. A weak link or power saving caps the budget at 1 %,
+  except while the dongle is being found: with power saving the search took
+  55 s instead of 25 s (median, 250 cold starts), and the motor energy of that
+  is far more than FTM uses.
+* **Spread**: worked out from the session's own frames
+  (`esp_wifi_ftm_get_report`), with a straight line taken off so the plane's
+  movement does not count and reflections barely do. Until 25 Dec 2026 it was
+  half the change in range between two sessions, movement included: in flight
+  that read as poor sessions, two thirds of them went to 64 frames, and the
+  dongle was found 3 s later with VIO and 20 s later without (mean).
+* **No result**: a session is given up after twice its expected length, at
+  least 5 s (it was 15 s), and stopped in the driver. The next starts 1 s
+  later, so that a late result is not taken for its own.
 * A new setting needs the same decision twice (no flapping), except an urgent
   step down. The real session length is learned and used in the next choice.
 
@@ -496,7 +508,9 @@ dongle), at taped distances from 2 to 50 m, outdoors:
 2. From the output: the real session lengths (does the model hold?), valid
    frames, the spread at a fixed distance, the offset (FTM − tape) to
    subtract, whether 8 frames and periods under 200 ms / over 1 s are
-   accepted by this ESP-IDF, and how much FTM delays telemetry.
+   accepted by this ESP-IDF, and how much FTM delays telemetry. `frame_sd_m`
+   is the spread within a session (over 3 m, or under 60 % valid frames, the
+   plane asks for 64 frames); `free_heap` must not fall from session to session.
 3. Walk away with the dongle on the laptop: the signal at each distance
    gives `rssi_p0_dbm` and `rssi_exp`, and the distance where pings start to
    fail gives the sensitivity (the code assumes −90 dBm; −96 dBm in LR).
@@ -949,8 +963,8 @@ change with VIO's 60 ms delay or scale error removed in the simulator.
 * LR switching drops the association and re-joins; how long that takes on
   the bench decides whether ESP-NOW carries the slim set during it as
   intended.
-* Per-frame FTM spread: newer ESP-IDF versions give it through a separate
-  call; the plane uses the change between sessions as a stand-in.
+* Per-frame FTM spread: check on the bench that the frames' own distances
+  look right (`frame_sd_m`) and that `free_heap` stays level over a run.
 * Found by the new hand-flown radio runs and fixed: after a glide-down
   landing in a field, the roll-out steered round towards the *runway's*
   heading at speed (a 36° swerve in under a second: a ground loop that

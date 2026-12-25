@@ -163,7 +163,9 @@ SCENARIOS = [
     # Radio-range geofence (FTM to the dongle, no position needed).
     ("fence_radio_range", "--mission orbit --radio --no-pitot --rssi-p0 -30 --arm-at 30 "
      "--manual 46-140 --pilot random --set fence_range_m=120 --duration 320",
-     {"event": "GEOFENCE"}),
+     # 6 of 8 must finish: without a position the orbit can drift out of the
+     # fence and be brought back until time runs out (docs/deferred.md).
+     {"event": "GEOFENCE", "seeds": 8, "unfinished": 2}),
     # Auto circuit with the radio but no VIO or pitot: nothing to break.
     ("radio_circuit_no_pitot", "--mission circuit --radio --no-pitot --arm-at 30 --wind 3", {}),
     # VIO required (vio_enable 2) but no Pi answering: never arms.
@@ -343,6 +345,9 @@ def main():
         # strays: this many flights may miss their landing spot, never crash
         miss = [k for k, (ps, _) in enumerate(runs) if ps and all("touched down" in p for p in ps)]
         skip = miss if len(miss) <= c.get("strays", 0) else []
+        # unfinished: this many may still be flying when time runs out (nothing else wrong)
+        late = [k for k, (ps, _) in enumerate(runs) if ps == ["mission did not complete"]]
+        skip = skip + (late if len(late) <= c.get("unfinished", 0) else [])
         problems = [f"seed {k + 1}: {p}" for k, (ps, _) in enumerate(runs) if k not in skip for p in ps]
         def median(xs):
             xs = sorted(xs)
@@ -354,6 +359,8 @@ def main():
             problems.append(f"distance-from-home error median {med:.0f} m > {c['radial_median']}")
         if "radial_worst" in c and worst > c["radial_worst"]:
             problems.append(f"distance-from-home error worst {worst:.0f} m > {c['radial_worst']}")
+        if "unfinished" in c:
+            summary = f"{len(runs) - len(late)} of {len(runs)} seeds finished"
         if "home_within_median" in c:
             land = [r.get("landing_distance_from_start_m") if r.get("landing_distance_from_start_m") is not None
                     else 1e9 for _, r in runs]

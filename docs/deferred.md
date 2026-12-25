@@ -79,8 +79,11 @@ to be found.
 * **CI and local results differ** for some seeds (vio_dropout seeds 2 and 3;
   1, 4 and 5 match), repeatably on each machine: likely floating-point
   differences in the compiled simulator. Relying on the 5-flight median.
-* (Fixed since: fence_radio_range looping out of the fence and back - the
-  hand-off orbit's homing now ends for good once home, then it circles.)
+* **Radio-range fence without a position**: hand-flown without the camera,
+  the hand-off orbit can drift out of the fence, be brought back and drift out
+  again until the flight-time limit (8 of 32 seeds on 25 Dec, 2 of 32 with the
+  corrected FTM noise). An earlier fix made it rarer, not gone. The regression
+  asks for 6 of 8 flights to finish.
 * **The browser simulator's tests** now fly fixed noise (Dec 19; `SEED=n`
   for another set), so CI no longer fails at random. The rare failures are
   still there on other seeds, 9 of seeds 1-24: gliding down into a tree (3, 4,
