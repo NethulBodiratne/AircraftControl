@@ -207,10 +207,10 @@ function renderVision() {
   const queue = s && s.pics.length > 3 ? `${s.pics.length} pictures wait for telemetry` : "";
   visBox("gnd", st(video, gLive), gLive && s ? (rwyText(s, s.runway())[0] || "").replace(/ \(.*/, "").slice(0, 30) : "waiting for pictures", queue || (T.gnd.due === 4000 ? "searching the ground" : gLive ? "adding pictures to its map" : ""), T.gnd, T.gnd.due === 4000 ? where(RWORK.place, "CPU") : "ground station CPU");
   visBox("det", st(video, true), obs ? `${d0.cls}, ${vf(d0.dist_m, 0)} m, ${vf(Math.abs(d0.bearing), 0)}° ${d0.bearing > 0 ? "right" : "left"}` : "nothing in view", [obs > 1 ? `and ${obs - 1} more` : "", OBST.rate.length && obstKind() === "network" ? `${(OBST.rate.length / 3).toFixed(1)} pictures/s` : ""].filter(Boolean).join(", "), T.det, obstKind() === "network" ? where(OBST.place, OBST.state === "loading" ? "(loading)" : "") : demo ? "simulated" : "elsewhere");
-  const pl = S.plans && S.plans[0]; visBox("plan", st(video, true), pl && pl.onCourse ? planText(pl).slice(0, 32) : "nothing in the way", AUTO.on ? "avoids by itself" : "the pilot decides", T.plan);
+  const pl = S.plans && S.plans[0]; visBox("plan", st(video, true), pl && pl.onCourse ? planText(pl).slice(0, 32) : "nothing in the way", autoOn() ? "avoids by itself" : "the pilot decides", T.plan);
   visBox("show", st(video, true), video ? "" : "no video", "", T.show, demo ? "drawn by the simulator" : where(H264VIEW.place, "(browser's choice)"));
   visArrow("cv", on, T.cv, "grey, 20 a second"); visArrow("cr", recOn, T.cr, recOn && hz ? `grey ${hz}/s` : "grey"); visArrow("ce", video, T.ce); visArrow("vr", recOn, T.vr); visArrow("vf", track, T.vf); visArrow("rf", landing && last && live, T.rf); visArrow("iv", on, T.iv);
-  visArrow("ed", video, T.ed); visArrow("es", video); visArrow("eg", gLive, T.eg); visArrow("fg", !!sys, T.fg); visArrow("fd", !!sys && video, T.fd); visArrow("dp", !!obs, T.dp); visArrow("df", !!(obs && AUTO.on), T.df);
+  visArrow("ed", video, T.ed); visArrow("es", video); visArrow("eg", gLive, T.eg); visArrow("fg", !!sys, T.fg); visArrow("fd", !!sys && video, T.fd); visArrow("dp", !!obs, T.dp); visArrow("df", !!(obs && autoOn()), T.df);
   visPlaces(video, demo);
 }
 // The network's answer over the picture it got (turned level), and what was made of it

@@ -9,6 +9,7 @@ namespace fc {
 namespace {
 const float kNone = 1e9f;
 const float kTwoPi = 2.0f * kPi;
+const float kInto = 150.0f, kIntoPerM = 6.0f;   // m a way counts longer for leading into an area, and for each metre in it
 const float kCornerMax = 40.0f;   // m before a point a turn inside of it begins at most
 
 // 0..2 pi; a hair under a full turn is rounding, not a turn.
@@ -27,7 +28,7 @@ PathPose PathLeg::at(float s, float* curve) const {
     p.e += s * sinf(p.h);
     return p;
   }
-  for (int k = 0; k < 3; ++k) {
+  for (uint8_t k = 0; k < n; ++k) {
     const float d = minf(s, len[k]);
     if (turn[k]) {
       const float t = static_cast<float>(turn[k]), h = p.h + t * d / R;
@@ -51,16 +52,12 @@ PathPose PathLeg::at(float s, float* curve) const {
   return p;
 }
 
-float shortestWay(const PathPose& a, const PathPose& b, float R, PathLeg* leg) {
+namespace {
+// Every way of the six kinds there is from a to b: take(l0, l1, l2, t0, t1, t2),
+// lengths in units of R.
+template <class Take>
+void eachWay(const PathPose& a, const PathPose& b, float R, Take take) {
   const float dn = (b.n - a.n) / R, de = (b.e - a.e) / R, d2 = dn * dn + de * de, d = sqrtf(d2);
-  float best = kNone, l0 = 0.0f, l1 = 0.0f, l2 = 0.0f;
-  int8_t t0 = 0, t1 = 0, t2 = 0;
-  const auto take = [&](float x, float y, float z, int8_t i, int8_t j, int8_t k) {
-    if (x + y + z >= best) return;
-    best = x + y + z;
-    l0 = x; l1 = y; l2 = z;
-    t0 = i; t1 = j; t2 = k;
-  };
   if (d < 0.05f && absf(wrapPi(a.h - b.h)) < 0.01f) {
     take(kTwoPi, 0.0f, 0.0f, 1, 0, 0);
   } else {
@@ -102,30 +99,78 @@ float shortestWay(const PathPose& a, const PathPose& b, float R, PathLeg* leg) {
       }
     }
   }
-  if (best >= kNone) return kNone;
-  if (leg) {
-    leg->from = a;
-    leg->R = R;
-    leg->len[0] = l0 * R; leg->len[1] = l1 * R; leg->len[2] = l2 * R;
-    leg->turn[0] = t0; leg->turn[1] = t1; leg->turn[2] = t2;
+}
+
+void fill(PathLeg* leg, const PathPose& a, float R, float l0, float l1, float l2, int8_t t0, int8_t t1, int8_t t2) {
+  leg->from = a;
+  leg->R = R;
+  leg->n = 3;
+  leg->len[0] = l0 * R; leg->len[1] = l1 * R; leg->len[2] = l2 * R;
+  leg->turn[0] = t0; leg->turn[1] = t1; leg->turn[2] = t2;
+}
+
+void join(PathLeg* a, const PathLeg& b) {
+  for (uint8_t k = 0; k < b.n && a->n < 6; ++k, ++a->n) {
+    a->len[a->n] = b.len[k];
+    a->turn[a->n] = b.turn[k];
   }
-  return best * R;
+}
+}  // namespace
+
+float shortestWay(const PathPose& a, const PathPose& b, float R, PathLeg* leg) {
+  float best = kNone;
+  eachWay(a, b, R, [&](float x, float y, float z, int8_t i, int8_t j, int8_t k) {
+    if ((x + y + z) * R >= best) return;
+    best = (x + y + z) * R;
+    if (leg) fill(leg, a, R, x, y, z, i, j, k);
+  });
+  return best;
 }
 
-// 28 deg of bank in still air: what is left up to the bank limit takes the plane
-// back onto the path. Half the wind on top: it blows from behind in some of the
-// turns, never in all.
-float PlanPath::turnRadius(float airspeed, float wind) {
-  return maxf(sqf(airspeed + 0.5f * minf(wind, 8.0f)) / (kGravity * 0.532f), 18.0f);
+// The bank asked for, in still air. Half the wind on top: it blows from behind in
+// some of the turns, never in all.
+float PlanPath::turnRadius(float airspeed, float wind, float bankDeg) {
+  return maxf(sqf(airspeed + 0.5f * minf(wind, 8.0f)) / (kGravity * tanf(bankDeg * kDegToRad)), 12.0f);
 }
 
-void PlanPath::begin(const PathPoint* p, uint8_t n, uint8_t laps, float near, PathBlocked blocked, void* ctx) {
+// The cheapest way from a to b: its length, and much more for every metre of it
+// where the plane may not be. limit: dearer ones are of no use.
+float PlanPath::way(const PathPose& a, const PathPose& b, float R, float alt, float limit, PathLeg* out) const {
+  float best = limit;
+  bool any = false;
+  eachWay(a, b, R, [&](float x, float y, float z, int8_t i, int8_t j, int8_t k) {
+    const float len = (x + y + z) * R;
+    if (len >= best) return;
+    PathLeg l;
+    fill(&l, a, R, x, y, z, i, j, k);
+    float cost = len;
+    if (ground_) {
+      PathPose q = a;
+      float s = 0.0f;
+      for (;;) {   // in strides as long as there is room for
+        work_ += 2u + ground_->areas();
+        const float room = ground_->room(q.n, q.e, alt), d = maxf(room, 3.0f);
+        if (room < 0.0f) cost += (cost == len ? kInto : 0.0f) + kIntoPerM * minf(d, len - s);
+        if (cost >= best) return;
+        s += d;
+        if (s >= len) break;
+        q = l.at(s, nullptr);
+      }
+    }
+    best = cost;
+    any = true;
+    if (out) *out = l;
+  });
+  return any ? best : kNone;
+}
+
+void PlanPath::begin(const PathPoint* p, uint8_t n, uint8_t laps, float near, const PathGround* ground) {
   n_ = n;
   laps_ = laps ? laps : 1;
   for (uint8_t i = 0; i < n; ++i) p_[i] = p[i];
   near_ = near;
-  blocked_ = blocked;
-  ctx_ = ctx;
+  ground_ = ground;
+  for (uint8_t i = 0; i < n; ++i) pickAreas(i);
   inside_ = left_ = 0;
   again_ = 0;
   if (n) startTable();
@@ -137,6 +182,8 @@ void PlanPath::startTable() {
   pass_ = 0;
   at_ = static_cast<int16_t>(n_ - 1);
   dir_ = 0;
+  vias_ = false;
+  now_.active = false;
 }
 
 // The corner at point i between the legs before and after it. Returns how far it
@@ -195,42 +242,153 @@ float PlanPath::guess(const PathPose& from, uint8_t lap, uint8_t i) const {
   return sqf(an) + sqf(ae) < 0.01f ? atan2f(cn, -ce) : atan2f(ae, an);
 }
 
-// The best way from a pose to point i and on to the end. rest: what comes after i.
-float PlanPath::target(const PathPose& from, uint8_t lap, uint8_t i, PathLeg* out, float* rest) const {
-  const PathPoint& p = p_[i];
-  *rest = 0.0f;
-  if (p.circle != 0.0f) {
+// The (at most) two areas the line to point i passes nearest.
+void PlanPath::pickAreas(uint8_t i) {
+  near2_[i][0] = near2_[i][1] = -1;
+  if (!ground_) return;
+  const PathPoint& b = p_[i];
+  const bool first = i == 0 && laps_ < 2;
+  const PathPoint& a = first ? b : p_[i ? i - 1 : n_ - 1];
+  float d[2] = {first ? 80.0f : 2.5f * b.R, first ? 80.0f : 2.5f * b.R};   // m beside the line that still matter
+  for (uint8_t k = 0; k < ground_->areas(); ++k) {
+    PathPose e1, e2;
+    if (!ground_->area(k, minf(a.alt, b.alt), &e1, &e2)) continue;
+    float best = kNone;
+    for (int q = 0; q <= 16; ++q) {
+      const float t = static_cast<float>(q) / 16.0f, n = a.n + t * (b.n - a.n), e = a.e + t * (b.e - a.e);
+      const float dn = e2.n - e1.n, de = e2.e - e1.e, l2 = dn * dn + de * de;
+      const float u = l2 > 0.01f ? clampf(((n - e1.n) * dn + (e - e1.e) * de) / l2, 0.0f, 1.0f) : 0.0f;
+      best = minf(best, sqrtf(sqf(n - e1.n - u * dn) + sqf(e - e1.e - u * de)));
+    }
+    if (best < d[0]) {
+      d[1] = d[0];
+      near2_[i][1] = near2_[i][0];
+      d[0] = best;
+      near2_[i][0] = static_cast<int8_t>(k);
+    } else if (best < d[1]) {
+      d[1] = best;
+      near2_[i][1] = static_cast<int8_t>(k);
+    }
+  }
+}
+
+// Place u beside the areas on the way to point i, just clear of them, passed
+// along the edge. false: there is none.
+bool PlanPath::via(uint8_t i, int u, PathPose* p) const {
+  const int8_t k = near2_[i][u / kBeside];
+  PathPose e[2];
+  if (k < 0 || !ground_ || !ground_->area(static_cast<uint8_t>(k), p_[i].alt, &e[0], &e[1])) return false;
+  u %= kBeside;
+  const int end = u / 10, dirNo = u % 10 / 2;
+  const float dn = e[end].n - e[1 - end].n, de = e[end].e - e[1 - end].e;
+  const float out = (dn * dn + de * de > 0.01f ? atan2f(de, dn) : end ? kPi : 0.0f) + static_cast<float>(dirNo - 2) * 0.25f * kPi;
+  float d = 10.0f;
+  for (int q = 0; q < 4; ++q) d = maxf(d + 1.0f - ground_->room(e[end].n + d * cosf(out), e[end].e + d * sinf(out), p_[i].alt), 1.0f);
+  p->n = e[end].n + d * cosf(out);
+  p->e = e[end].e + d * sinf(out);
+  p->h = wrapPi(out + (u % 2 ? -0.5f : 0.5f) * kPi);
+  return ground_->room(p->n, p->e, p_[i].alt) >= 0.0f;   // (else beside another one)
+}
+
+void PlanPath::begin(Search* s, const PathPose& from, uint8_t lap, uint8_t i) const {
+  *s = Search();
+  s->from = from;
+  s->lap = lap;
+  s->i = i;
+  s->best = kNone;
+  s->vias = stage_ != NONE && stage_ != TABLE;
+  s->active = true;
+}
+
+// From s->from to point s->i and on to the end; vias: also by a place beside an
+// area. s->rest: what comes after the point. true: done.
+bool PlanPath::search(Search* s) const {
+  if (!s->active) return true;
+  const PathPoint& p = p_[s->i];
+  const PathPose& a = s->from;
+  const int tab = s->lap + 1 < laps_ ? 1 : 0;
+  const uint32_t stop = work_ + slice_;
+  if (p.circle != 0.0f && s->k < kDirs) {
     // Onto the circle where a straight line touches it, going its way round.
-    const float dn = p.n - from.n, de = p.e - from.e, R = absf(p.circle), D = sqrtf(dn * dn + de * de);
-    if (D < R + 1.0f) return kNone;
+    s->k = kDirs;
+    const float dn = p.n - a.n, de = p.e - a.e, R = absf(p.circle), D = sqrtf(dn * dn + de * de);
+    if (D < R + 1.0f) {
+      s->active = false;
+      return true;
+    }
     const float h = atan2f(de, dn) - (p.circle > 0.0f ? 1.0f : -1.0f) * asinf(R / D), l = sqrtf(D * D - R * R);
-    const PathPose to = {from.n + l * cosf(h), from.e + l * sinf(h), h};
-    return shortestWay(from, to, p.R, out);
+    const PathPose to = {a.n + l * cosf(h), a.e + l * sinf(h), h};
+    s->best = way(a, to, p.R, p.alt, kNone, &s->leg);
+  } else if (s->k < kDirs) {
+    PathPose to;
+    aim(s->lap, s->i, &to.n, &to.e);
+    if (stage_ == NONE || (stage_ == TABLE && s != &now_)) {   // the table is not there yet
+      to.h = guess(a, s->lap, s->i);
+      s->best = way(a, to, p.R, p.alt, kNone, &s->leg);
+      s->active = false;
+      return true;
+    }
+    const float D = sqrtf(sqf(to.n - a.n) + sqf(to.e - a.e));
+    while (s->k < kDirs) {
+      const float t = togo_[tab][s->i][s->k];
+      to.h = dirOf(s->k++);
+      if (D + t >= s->best) continue;
+      const float w = way(a, to, p.R, p.alt, s->best - t, &s->leg);
+      if (w < kNone) {
+        s->best = w + t;
+        s->rest = t;
+      }
+      if (work_ >= stop) return false;
+    }
   }
-  PathPose to;
-  aim(lap, i, &to.n, &to.e);
-  const float (*tab)[kDirs] = togo_[lap + 1 < laps_ ? 1 : 0];
-  if (stage_ == NONE || stage_ == TABLE) {
-    // (While the table is made this is only asked for by leg().)
-    to.h = guess(from, lap, i);
-    return shortestWay(from, to, p.R, out);
+  if (s->vias && near2_[s->i][0] >= 0) {
+    while (s->k < kDirs + kVias) {
+      const int u = s->k++ - kDirs;
+      const float t = viaTogo_[tab][s->i][u];
+      PathPose q;
+      if (t >= s->best || !via(s->i, u, &q)) continue;
+      work_ += 5u * ground_->areas();
+      if (sqrtf(sqf(q.n - a.n) + sqf(q.e - a.e)) + t < s->best) {
+        PathLeg l;
+        const float w = way(a, q, p.R, p.alt, s->best - t, &l);
+        if (w < kNone) {
+          s->best = w + t;
+          s->by = static_cast<int16_t>(u);
+          s->first = l;
+        }
+      }
+      if (work_ >= stop) return false;
+    }
   }
-  float best = kNone;
-  int k = -1;
-  for (int j = 0; j < kDirs; ++j) {
-    to.h = dirOf(j);
-    const float l = shortestWay(from, to, p.R, nullptr) + tab[i][j];
-    if (l < best) { best = l; k = j; }
+  if (s->by >= 0 && s != &now_) {   // by a place beside an area: now from there on (the table only needs the length)
+    const int16_t by = s->by;
+    const PathLeg one = s->first;
+    const float all = s->best;
+    PathPose q;
+    via(s->i, by, &q);
+    begin(s, q, s->lap, s->i);
+    s->vias = false;
+    s->second = true;
+    s->first = one;
+    (void)all;
+    return false;
   }
-  if (k < 0) return kNone;
-  *rest = tab[i][k];
-  to.h = dirOf(k);
-  return shortestWay(from, to, p.R, out);
+  if (s->second && s->best < kNone) {
+    PathLeg l = s->first;
+    join(&l, s->leg);
+    s->leg = l;
+  }
+  s->active = false;
+  return true;
 }
 
 bool PlanPath::leg(const PathPose& from, uint8_t lap, uint8_t i, PathLeg* out) const {
-  float rest;
-  return i < n_ && target(from, lap, i, out, &rest) < kNone;
+  if (i >= n_) return false;
+  Search s;
+  begin(&s, from, lap, i);
+  while (!search(&s)) {}
+  *out = s.leg;
+  return found(s);
 }
 
 PathPose PlanPath::first() const {
@@ -257,43 +415,65 @@ bool PlanPath::step() {
     return ready();
   }
   if (stage_ != TABLE) return ready();
-  // One direction at one point: the shortest way on from there.
-  const uint8_t i = static_cast<uint8_t>(at_), lap = pass_ ? 0 : static_cast<uint8_t>(laps_ - 1);
-  float best = 0.0f;
-  if (p_[i].circle == 0.0f && !lastOfAll(lap, i)) {
-    const bool wrap = i + 1 >= n_;
-    const uint8_t j = wrap ? 0 : static_cast<uint8_t>(i + 1);
-    const uint8_t to = wrap ? static_cast<uint8_t>(laps_ - 1) : lap;   // (the round after an earlier one counts as the last)
-    PathPose a;
-    // (Not the plan's very first point: that one is passed exactly.)
-    aim(lap == 0 && i == 0 && laps_ > 2 ? 1 : lap, i, &a.n, &a.e);
-    a.h = dirOf(dir_);
-    if (p_[j].circle != 0.0f) {
-      float rest;
-      best = target(a, to, j, nullptr, &rest);
-      if (best >= kNone) best = 0.0f;
-    } else {
-      PathPose b;
-      aim(to, j, &b.n, &b.e);
-      const float (*tab)[kDirs] = togo_[wrap ? 0 : pass_];
-      best = kNone;
-      for (int k = 0; k < kDirs; ++k) {
-        b.h = dirOf(k);
-        const float l = shortestWay(a, b, p_[j].R, nullptr) + tab[j][k];
-        if (l < best) best = l;
+  // One step: the way on from one place beside an area, or in one direction from
+  // one point. (at_ -1: the places on the way to the very first point.)
+  const uint8_t lap = pass_ ? 0 : static_cast<uint8_t>(laps_ - 1);
+  const bool wrap = at_ + 1 >= n_;
+  const uint8_t j = wrap ? 0 : static_cast<uint8_t>(at_ + 1);
+  const uint8_t to = wrap ? static_cast<uint8_t>(laps_ - 1) : lap;   // (the round after an earlier one counts as the last)
+  const bool end = at_ >= 0 && lastOfAll(lap, static_cast<uint8_t>(at_));
+  if (!vias_ && !end) {
+    float& t = viaTogo_[wrap ? 0 : pass_][j][dir_];
+    PathPose q;
+    if (!now_.active) {
+      if (via(j, dir_, &q)) {
+        begin(&now_, q, to, j);
+        now_.vias = false;
+      } else {
+        t = kNone;
       }
     }
+    if (now_.active) {
+      if (!search(&now_)) return false;
+      t = now_.best;
+    }
+    if (near2_[j][0] < 0) {   // no area near this leg
+      for (int u = 0; u < kVias; ++u) viaTogo_[wrap ? 0 : pass_][j][u] = kNone;
+      dir_ = kVias - 1;
+    }
+    if (++dir_ < kVias) return false;
+    dir_ = 0;
+    vias_ = true;
+    if (at_ >= 0) return false;
   }
-  togo_[pass_][i][dir_] = best;
-  if (++dir_ < kDirs) return false;
-  dir_ = 0;
-  if (--at_ >= 0) return false;
+  if (at_ >= 0) {
+    const uint8_t i = static_cast<uint8_t>(at_);
+    float best = 0.0f;
+    if (p_[i].circle == 0.0f && !end) {
+      if (!now_.active) {
+        PathPose a;
+        // (Not the plan's very first point: that one is passed exactly.)
+        aim(lap == 0 && i == 0 && laps_ > 2 ? 1 : lap, i, &a.n, &a.e);
+        a.h = dirOf(dir_);
+        begin(&now_, a, to, j);
+        now_.vias = true;
+      }
+      if (!search(&now_)) return false;
+      best = now_.best < kNone ? now_.best : 0.0f;
+    }
+    togo_[pass_][i][dir_] = best;
+    if (++dir_ < kDirs) return false;
+    dir_ = 0;
+    vias_ = false;
+    if (--at_ >= 0) return false;
+    if (pass_ + 1 >= (laps_ > 1 ? 2 : 1)) return false;   // then the way to the first point
+  }
   if (pass_ == 0 && laps_ > 1) {
     pass_ = 1;
     at_ = static_cast<int16_t>(n_ - 1);
     return false;
   }
-  stage_ = blocked_ ? TRACE : DONE;
+  stage_ = ground_ ? TRACE : DONE;
   at_ = 0;
   more_ = false;
   left_ = 0;
@@ -320,11 +500,11 @@ void PlanPath::traceLeg() {
   const float dn = p_[j].n - p_[i].n, de = p_[j].e - p_[i].e, d2 = maxf(dn * dn + de * de, 1.0f);
   for (float s = 0.0f; s < len; s += 3.0f) {
     const PathPose q = l.at(s, nullptr);
-    if (!blocked_(ctx_, q.n, q.e, alt)) continue;
+    if (ground_->room(q.n, q.e, alt) >= 0.0f) continue;
     left_ |= 1ul << j;
     // Is it the swing, or does the line itself lead through there?
     const float u = clampf(((q.n - p_[i].n) * dn + (q.e - p_[i].e) * de) / d2, 0.0f, 1.0f);
-    if (blocked_(ctx_, p_[i].n + u * dn, p_[i].e + u * de, alt)) continue;
+    if (ground_->room(p_[i].n + u * dn, p_[i].e + u * de, alt) < 0.0f) continue;
     const uint8_t c = s < 0.5f * len ? i : j;
     if (p_[c].circle != 0.0f || inside(c) || (laps_ < 2 && (c == 0 || c + 1 >= n_))) continue;
     inside_ |= 1ul << c;

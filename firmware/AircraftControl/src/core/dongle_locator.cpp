@@ -324,6 +324,18 @@ DongleLocator::Summary DongleLocator::summary() const {
       if (!used[i] && w[i] / tot > 0.005f && (b < 0 || w[i] > w[b])) b = i;
     if (b < 0) break;
     ++s.clusters;
+    if (s.clusters == 2) {
+      float A = 0.0f, aN = 0.0f, aE = 0.0f;
+      for (int i = 0; i < n_; ++i)
+        if (!used[i] && sqf(c_[i].aN - c_[b].aN) + sqf(c_[i].aE - c_[b].aE) <= kClusterM * kClusterM) {
+          A += w[i];
+          aN += w[i] * c_[i].aN;
+          aE += w[i] * c_[i].aE;
+        }
+      s.altW = A / tot;
+      s.altN = aN / A;
+      s.altE = aE / A;
+    }
     for (int i = 0; i < n_; ++i)
       if (!used[i] && sqf(c_[i].aN - c_[b].aN) + sqf(c_[i].aE - c_[b].aE) <= kClusterM * kClusterM) used[i] = true;
   }

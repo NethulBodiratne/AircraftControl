@@ -60,7 +60,7 @@ const DEFAULT_SETTINGS = {
   stall_speed: 7.4, vne: 25, bank_limit: 45, g_limit: 3.0, max_alt_m: 120, sink_limit: 3.0, callouts: true,
   camera_hfov: 90, plan_latency_s: 0.35, plan_climb_rate: 2.4, plan_margin_h: 6, plan_margin_v: 4,
   map_rings: 10, map_rings_rejected: false, map_ring_fit: true, map_bearing: true,
-  land_place: "takeoff", land_confirm: true, runway_video: true, camera_delay_s: 0.15, obst_detector: "network",
+  land_place: "takeoff", land_confirm: true, runway_video: true, camera_delay_s: 0.15, obst_detector: "network", plan_auto_avoid: true,
 };
 const SETTING_INFO = {
   battery_cells: ["Battery cells (S)", "3 for a 3S LiPo (11.1 V nominal)"],
@@ -92,6 +92,7 @@ const SETTING_INFO = {
   runway_video: ["Look for the original runway in the video", ""],
   camera_delay_s: ["Camera picture delay (s)", "from the lens to this screen; pairs each picture with the plane's attitude at that moment"],
   obst_detector: ["Obstacle detector", "the network runs on this computer: NPU, GPU or CPU, whichever is quickest at the moment"],
+  plan_auto_avoid: ["Automatic avoidance during flight plans", "the plane dodges what the camera sees, by itself; it needs the camera and the link to this computer"],
   map_rings: ["Range rings on the navigation map", "the latest ranges, each drawn round where the plane thought it was: FTM as a line, signal strength as a band"],
   map_rings_rejected: ["Show rejected ranges", "also draw the ranges the navigation rejected or did not use (red, dashed)"],
   map_ring_fit: ["Show where the FTM rings cross", "the ring fit while the ground station is being found: its point and error ellipse"],
@@ -1424,9 +1425,10 @@ function renderObs() {
   }).join("") : `<tr><td colspan="6" class="muted">nothing detected</td></tr>`));
   const top = plans[0];
   setText("cam-detect-s", top ? `<span class="tag ${top.onCourse ? "warn" : ""}">${top.onCourse ? "⚠ " : ""}${esc(top.det.cls)} ${top.det.dist_m.toFixed(0)} m: ${esc(planText(top))}</span>` : "");
-  const autoBox = $("#av-auto"); if (autoBox && autoBox.checked !== AUTO.on) autoBox.checked = AUTO.on;
+  const autoBox = $("#av-auto"); if (autoBox && autoBox.checked !== autoOn()) autoBox.checked = autoOn();
   drawPlanView(top);
   autoAvoid(plans);
+  seenStep();
 }
 
 // Side and top views of the most urgent plan: the obstacle and the three manoeuvres.
@@ -2079,7 +2081,7 @@ function setupUI() {
   $("#av-climb").onclick = () => { noteAvoid("climb"); sendCmd("avoid climb"); };
   $("#av-left").onclick = () => { noteAvoid("left"); sendCmd("avoid left"); };
   $("#av-right").onclick = () => { noteAvoid("right"); sendCmd("avoid right"); };
-  $("#av-auto").onchange = (e) => { AUTO.on = e.target.checked; toast(AUTO.on ? "Automatic avoidance ON: the ground station sends avoid commands" : "Automatic avoidance off"); };
+  $("#av-auto").onchange = (e) => { AUTO.on = e.target.checked; AUTO.off = !AUTO.on; toast(AUTO.on ? "Automatic avoidance ON: the ground station sends avoid commands" : "Automatic avoidance off"); };
   $("#btn-cam-stop").onclick = () => cameraAction("stop");
   // console
   $("#con-form").onsubmit = (e) => {

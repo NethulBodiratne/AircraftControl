@@ -74,6 +74,7 @@ class DongleLocator {
     float spanDeg;         // bearing span seen from its best candidate
     float nis;             // that candidate's smoothed residual
     uint8_t ftm;           // FTM ranges absorbed since seeding
+    float altW, altN, altE;  // the second cluster (as a rule the mirror image across the path)
   };
 
   DongleLocator() { reset(); }

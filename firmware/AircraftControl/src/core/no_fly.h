@@ -35,7 +35,7 @@ struct NoFlyState {  // m from the take-off point, rad, m/s
 
 class NoFly {
  public:
-  void clear() { n_ = 0; got_ = 0; crc_ = 0; ready_ = false; }
+  void clear() { n_ = 0; two_ = false; got_ = 0; crc_ = 0; ready_ = false; }
   bool begin(int n);
   bool set(int i, const NoFlyArea& a);  // i from 1
   bool set(int i, const char* text);  // "N1/E1/N2/E2/R/TOP"
@@ -49,6 +49,12 @@ class NoFly {
 
   // Where the dongle is (m from the take-off point) and the magnetic declination.
   void place(float dongleN, float dongleE, float declRad);
+  // While it is not known which of two places the dongle is at: the areas count
+  // for the second one as well. place() takes it back.
+  void placeSecond(float dongleN, float dongleE, float declRad);
+  // Where the ends of area i (from 0) are, and the distance round it. false: it
+  // does not count at this height.
+  bool ends(uint8_t i, float alt, float* n1, float* e1, float* n2, float* e2) const;
   // Distance to the nearest area's edge that counts at this height, m
   // (negative inside); which: its number from 1, 0 = none.
   float nearest(float n, float e, float alt, uint8_t* which) const;
@@ -61,7 +67,10 @@ class NoFly {
   struct Placed { float n, e, dn, de, len2, r, top; };
   float flown(const NoFlyState& s, const NoFlyWish& w, float margin, float maxBank, float kp, float secs, const bool* use, float* endCourse) const;
   NoFlyArea a_[kNoFlyMax];
-  Placed p_[kNoFlyMax];
+  void put(Placed* to, float dN, float dE, float decl);
+  uint8_t placed() const { return static_cast<uint8_t>(two_ ? 2 * n_ : n_); }
+  Placed p_[2 * kNoFlyMax];
+  bool two_ = false;
   uint8_t n_ = 0;
   uint16_t got_ = 0, crc_ = 0;
   bool ready_ = false;

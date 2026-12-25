@@ -25,15 +25,18 @@ switched off; the checklist shows whether it has the ones on the page.
 Ten times a second it works out where the autopilot's next 5 s lead. If that comes
 within `nofly_margin_m` (8 m, plus what the position is uncertain beyond 3 m) of an
 area, it takes the nearest course past it that is clear for 8 s, keeps to that side,
-and goes back to its route once that is clear for 7 s. Bank up to 30°.
+and goes back to its route once that is clear for 7 s. Bank up to 30°. From 120 to 180 m away from the dongle the margin grows by 12 m.
+A flight plan's path goes round the areas from the start; this is for when it leaves it.
 
 A plan's point in an area, or within the margin of one, is refused by the page: the
 plane could never reach it. A leg or circle through one is pointed out.
 
 **It cannot keep out of them**
 
-* before it has found the dongle (about the first 20-30 s) or when it has lost its
-  position: the page then says the areas are not watched;
+* in the first seconds of the climb, and when it has lost its position: the page then
+  says the areas are not watched. Until it is clear on which side of the path the
+  dongle is, it keeps out of the areas as seen from **both** possible places; that
+  covers the right one about 9 times in 10;
 * on the final approach, and gliding without the motor: it lands where it can;
 * below 5 m, and during an obstacle avoidance (8 s);
 * when you fly by hand: you are warned 25 m before an area and inside it.

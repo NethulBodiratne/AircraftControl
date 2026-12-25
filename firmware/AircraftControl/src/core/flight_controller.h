@@ -600,7 +600,9 @@ class FlightController {
     uint8_t retries = 0;
     float oN = 0.0f, oE = 0.0f;                    // the dongle, m from the take-off point
     PathLeg way, after;                            // the path to this point, and on to the next (m from the dongle)
+    bool noWay = false;                            // already inside the circle
     bool hasWay = false, hasAfter = false, best = false;  // best: made with the finished table
+    float cross = 0.0f;                            // m beside it, right +
     float s = 0.0f, limitS = 0.0f, sAlt = 0.0f;    // m along it; time it may take; height it began at
     float togo = 0.0f, done = 0.0f, left = 0.0f, th = 0.0f, outAt = 0.0f;
     bool out = false;                              // circled enough, waiting for the way out
@@ -614,11 +616,32 @@ class FlightController {
   void planOffset(uint8_t i, float* n, float* e) const;
   void startPlan();
   void planPath(bool flying);                      // the work of finding the path starts (again)
-  static bool planBlocked(void* self, float n, float e, float alt);
+  // Where the plan may go, m from the dongle.
+  class PlanGround final : public PathGround {
+   public:
+    explicit PlanGround(const FlightController& f) : f_(f) {}
+    float room(float n, float e, float alt) const override;
+    uint8_t areas() const override;
+    bool area(uint8_t i, float alt, PathPose* a, PathPose* b) const override;
+
+   private:
+    const FlightController& f_;
+  };
+  PlanGround ground_{*this};
+  float noFlyMargin(float dist) const;             // m to keep from an area dist m from the dongle
+  bool dongleSpot(float* n, float* e) const;       // where the dongle is: located, or one place left
+  void updateSpot();
+  uint32_t spotMs_ = 0;                            // only one place left since
+  bool planClearAhead(float vg) const;             // the path itself keeps clear of the areas
   void planWay();                                  // the path to this point from where the plane is
   bool planAfter(uint8_t* i, uint8_t* lap) const;  // the point after this one
   bool planFollow(float vg);                       // bank for the path; false: at its end
   void planLeg();
+  void seek(const PathPose& from, bool after);
+  void planSeek();
+  PlanPath::Search seek_;
+  bool seekAfter_ = false;
+  float pathSig_ = 0.0f;                           // the settings the path was worked out with
   void planNext(bool on);                          // on: straight on along the path
   void endPlan(uint8_t why);
   void runPlan();

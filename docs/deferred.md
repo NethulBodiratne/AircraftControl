@@ -135,3 +135,6 @@ A plan flight that comes out of the search right beside a no-fly area can still 
 After the wind turns round in flight, 1 landing in 30 still ends more than 22 m beside or 45 m
 along from where it should (120 flights; the same before the filter was corrected). In one of
 them the position was up to 165 m off during the flight. Not looked into yet.
+
+During an obstacle avoidance (8 s) the plane does not watch the no-fly areas. The ground
+station does not send it towards one it knows of, if another way is open.

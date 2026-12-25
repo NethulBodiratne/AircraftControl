@@ -5,7 +5,7 @@
 "use strict";
 (function () {
   const D2R = Math.PI / 180, MAX = 24, SPEED = [11.5, 14, 17];       // m/s, slow, normal, fast (as the simulators fly them)
-  const LIMITS = { maxAlt: 30, up: 1, reach: 150, flightS: 180, fence: 0 };
+  const LIMITS = { maxAlt: 30, up: 1, reach: 150, flightS: 180, fence: 0, bank: 40 };
   const wrap = (a) => ((a % 360) + 360) % 360;
   const angle180 = (a) => { a = wrap(a); return a > 180 ? a - 360 : a; };
 
@@ -40,9 +40,9 @@
   function findWay(plan, L) {
     if (plan.pts.length > MAX || plan.pts.some((p) => ![p.d, p.a, p.h, p.r].every(Number.isFinite))) return null;
     const N = plan.pts.length, laps = Math.max(1, Math.min(20, plan.laps | 0)), areas = L.areas || [];
-    plan.pts.forEach((p, i) => { const c = xy(plan, p, L); core.fc_way_point(i, c[0], c[1], p.h, p.r || 0, core.fc_way_radius(p.spd === 2 ? 15 : 12, 0)); });
+    plan.pts.forEach((p, i) => { const c = xy(plan, p, L); core.fc_way_point(i, c[0], c[1], p.h, p.r || 0, core.fc_way_radius(p.spd === 2 ? 15 : 12, 0, L.bank || 40)); });
     areas.forEach((a, i) => core.fc_way_area(i, a.n1, a.e1, a.n2, a.e2, a.r, a.top));
-    core.fc_way_run(N, laps, clean(plan.near || 0), areas.length, L.margin == null ? 8 : L.margin, L.fence || 0, L.up);
+    core.fc_way_run(N, laps, clean(plan.near || 0), areas.length, L.margin == null ? 8 : L.margin, L.fence || 0, L.up, L.reach);
     const legs = [];
     for (let lap = 0; lap < laps; lap++) for (let i = lap ? 0 : 1; i < N; i++) {
       const len = core.fc_way_leg(lap, i), pts = [];
@@ -94,7 +94,7 @@
     if (errors.length) return { errors, warnings };
     if (far.length) warnings.push(`Point${far.length > 1 ? "s" : ""} ${far.join(", ")}: past ${Math.round(0.8 * L.reach)} m only the camera holds the position. If it is lost, the plane leaves ${far.length > 1 ? "them" : "it"} out.`);
     const P = path(plan, L), over = new Set();
-    if (P.inside.length) warnings.push(`The swing round point ${P.inside.map((x) => x[0] + 1).join(", ")} would lead into a no-fly area or past the geofence. The plane turns inside the corner there and misses ${P.inside.length > 1 ? "them" : "it"} by about ${P.inside.map((x) => Math.round(x[1])).join(", ")} m.`);
+    if (P.inside.length) warnings.push(`There is no way over point ${P.inside.map((x) => x[0] + 1).join(", ")} that keeps clear of the no-fly areas and the geofence, not even a loop. The plane turns inside the corner there and misses ${P.inside.length > 1 ? "them" : "it"} by about ${P.inside.map((x) => Math.round(x[1])).join(", ")} m.`);
     if (L.fence > 0) { const out = [...new Set(P.legs.filter((g) => g.pts && g.pts.some((q) => Math.hypot(q[0], q[1], plan.pts[g.i].h - L.up) > L.fence - 5)).map((g) => g.i + 1))]; if (out.length) warnings.push(`The way to point ${out.join(", ")} comes within 5 m of the geofence or past it. Past it the plane gives up the plan and comes back.`); }
     for (const g of P.legs) {                                        // low over the people at the ground station
       if (g.pts) { if (g.pts.some((q) => Math.hypot(...q) < 15)) over.add(g.i + 1); continue; }

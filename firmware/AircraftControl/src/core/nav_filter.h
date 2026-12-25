@@ -160,6 +160,7 @@ struct NavOutput {
   uint8_t dlCands;    // candidates alive
   uint8_t dlClusters; // separate groups (2 = a mirror image not yet resolved)
   float dlLeadW;      // weight of the leading cluster, 0..1
+  float dlAltW, dlAltN, dlAltE;  // the second place it could be (weight 0 = none)
   uint8_t dlRechecks; // times the lock was doubted and re-opened this flight
   // FTM ring fit (ring_fit.h): while the dongle is being found, and after
   // the lock as a re-check (VIO only)

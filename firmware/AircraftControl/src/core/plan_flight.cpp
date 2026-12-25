@@ -69,6 +69,13 @@ bool FlightController::planFlyable(bool report) {
     if (report) emit(EV_PLAN_NONE);
     return false;
   }
+  // A setting the path depends on was changed since it was worked out.
+  const float sig = p_.nofly_margin_m + 31.0f * p_.plan_bank_deg + 7.0f * p_.ftm_reach_m + 3.0f * p_.fence_range_m +
+                    101.0f * p_.anchor_up_m + 53.0f * p_.mag_decl_deg + 211.0f * p_.cruise_speed_mps;
+  if (sig != pathSig_) {
+    planPath(false);
+    pathSig_ = sig;
+  }
   if (p_.ftm_mode < 0.5f || p_.ftm_acquire_s <= 0.0f) {
     if (report) emit(EV_PLAN_NO_RANGING);
     return false;
@@ -91,15 +98,60 @@ void FlightController::planOffset(uint8_t i, float* n, float* e) const {
   *e = g * sinf(a);
 }
 
-// May the plane be at this place (m from the dongle)?
-bool FlightController::planBlocked(void* self, float n, float e, float alt) {
-  const FlightController& f = *static_cast<FlightController*>(self);
-  const Params& p = f.p_;
-  const float hN = n + f.pf_.oN, hE = e + f.pf_.oE, up = alt - p.anchor_up_m;
+// Past the ranging only the camera holds the position, and it is 8-15 m off
+// there: 12 m more by the time the dongle is 1.2 x its reach away.
+float FlightController::noFlyMargin(float dist) const {
+  const float reach = maxf(p_.ftm_reach_m, 30.0f);
+  return p_.nofly_margin_m + 12.0f * clampf((dist - 0.8f * reach) / (0.4f * reach), 0.0f, 1.0f);
+}
+
+float FlightController::PlanGround::room(float n, float e, float alt) const {
+  const Params& p = f_.p_;
+  const float hN = n + f_.pf_.oN, hE = e + f_.pf_.oE, up = alt - p.anchor_up_m, d2 = sqf(n) + sqf(e);
   uint8_t which;
-  if (f.noFly_.ready() && f.noFly_.nearest(hN, hE, alt, &which) < p.nofly_margin_m + 2.0f) return true;
-  if (p.fence_range_m > 0.0f && sqf(n) + sqf(e) + sqf(up) > sqf(maxf(p.fence_range_m - 5.0f, 0.0f))) return true;
-  return p.fence_r_m > 0.0f && f.pf_.state == PLAN_FLYING && sqf(hN) + sqf(hE) > sqf(maxf(p.fence_r_m - 5.0f, 0.0f));
+  float r = 9999.0f;
+  if (f_.noFly_.ready()) r = f_.noFly_.nearest(hN, hE, alt, &which) - f_.noFlyMargin(sqrtf(d2)) - 2.0f;
+  if (p.fence_range_m > 0.0f) r = minf(r, p.fence_range_m - 5.0f - sqrtf(d2 + sqf(up)));
+  if (p.fence_r_m > 0.0f && f_.pf_.state == PLAN_FLYING) r = minf(r, p.fence_r_m - 5.0f - sqrtf(sqf(hN) + sqf(hE)));
+  return r;
+}
+uint8_t FlightController::PlanGround::areas() const { return f_.noFly_.ready() ? f_.noFly_.count() : 0; }
+bool FlightController::PlanGround::area(uint8_t i, float alt, PathPose* a, PathPose* b) const {
+  if (!f_.noFly_.ends(i, alt, &a->n, &a->e, &b->n, &b->e)) return false;
+  a->n -= f_.pf_.oN; b->n -= f_.pf_.oN;
+  a->e -= f_.pf_.oE; b->e -= f_.pf_.oE;
+  return true;
+}
+
+// The ring measured before the take-off and the ranges of the climb leave two
+// places, one on either side of the path. Once a turn has ruled one out (nine
+// tenths of the weight for 2 s) that is where the dongle is, long before its
+// place is known well enough for the ranges to correct the position.
+void FlightController::updateSpot() {
+  const NavOutput& no = nav_.out();
+  const bool one = airborne_ && no.dlState == DL_ACQUIRE && no.mode == NAV_VIO && no.dlLeadW >= 0.9f && no.dlAltW < 0.1f && no.dlSd < 15.0f;
+  if (!one) spotMs_ = 0;
+  else if (spotMs_ == 0) spotMs_ = nowMs_ ? nowMs_ : 1;
+}
+
+bool FlightController::dongleSpot(float* n, float* e) const {
+  const NavOutput& no = nav_.out();
+  if (no.dlState != DL_LOCKED && (spotMs_ == 0 || nowMs_ - spotMs_ < 2000u)) return false;
+  *n = no.dlN;
+  *e = no.dlE;
+  return true;
+}
+
+// Does the path keep clear for the next 6 s, with the plane on it?
+bool FlightController::planClearAhead(float vg) const {
+  if (phase_ != FC_PHASE_PLAN || pf_.stage != 0 || !pf_.hasWay || absf(pf_.cross) > 5.0f) return false;
+  const float len = pf_.way.length(), alt = alt_.altitude();
+  for (float s = pf_.s; s < pf_.s + 6.0f * vg; s += 4.0f) {
+    if (s > len && !pf_.hasAfter) break;
+    const PathPose q = s <= len ? pf_.way.at(s, nullptr) : pf_.after.at(s - len, nullptr);
+    if (ground_.room(q.n, q.e, alt) < -2.0f) return false;
+  }
+  return true;
 }
 
 void FlightController::planPath(bool flying) {
@@ -114,23 +166,28 @@ void FlightController::planPath(bool flying) {
     planOffset(i, &q[i].n, &q[i].e);
     q[i].alt = w.alt;
     q[i].circle = w.radius;
-    q[i].R = PlanPath::turnRadius(v * (w.speed == PLAN_FAST ? 1.25f : 1.0f), wind);
+    q[i].R = PlanPath::turnRadius(v * (w.speed == PLAN_FAST ? 1.25f : 1.0f), wind, p_.plan_bank_deg);
   }
   // (runNoFly puts the areas there as well, once the dongle is found.)
   noFly_.place(pf_.oN, pf_.oE, p_.mag_decl_deg * kDegToRad);
-  path_.begin(q, plan_.count(), plan_.laps(), plan_.near(), planBlocked, this);
+  // In the air the table made on the ground is as good: only the turns are wider in wind.
+  if (flying && path_.ready()) {
+    for (uint8_t i = 0; i < plan_.count(); ++i) path_.radius(i, q[i].R);
+    return;
+  }
+  path_.begin(q, plan_.count(), plan_.laps(), plan_.near(), &ground_);
 }
 
 void FlightController::startPlan() {
   pf_ = PlanFlight();
-  const NavOutput& no = nav_.out();
-  if (no.dlState != DL_LOCKED) {
+  float oN, oE;
+  if (!dongleSpot(&oN, &oE)) {
     endPlan(PLAN_END_NO_DONGLE);
     return;
   }
   pf_.state = PLAN_FLYING;
-  pf_.oN = no.dlN;
-  pf_.oE = no.dlE;
+  pf_.oN = oN;
+  pf_.oE = oE;
   pf_.originMs = nowMs_;
   emit(EV_PLAN_START, plan_.count());
   planPath(true);
@@ -150,18 +207,41 @@ void FlightController::planWay() {
   const NavOutput& no = nav_.out();
   const float vg = sqrtf(no.vN * no.vN + no.vE * no.vE);
   const PathPose from = {no.pN - pf_.oN, no.pE - pf_.oE, vg > 3.0f ? atan2f(no.vE, no.vN) : att_.yaw()};
-  pf_.hasWay = path_.leg(from, pf_.lap, pf_.cur, &pf_.way);
-  pf_.hasAfter = false;
-  pf_.best = path_.ready();
+  pf_.hasWay = pf_.hasAfter = pf_.noWay = false;
   pf_.s = 0.0f;
   pf_.wayMs = nowMs_;
+  seek(from, false);
+}
+
+// The search for a path goes on over some control cycles (planSeek).
+void FlightController::seek(const PathPose& from, bool after) {
+  uint8_t i = pf_.cur, lap = pf_.lap;
+  if (after && !planAfter(&i, &lap)) return;
+  seekAfter_ = after;
+  path_.begin(&seek_, from, lap, i);
+}
+
+void FlightController::planSeek() {
+  if (!seek_.active || !path_.search(&seek_)) return;
+  const bool ok = PlanPath::found(seek_);
+  if (seekAfter_) {
+    pf_.after = seek_.leg;
+    pf_.hasAfter = ok;
+    return;
+  }
+  pf_.way = seek_.leg;
+  pf_.hasWay = ok;
+  pf_.noWay = !ok;
+  pf_.best = path_.ready();
+  pf_.s = 0.0f;
+  if (ok && pf_.stage == 0) pf_.limitS = maxf(pf_.limitS, 30.0f + pf_.way.length() / 3.0f);
 }
 
 // The leg to point pf_.cur begins where the plane is.
 void FlightController::planLeg() {
   planWay();
   pf_.sAlt = alt_.altitude();
-  pf_.limitS = 30.0f + (pf_.hasWay ? pf_.way.length() / 3.0f : 60.0f);
+  pf_.limitS = 30.0f;
   pf_.stage = 0;
   pf_.out = false;
   pf_.done = 0.0f;
@@ -182,6 +262,7 @@ void FlightController::planNext(bool on) {
   const bool best = pf_.best;
   planLeg();
   if (!on2) return;
+  seek_.active = false;
   pf_.way = after;
   pf_.hasWay = true;
   pf_.best = best;
@@ -199,24 +280,27 @@ bool FlightController::planFollow(float vg) {
     q = pf_.way.at(pf_.s, nullptr);
     pf_.s = maxf(pf_.s + clampf((pN - q.n) * cosf(q.h) + (pE - q.e) * sinf(q.h), -5.0f, 5.0f), 0.0f);
   }
-  uint8_t ni, nl;
-  if (!pf_.hasAfter && plan_.at(pf_.cur).radius == 0.0f && planAfter(&ni, &nl))
-    pf_.hasAfter = path_.leg(pf_.way.at(len, nullptr), nl, ni, &pf_.after);
+  if (!pf_.hasAfter && !seek_.active && plan_.at(pf_.cur).radius == 0.0f) seek(pf_.way.at(len, nullptr), true);
   q = pf_.way.at(pf_.s, nullptr);
   const float cross = -(pN - q.n) * sinf(q.h) + (pE - q.e) * cosf(q.h);
+  pf_.cross = cross;
   const float ahead = pf_.s + kPlanLeadS * vg;
   float curve = 0.0f;
   if (ahead < len || !pf_.hasAfter) pf_.way.at(ahead, &curve);
   else pf_.after.at(ahead - len, &curve);
-  const float chi = vg > 3.0f ? atan2f(no.vE, no.vN) : att_.yaw(), lim = p_.roll_max_deg * kDegToRad;
+  const float chi = vg > 3.0f ? atan2f(no.vE, no.vN) : att_.yaw(), lim = (p_.plan_bank_deg + 4.0f) * kDegToRad;
   const float want = q.h - atan2f(cross, maxf(25.0f, 2.0f * vg));
   rollSp_ = clampf(atan2f(vg * vg * curve, kGravity) + p_.hdg_kp * wrapPi(want - chi), -lim, lim);
   pf_.togo = maxf(len - pf_.s, 0.0f);
   // Well beside it (blown off, went round a no-fly area, the dongle's place was
   // corrected), or the table is finished now: a new path from here.
   const bool off = absf(cross) > kPlanOffM && nfSide_ == 0 && nowMs_ - pf_.wayMs > 3000u;
-  if (off || (!pf_.best && path_.ready() && pf_.togo > 2.0f * pf_.way.R)) planWay();
-  else if (!pf_.best && path_.ready() && pf_.togo > kPlanLeadS * vg + 2.0f) { pf_.hasAfter = false; pf_.best = true; }
+  if (off) {
+    planWay();
+    return false;
+  }
+  if (!pf_.best && path_.ready() && pf_.togo > 2.0f * pf_.way.R) planWay();
+  else if (!pf_.best && path_.ready() && pf_.togo > kPlanLeadS * vg + 2.0f) { pf_.hasAfter = seek_.active = false; pf_.best = true; }
   return pf_.s >= len - 0.5f;
 }
 
@@ -244,9 +328,7 @@ void FlightController::runPlan() {
   if (missionTimeUp_) { endPlan(PLAN_END_TIME); return; }
   // Where the dongle is: follows the navigation. Doubted (found again): the
   // last place holds for a while.
-  if (no.dlState == DL_LOCKED) {
-    pf_.oN = no.dlN;
-    pf_.oE = no.dlE;
+  if (dongleSpot(&pf_.oN, &pf_.oE)) {
     pf_.originMs = nowMs_;
   } else if (nowMs_ - pf_.originMs > kPlanNoOriginMs) {
     endPlan(PLAN_END_DONGLE_LOST);
@@ -283,8 +365,11 @@ void FlightController::runPlan() {
   speedSp_ = p_.cruise_speed_mps * (w.speed == PLAN_SLOW ? 0.9f : w.speed == PLAN_FAST ? 1.25f : 1.0f);
 
   if (pf_.stage == 0) {
-    bool end = true;
-    if (pf_.hasWay) {
+    planSeek();
+    bool end = pf_.noWay;
+    if (!pf_.hasWay && !pf_.noWay) {   // being worked out (some hundredths of a second): towards the point
+      rollSp_ = clampf(p_.hdg_kp * wrapPi(atan2f(tE - pE, tN - pN) - atan2f(no.vE, no.vN)), -0.35f, 0.35f);
+    } else if (pf_.hasWay) {
       end = planFollow(vg);
       frac = clampf(pf_.s / maxf(pf_.way.length(), 1.0f), 0.0f, 1.0f);
       if (w.speed == PLAN_SLOW && absf(rollSp_) > 0.26f) {   // no slow flight in a turn
@@ -391,6 +476,7 @@ const char* FlightController::noFlyCommand(const char* a, const char* b) {
   if (!planEditable()) return "disarm first";
   if (!strcmp(a, "clear")) {
     noFly_.clear();
+    planPath(false);
     return nullptr;
   }
   if (!strcmp(a, "new")) return noFly_.begin(static_cast<int>(num(b))) ? nullptr : "1-12 areas";
@@ -398,7 +484,9 @@ const char* FlightController::noFlyCommand(const char* a, const char* b) {
     const long crc = num(b);
     if (crc < 0 || crc > 0xFFFF) return "checksum";
     if (noFly_.ready() && noFly_.crc() == crc) return nullptr;  // sent again: still fine
-    return noFly_.commit(static_cast<uint16_t>(crc));
+    const char* bad = noFly_.commit(static_cast<uint16_t>(crc));
+    if (!bad) planPath(false);
+    return bad;
   }
   const long i = num(a);
   return i > 0 && noFly_.set(static_cast<int>(i), b) ? nullptr : "area not accepted";
@@ -415,8 +503,14 @@ void FlightController::runNoFly() {
     return;
   }
   const NavOutput& no = nav_.out();
-  if (no.dlState == DL_LOCKED && (!nfPlaced_ || nowMs_ - nfMs_ >= 100u)) {
-    noFly_.place(no.dlN, no.dlE, p_.mag_decl_deg * kDegToRad);
+  // Before the dongle is located: the areas as seen from the likeliest place, and
+  // from the second one (the mirror image across the path) until it is ruled out.
+  const bool guess = no.dlState == DL_ACQUIRE && no.dlLeadW > 0.0f;
+  if ((no.dlState == DL_LOCKED || guess) && (!nfPlaced_ || nowMs_ - nfMs_ >= 100u)) {
+    float n, e;
+    const float decl = p_.mag_decl_deg * kDegToRad;
+    noFly_.place(no.dlN, no.dlE, decl);
+    if (guess && no.dlAltW >= 0.02f && !dongleSpot(&n, &e)) noFly_.placeSecond(no.dlAltN, no.dlAltE, decl);
     nfPlaced_ = true;
   }
   const bool seen = nfPlaced_ && (no.mode == NAV_VIO || no.mode == NAV_DEADRECKON) && no.posSd < 35.0f;
@@ -445,10 +539,15 @@ void FlightController::runNoFly() {
                       (phase_ == FC_PHASE_CRUISE && leg_ != LEG_G_FINAL && leg_ != LEG_TURN_FINAL)) &&
                      alt_.altitude() > 5.0f;
     bool turn = false;
-    if (may) {
+    if (planClearAhead(vg)) {   // on a path that goes round them: no need to look where this turn would lead
+      nfSide_ = 0;
+    } else if (may) {
       const NoFlyState s = {no.pN, no.pE, chi, vg, att_.roll(), alt_.altitude()};
       const NoFlyWish w = {useHeading_, useHeading_ ? wrapPi(hdgSp_ + wrapPi(chi - att_.yaw())) : rollSp_};
-      const float margin = p_.nofly_margin_m + clampf(no.posSd - 3.0f, 0.0f, 10.0f);
+      // What the position, and the dongle's place, are uncertain by; past the ranging at least what the map shows.
+      const float sd = guess ? maxf(no.posSd, no.dlSd) : no.posSd;
+      const float far = noFlyMargin(sqrtf(sqf(no.pN - no.dlN) + sqf(no.pE - no.dlE))) - p_.nofly_margin_m;
+      const float margin = p_.nofly_margin_m + maxf(far, clampf(sd - 3.0f, 0.0f, 10.0f));
       turn = noFly_.steer(s, w, margin, bank, p_.hdg_kp, &nfSide_, &nfCourse_);
     } else {
       nfSide_ = 0;

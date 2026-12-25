@@ -191,21 +191,41 @@ function currentPlans() {
   return plans;
 }
 
-// Automatic avoidance (off unless switched on): sends the best action when
-// the time to spare falls below 2 s, once per avoidance.
-const AUTO = { on: false, lastSent: -99 };
+// Automatic avoidance: during a flight plan (setting plan_auto_avoid), else only
+// when switched on. Sends the best action when the time to spare falls below 2 s,
+// once per avoidance. off: switched off by hand, until the plan is over.
+const AUTO = { on: false, off: false, lastSent: -99 };
+function autoOn() {
+  const plan = (msg("SYS") || {}).phase === "PLAN";
+  if (!plan && AUTO.off && !AUTO.on && !(msg("SYS") || {}).armed) AUTO.off = false;
+  return AUTO.on || (plan && !AUTO.off && S.settings.plan_auto_avoid !== false);
+}
+// The no-fly areas as the plane sees them now: edge(ahead, right) = m from there
+// to the nearest one. null: none, or the plane does not know where they are.
+function areasRound() {
+  if (typeof areasGet !== "function") return null;
+  const z = msg("NFZ"), n = fresh("NAV", 2) ? msg("NAV") : null, l = msg("LNK"), at = msg("ATT"), alt = msg("ALT");
+  if (!z || z.st !== 2 || z.act === 4 || !n || !n.mode || !l || (l.dl_st | 0) !== 3 || !at || z.crc !== NoFlyAreas.checksum(areasGet())) return null;
+  const list = areasGet().filter((a) => !(a.top > 0 && alt && alt.agl > a.top + NoFlyAreas.OVER)); if (!list.length) return null;
+  const y = at.yaw * Math.PI / 180, c = Math.cos(y), s = Math.sin(y);
+  return (x, r) => { const pn = n.pn - l.dl_n + x * c - r * s, pe = n.pe - l.dl_e + x * s + r * c; return Math.min(...list.map((a) => NoFlyAreas.edge(a, pn, pe))); };
+}
 function autoAvoid(plans) {
   const sys = msg("SYS");
-  if (!AUTO.on || !sys || !sys.airborne || !plans.length) return;
-  const p = plans[0];
-  if (!p.onCourse || !p.best) return;
+  if (!autoOn() || !sys || !sys.airborne || !plans.length) return;
+  // What stands in a no-fly area the plane goes round already, and it must not be
+  // sent into one.
+  const edge = areasRound(), into = (kind) => { if (!edge || kind === "climb") return false; const a = (kind === "left" ? -1 : 1) * planCaps().turn_deg * Math.PI / 180; for (let d = 12; d <= 36; d += 6) if (edge(d * Math.cos(a), d * Math.sin(a)) < 1) return true; return false; };
+  const p = plans.find((q) => q.onCourse && q.best && !(edge && edge(q.x, q.y) < 2));
+  if (!p) return;
+  const best = !into(p.best.kind) ? p.best : p.options.filter((o) => o.ok && !into(o.kind)).sort((a, b) => (a.comesBack - b.comesBack) || b.margin - a.margin)[0] || p.best;
   const t = now(), act = activeAvoid();
-  if (act && act.kind === p.best.kind) return;      // already flying it
-  if (p.best.margin < 2.0 && t - AUTO.lastSent > 4) {
+  if (act && act.kind === best.kind) return;      // already flying it
+  if (best.margin < 2.0 && t - AUTO.lastSent > 4) {
     AUTO.lastSent = t;
-    noteAvoid(p.best.kind);
-    sendCmd("avoid " + p.best.kind);
-    flashFeedback(`Auto-avoid: ${p.best.kind} (${p.det.cls} ${p.det.dist_m.toFixed(0)} m)`, "warn");
+    noteAvoid(best.kind);
+    sendCmd("avoid " + best.kind);
+    flashFeedback(`Auto-avoid: ${best.kind} (${p.det.cls} ${p.det.dist_m.toFixed(0)} m)`, "warn");
   }
 }
 

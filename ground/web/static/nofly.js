@@ -20,6 +20,8 @@
     const dn = a.n2 - a.n1, de = a.e2 - a.e1, l2 = dn * dn + de * de, u = l2 > 0.01 ? Math.max(0, Math.min(1, ((n - a.n1) * dn + (e - a.e1) * de) / l2)) : 0;
     return Math.hypot(n - a.n1 - u * dn, e - a.e1 - u * de) - a.r;
   }
+  // Past the ranging only the camera holds the position: up to 12 m more margin.
+  const far = (n, e, reach = 150) => 12 * Math.max(0, Math.min(1, (Math.hypot(n, e) - 0.8 * reach) / (0.4 * reach)));
   // The plan against the areas. A point inside cannot be reached: an error. A leg
   // or circle through one: the plane goes round it.
   function check(plan, list, L, margin = 8) {
@@ -27,7 +29,7 @@
     if (!plan.pts.length || !list.length) return { errors, warnings };
     const P = FlightPlan.path({ ...plan, laps: Math.min(2, plan.laps) }, L).legs;
     list.forEach((a, k) => {
-      plan.pts.forEach((p, i) => { if (!p.r && !above(a, p.h) && edge(a, ...at(p)) < margin) errors.push(`Point ${i + 1} is in or beside no-fly area ${k + 1}.`); });
+      plan.pts.forEach((p, i) => { if (!p.r && !above(a, p.h) && edge(a, ...at(p)) < margin + far(...at(p), L.reach)) errors.push(`Point ${i + 1} is in or beside no-fly area ${k + 1}${edge(a, ...at(p)) >= margin ? `: so far from the dongle the plane keeps ${Math.round(margin + far(...at(p), L.reach))} m away` : ""}.`); });
       const cross = new Set();
       for (const g of P) {
         const to = plan.pts[g.i], from = plan.pts[(g.i + plan.pts.length - 1) % plan.pts.length]; if (above(a, Math.min(to.h, from.h))) continue;
@@ -39,5 +41,5 @@
     });
     return { errors, warnings };
   }
-  globalThis.NoFlyAreas = { MAX, OVER, area, checksum, commands, read, edge, check };
+  globalThis.NoFlyAreas = { MAX, OVER, far, area, checksum, commands, read, edge, check };
 })();

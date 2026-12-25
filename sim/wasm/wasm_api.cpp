@@ -567,6 +567,9 @@ EXPORT float fc_nav_at(int i) {
     case 15: return static_cast<float>(n.dlCands);
     case 16: return static_cast<float>(n.dlClusters);
     case 17: return n.dlLeadW;
+    case 30: return n.dlAltW;
+    case 31: return n.dlAltN;
+    case 32: return n.dlAltE;
     case 18: return static_cast<float>(n.dlRechecks);
     default: return 0.0f;
   }
@@ -728,14 +731,23 @@ NoFlyArea gWayA[kNoFlyMax];
 PathPose gWayAt;
 PathLeg gWayLeg;
 int gWayN = 0;
-float gWayMargin = 0.0f, gWayFence = 0.0f, gWayUp = 1.0f;
-bool wayBlocked(void*, float n, float e, float alt) {
-  uint8_t which;
-  if (gWayAreas.ready() && gWayAreas.nearest(n, e, alt, &which) < gWayMargin + 2.0f) return true;
-  return gWayFence > 0.0f && n * n + e * e + (alt - gWayUp) * (alt - gWayUp) > (gWayFence - 5.0f) * (gWayFence - 5.0f);
-}
+float gWayMargin = 0.0f, gWayFence = 0.0f, gWayUp = 1.0f, gWayReach = 150.0f;
+class WayGround final : public fc::PathGround {   // as FlightController::PlanGround, the dongle at 0, 0
+ public:
+  float room(float n, float e, float alt) const override {
+    uint8_t which;
+    const float d = sqrtf(n * n + e * e), far = (d - 0.8f * gWayReach) / (0.4f * gWayReach);
+    float r = 9999.0f;
+    if (gWayAreas.ready()) r = gWayAreas.nearest(n, e, alt, &which) - gWayMargin - 12.0f * (far < 0.0f ? 0.0f : far > 1.0f ? 1.0f : far) - 2.0f;
+    if (gWayFence > 0.0f) r = fminf(r, gWayFence - 5.0f - sqrtf(d * d + (alt - gWayUp) * (alt - gWayUp)));
+    return r;
+  }
+  uint8_t areas() const override { return gWayAreas.ready() ? gWayAreas.count() : 0; }
+  bool area(uint8_t i, float alt, PathPose* a, PathPose* b) const override { return gWayAreas.ends(i, alt, &a->n, &a->e, &b->n, &b->e); }
+};
+WayGround gWayGround;
 }  // namespace
-EXPORT float fc_way_radius(float v, float wind) { return PlanPath::turnRadius(v, wind); }
+EXPORT float fc_way_radius(float v, float wind, float bank) { return PlanPath::turnRadius(v, wind, bank); }
 EXPORT void fc_way_point(int i, float n, float e, float alt, float circle, float R) {
   if (i < 0 || i >= kPlanMax) return;
   const PathPoint p = {n, e, alt, circle, R};
@@ -746,7 +758,8 @@ EXPORT void fc_way_area(int i, float n1, float e1, float n2, float e2, float r, 
   const NoFlyArea a = {n1, e1, n2, e2, r, top};
   gWayA[i] = a;
 }
-EXPORT void fc_way_run(int n, int laps, float near, int areas, float margin, float fence, float up) {
+EXPORT void fc_way_run(int n, int laps, float near, int areas, float margin, float fence, float up, float reach) {
+  gWayReach = reach;
   gWayN = n;
   gWayMargin = margin;
   gWayFence = fence;
@@ -756,7 +769,7 @@ EXPORT void fc_way_run(int n, int laps, float near, int areas, float margin, flo
     for (int i = 0; i < areas; ++i) gWayAreas.set(i + 1, gWayA[i]);
     gWayAreas.commit(gWayAreas.checksum());
   }
-  gWay.begin(gWayP, static_cast<uint8_t>(n), static_cast<uint8_t>(laps), near, wayBlocked, nullptr);
+  gWay.begin(gWayP, static_cast<uint8_t>(n), static_cast<uint8_t>(laps), near, &gWayGround);
   while (!gWay.step()) {}
   gWayAt = gWay.first();
 }

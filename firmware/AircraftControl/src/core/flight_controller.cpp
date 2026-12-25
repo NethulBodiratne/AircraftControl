@@ -626,8 +626,12 @@ void FlightController::update(const FcSensorFrame& raw, uint32_t nowUs,
   tk_.fbwStab = (phase_ == FC_PHASE_MANUAL && fbwCmd_.stabilized) ? 1 : 0;
   checkCrash(s);
 #if FC_NAV
+  updateSpot();
   runNoFly();
-  if (path_.working()) path_.step();   // (a third of a millisecond)
+  if (path_.working()) {   // a slice a cycle; more while nothing else matters
+    path_.slice(armed_ ? 1200 : 5000);
+    path_.step();
+  }
 #endif
   applyAvoidance();
 
@@ -1688,6 +1692,8 @@ const float FlightController::kEarlySearchAltM = 5.0f;
 
 bool FlightController::wantSearch() const {
   const bool flightMission = mission_ == FC_MISSION_ORBIT || mission_ == FC_MISSION_PLAN || (mission_ == FC_MISSION_CIRCUIT && p_.land_at > 1.5f);
+  float n, e;
+  if (mission_ == FC_MISSION_PLAN && dongleSpot(&n, &e)) return false;   // good enough to begin on
   return flightMission && p_.ftm_acquire_s > 0.0f && ftmReach_.any && nav_.out().dlState != DL_LOCKED;
 }
 
@@ -3229,7 +3235,8 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       ecoWant_ = true;
 #endif
       const NavOutput& no = nav_.out();
-      const bool located = no.dlState == DL_LOCKED;
+      float dN, dE;
+      const bool located = no.dlState == DL_LOCKED || (mission_ == FC_MISSION_PLAN && dongleSpot(&dN, &dE));
       if (located || tp >= p_.ftm_acquire_s) {
         emit(EV_SEARCH_DONE, located ? 1.0f : 0.0f);
         enterMission();
@@ -4025,7 +4032,8 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
   // airspeed lost, no rangefinder): nearly level, the wheels may touch any time.
   const bool rough = (faults_ & FC_FAULT_BARO_BACKUP) && !airspeedHealthy_ && !aglFromRange_ && airborne_ &&
                      (phase_ == FC_PHASE_FLARE || phase_ == FC_PHASE_EMERGENCY_LAND) && alt_.altitude() < 3.0f;
-  float rollLim = (rough ? 5.0f : lowEnergy_ ? 10.0f : p_.roll_max_deg) * kDegToRad;
+  const float bankMax = phase_ == FC_PHASE_PLAN ? maxf(p_.roll_max_deg, p_.plan_bank_deg + 4.0f) : p_.roll_max_deg;
+  float rollLim = (rough ? 5.0f : lowEnergy_ ? 10.0f : bankMax) * kDegToRad;
 #if FC_NAV
   if (ecoUsed_ && eco_.low()) rollLim = minf(rollLim, 20.0f * kDegToRad);
 #endif

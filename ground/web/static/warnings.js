@@ -193,7 +193,7 @@ function collectAlerts() {
     add("dontsink", "caution", "DON'T SINK — losing height after take-off", { say: "Don't sink", every: 4, pfd: "DON'T SINK" });
 
   // ---- attitude / structure ----
-  if (airborne && Math.abs(roll) > ws("bank_limit"))
+  if (airborne && Math.abs(roll) > ws("bank_limit") + (phase === "PLAN" ? 8 : 0))   // (a plan turns at 40 deg on purpose)
     add("bank", "warning", `BANK ANGLE ${Math.abs(roll).toFixed(0)}°`, { say: "Bank angle. Bank angle.", every: 3, pfd: "BANK ANGLE" });
   if (imu) {
     const n = Math.hypot(imu.ax, imu.ay, imu.az) / 9.81;
@@ -327,7 +327,7 @@ function collectAlerts() {
   if (armed && !aspdOk) add("nostall", "info", "No airspeed sensor: stall warning comes only from elevator saturation (low-energy detection). A pitot gives a much earlier warning.");
   if (typeof planOnPlane === "function") {
     const fp = planOnPlane(), p6 = sys.mission_select === 6 && !armed;
-    if (p6 && !(fp && fp.st === 2)) add("noplan", "info", "Mission 6 is selected but there is no flight plan on the plane.");
+    if (p6 && !(fp && (fp.st === 2 || fp.st === 4))) add("noplan", "info", "Mission 6 is selected but there is no flight plan on the plane.");
     else if (p6 && planGet().pts.length && fp.crc !== FlightPlan.checksum(planGet())) add("otherplan", "info", "The plan on the plane is not the one on the Flight plan page.");
   }
   if (phase === "TUNE") add("tune", "info", "In-flight calibration running — see Developer → Calibration for progress.");

@@ -1,4 +1,5 @@
 #include <stdlib.h>
+#include <initializer_list>
 // Unit tests for the flight core. Dependency-free: build with CMake and run
 // `ctest` (or ./build/core_tests). Each CHECK prints the failing expression.
 #include <math.h>
@@ -2980,7 +2981,19 @@ static void testMotionForPi() {
 }
 
 // The way through a flight plan (core/plan_path.h).
-static bool pathNorthOf88(void*, float n, float, float) { return n > 88.0f; }
+namespace {
+// Everything north of a line, or a round area, is closed.
+class TestGround final : public PathGround {
+ public:
+  float north = 1e9f, n = 0.0f, e = 0.0f, r = 0.0f;
+  float room(float pn, float pe, float) const override {
+    const float a = north - pn, b = r > 0.0f ? sqrtf(sqf(pn - n) + sqf(pe - e)) - r : 1e9f;
+    return a < b ? a : b;
+  }
+  uint8_t areas() const override { return r > 0.0f ? 1 : 0; }
+  bool area(uint8_t, float, PathPose* a, PathPose* b) const override { a->n = b->n = n; a->e = b->e = e; return true; }
+};
+}  // namespace
 static void testPlanPath() {
   const auto near = [](float a, float b, float e) { return absf(a - b) < e; };
   // Every kind of way ends where it should, and is no shorter than a straight line.
@@ -2999,7 +3012,7 @@ static void testPlanPath() {
   { const PathPose a = {0, 0, 0}, b = {50, 0, 0}; PathLeg l; CHECK(near(shortestWay(a, b, 20, &l), 50.0f, 0.1f)); CHECK(near(shortestWay(a, a, 20, &l), 125.7f, 0.2f)); }
   // Three points, a sharp corner: through the point itself, or within 5 m of it.
   static PlanPath path;
-  const auto run = [](const PathPoint* p, uint8_t n, uint8_t laps, float by, PathBlocked bl) { path.begin(p, n, laps, by, bl, nullptr); int k = 0; while (!path.step() && ++k < 20000) {} return k; };
+  const auto run = [](const PathPoint* p, uint8_t n, uint8_t laps, float by, const PathGround* g) { path.begin(p, n, laps, by, g); int k = 0; while (!path.step() && ++k < 20000) {} return k; };
   const PathPoint z[3] = {{0, 0, 10, 0, 28}, {50, 0, 10, 0, 28}, {0, 40, 10, 0, 28}};
   const auto length = [](int legs, float* worst) {
     PathPose q = path.first(); float t = 0.0f; *worst = 0.0f;
@@ -3011,16 +3024,55 @@ static void testPlanPath() {
   CHECK(off < 0.8f);
   run(z, 3, 1, 5.0f, nullptr);
   CHECK(length(2, &off) < exact - 3.0f && off < 5.8f && off > 4.0f);
-  // Nowhere north of 88 m: the swing goes there, the corner itself does not.
-  const PathPoint y[3] = {{0, 0, 10, 0, 28}, {86, 0, 10, 0, 28}, {36, 86, 10, 0, 28}};
-  run(y, 3, 1, 0.0f, pathNorthOf88);
-  CHECK(path.ready() && path.inside(1) && !path.inside(0) && path.miss(0, 1) > 5.0f && path.blockedLegs() == 0);
-  { PathPose q = path.first(); PathLeg l; path.leg(q, 0, 1, &l); q = l.at(l.length(), nullptr); CHECK(near(sqrtf(sqf(q.n - 86.0f) + sqf(q.e)), path.miss(0, 1), 0.8f)); }
+  // Nowhere north of 88 m, and the swing round the point would go there: round it
+  // the other way or in a loop, still over the point.
+  const PathPoint y[3] = {{0, 0, 10, 0, 28}, {80, 0, 10, 0, 28}, {36, 86, 10, 0, 28}};
+  TestGround north;
+  north.north = 88.0f;
+  run(y, 3, 1, 0.0f, &north);
+  CHECK(path.ready() && !path.inside(1) && path.blockedLegs() == 0);
+  { PathPose q = path.first(); PathLeg l; path.leg(q, 0, 1, &l); q = l.at(l.length(), nullptr); CHECK(near(q.n, 80.0f, 0.8f) && near(q.e, 0.0f, 0.8f)); }
+  // An area on the line: round it, at little more length, and in slices of any size.
+  const PathPoint x[2] = {{0, 0, 10, 0, 18}, {160, 0, 10, 0, 18}};
+  TestGround tree;
+  tree.n = 80.0f;
+  tree.e = 3.0f;
+  tree.r = 15.0f;
+  run(x, 2, 1, 0.0f, &tree);
+  for (uint16_t cut : {static_cast<uint16_t>(5), static_cast<uint16_t>(60000)}) {
+    path.slice(cut);
+    PlanPath::Search find;
+    path.begin(&find, path.first(), 0, 1);
+    int k = 0;
+    while (!path.search(&find) && ++k < 5000) {}
+    CHECK(PlanPath::found(find) && find.leg.length() < 170.0f);
+    float least = 1e9f;
+    for (float t = 0.0f; t < find.leg.length(); t += 1.0f) { const PathPose q = find.leg.at(t, nullptr); least = minf(least, tree.room(q.n, q.e, 10.0f)); }
+    CHECK(least > -0.5f);
+    const PathPose q = find.leg.at(find.leg.length(), nullptr);
+    CHECK(near(q.n, 160.0f, 0.8f) && near(q.e, 0.0f, 0.8f));
+  }
+  path.slice(1500);
   // A circle is met where a line touches it, going its way round.
   const PathPoint c[2] = {{0, 0, 10, 0, 28}, {100, 0, 10, 40, 28}};
   run(c, 2, 1, 0.0f, nullptr);
   { PathLeg l; CHECK(path.leg(path.first(), 0, 1, &l)); const PathPose q = l.at(l.length(), nullptr); CHECK(near(sqrtf(sqf(q.n - 100.0f) + sqf(q.e)), 40.0f, 0.5f)); CHECK(q.e < 0.0f); }   // clockwise from the south: passes west of it
   { const PathPose in = {100, 10, 0}; PathLeg l; CHECK(!path.leg(in, 0, 1, &l)); }   // already inside
+}
+
+// No-fly areas while the dongle may be at either of two places.
+static void testNoFlyTwoPlaces() {
+  NoFly z;
+  CHECK(z.begin(1));
+  const NoFlyArea a = {50, 0, 50, 0, 8, 0};
+  CHECK(z.set(1, a) && !z.commit(z.checksum()));
+  uint8_t which;
+  z.place(0.0f, 30.0f, 0.0f);
+  CHECK(z.nearest(50.0f, 30.0f, 10.0f, &which) < -7.0f && z.nearest(50.0f, -30.0f, 10.0f, &which) > 40.0f);
+  z.placeSecond(0.0f, -30.0f, 0.0f);
+  CHECK(z.nearest(50.0f, 30.0f, 10.0f, &which) < -7.0f && z.nearest(50.0f, -30.0f, 10.0f, &which) < -7.0f && which == 1);
+  z.place(0.0f, 30.0f, 0.0f);   // one of them ruled out
+  CHECK(z.nearest(50.0f, -30.0f, 10.0f, &which) > 40.0f);
 }
 
 // Telemetry's IMU readings: the mean, and the vibration by itself.
@@ -3042,6 +3094,7 @@ int main() {
   testMotionForPi();
   testFlightPlan();
   testPlanPath();
+  testNoFlyTwoPlaces();
   testImuMean();
   testNoFly();
   testGlidePlan();

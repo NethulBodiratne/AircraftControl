@@ -1416,6 +1416,7 @@ void NavFilter::fillOut(const NavInputs& in) {
   out_.dlCands = static_cast<uint8_t>(loc_.count());
   out_.dlClusters = 0;
   out_.dlLeadW = 0.0f;
+  out_.dlAltW = out_.dlAltN = out_.dlAltE = 0.0f;
   out_.dlHoriz = -1.0f;
   if (dlState_ == DL_LOCKED) {
     out_.dlN = x_[AN];
@@ -1431,6 +1432,9 @@ void NavFilter::fillOut(const NavInputs& in) {
     out_.dlSd = sm.sd;
     out_.dlClusters = sm.clusters;
     out_.dlLeadW = sm.leadW;
+    out_.dlAltW = sm.altW;
+    out_.dlAltN = sm.altN;
+    out_.dlAltE = sm.altE;
   } else {
     out_.dlN = out_.dlE = out_.dlSd = 0.0f;
     float med, sd;

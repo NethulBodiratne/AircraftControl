@@ -9,7 +9,7 @@ const PLAN_WHY = ["", "complete", "the ground station was not found", "position 
 
 function planLimits() {
   const v = (k, d) => { const x = paramValue(k); return x == null ? d : x; }, D = FlightPlan.LIMITS;
-  return { maxAlt: v("max_alt_m", D.maxAlt), up: v("anchor_up_m", D.up), reach: v("ftm_reach_m", D.reach), flightS: v("max_flight_s", D.flightS), fence: v("fence_range_m", 0), areas: areasGet(), margin: areaMargin() };
+  return { maxAlt: v("max_alt_m", D.maxAlt), up: v("anchor_up_m", D.up), reach: v("ftm_reach_m", D.reach), flightS: v("max_flight_s", D.flightS), fence: v("fence_range_m", 0), areas: areasGet(), margin: areaMargin(), bank: v("plan_bank_deg", 40) };
 }
 // The page finds the way with the flight code's own path finder.
 if (window.BrowserSim && window.FC_WASM_B64) BrowserSim.core().then((x) => { FlightPlan.useCore(x); if ($("#plan-tag")) renderPlan(); }).catch(() => { /* straight lines then */ });
@@ -29,6 +29,20 @@ function planCheckAll() {
 }
 // The plane has just these areas (or neither has any).
 function areasAgree() { const z = areasOnPlane(), l = areasGet(); return l.length ? !!z && z.st === 2 && z.crc === NoFlyAreas.checksum(l) : !z || !z.st; }
+// What the camera saw, by its place from the dongle (seen.js).
+function seenGet() { if (!PLN.seen) PLN.seen = SeenObstacles.read(load("seen", [])); return PLN.seen; }
+function seenStep() {
+  if (obstKind() !== "network" || !OBST.tracks || !OBST.last || OBST.n === PLN.seenN || !(msg("SYS") || {}).airborne) return;
+  const n = fresh("NAV", 2) ? msg("NAV") : null, l = fresh("LNK", 3) ? msg("LNK") : null; if (!n || n.mode !== 1 || !l || (l.dl_st | 0) !== 3) return;
+  PLN.seenN = OBST.n; const list = seenGet(), at = { n: l.dl_n, e: l.dl_e }, fl = FLIGHTS.list.length; let any = false;
+  for (const k of OBST.tracks.list) any = SeenObstacles.note(list, k, at, fl) || any;
+  if (any && now() - (PLN.seenT || -9) > 2) { PLN.seenT = now(); store("seen", list); }
+}
+function seenOpen() { const p = planGet(); return SeenObstacles.open(seenGet(), areasGet(), p.pts.length ? FlightPlan.path({ ...p, laps: Math.min(2, p.laps) }, planLimits()).legs : []); }
+function seenAdd(which) {
+  for (const { o } of which) { if (areasGet().length >= NoFlyAreas.MAX) { toast(`At most ${NoFlyAreas.MAX} areas: the ones nearest to the plan are in.`); break; } areasGet().push(SeenObstacles.area(o)); }
+  PLN.asel = -1; areasChanged();
+}
 function planOnPlane() { return fresh("FPL", 6) ? msg("FPL") : null; }
 function planSaved() { const p = S.settings.plans; return p && typeof p === "object" ? p : {}; }
 function planStore(all) { S.settings.plans = all; store("settings", S.settings); wsSend({ type: "settings", values: { plans: all } }); }
@@ -108,7 +122,8 @@ function buildPlan() {
       <div style="overflow-x:auto"><table class="t plantable" id="nofly-table"></table></div>
       <div class="row" style="margin-top:8px"><button id="nofly-add">Add area</button><button id="nofly-clear" class="small">Clear all</button><button id="nofly-sim" class="small hidden" title="The tallest things of the simulated field near the dongle">Take over the simulated trees and houses</button>
         <span style="flex:1"></span><input type="text" id="nofly-name" placeholder="Name of the field" style="width:160px" maxlength="40"><button id="nofly-save" class="small">Save</button><select id="nofly-list"></select></div>
-      <p class="note">For every mission: the plane turns away before it comes within <span id="nofly-margin">8</span> m of an area (<b>nofly_margin_m</b>), at any height or up to 4 m above the height given. It cannot do so before it has found the dongle, on the final approach, gliding without the motor, or while you fly by hand: then you are only warned.</p>
+      <div id="seen-box"></div>
+      <p class="note">For every mission: the plane turns away before it comes within <span id="nofly-margin">8</span> m of an area (<b>nofly_margin_m</b>), growing by 12 m from 120 to 180 m away from the dongle, at any height or up to 4 m above the height given. Until it knows on which side the dongle is, it keeps out of them for both possible places. It cannot do so on the final approach, gliding without the motor, or while you fly by hand: then you are only warned.</p>
       <p class="note">The areas are measured from the dongle. Put the dongle at the same place each time, or draw them again.</p></div>`;
   $("#plan-name").oninput = (e) => { PLN.name = e.target.value; store("plan", { name: PLN.name, plan: planGet() }); };
   $("#plan-save").onclick = () => { const nm = PLN.name.trim(); if (!nm) { toast("Give the plan a name first."); return; } planStore({ ...planSaved(), [nm]: JSON.parse(JSON.stringify(planGet())) }); toast("Saved: " + nm); planChanged(); };
@@ -147,6 +162,7 @@ function buildPlan() {
     const D = [sim.opts.dongleN, sim.opts.dongleE], l = sim.field.objects.filter((o) => o.h > 5).map((o) => ({ n: o.n - D[0], e: o.e - D[1], o })).sort((a, b) => Math.hypot(a.n, a.e) - Math.hypot(b.n, b.e)).slice(0, NoFlyAreas.MAX);
     PLN.areas = l.map((q) => ({ ...NoFlyAreas.area(q.n, q.e, Math.ceil(q.o.r)), top: Math.ceil(q.o.h) })); PLN.asel = -1; areasChanged();
   };
+  $("#seen-box").addEventListener("click", (e) => { const d = e.target.dataset.seen; if (!d || !PLN.open) return; if (d === "add") seenAdd([PLN.open[+e.target.closest("tr").dataset.i]]); else if (d === "near") seenAdd(PLN.open.filter((q) => q.d < 20)); else { PLN.seen = []; store("seen", []); renderPlan(); } });
   $("#nofly-save").onclick = () => { const nm = $("#nofly-name").value.trim(); if (!nm) { toast("Give the field a name first."); return; } S.settings.nofly = { ...(S.settings.nofly || {}), [nm]: JSON.parse(JSON.stringify(areasGet())) }; store("settings", S.settings); wsSend({ type: "settings", values: { nofly: S.settings.nofly } }); toast("Saved: " + nm); renderPlan(); };
   $("#nofly-list").onchange = (e) => { const l = (S.settings.nofly || {})[e.target.value]; if (l) { PLN.areas = NoFlyAreas.read(l); $("#nofly-name").value = e.target.value; PLN.asel = -1; areasChanged(); } };
   $("#nofly-table").addEventListener("change", (e) => {
@@ -180,6 +196,10 @@ function renderPlan() {
   setText("nofly-tag", act === 3 ? `INSIDE area ${z.which}` : act === 2 ? `Turning away from area ${z.which}` : act === 4 ? "Not watched: position not known yet" : z && z.st === 1 ? "Only part of them on the plane" : areasAgree() ? (l.length ? "On the plane" : "None") : z && z.st === 2 ? "The plane has different areas" : "Not on the plane");
   $("#nofly-tag").className = "tag " + (act === 3 ? "crit" : act === 2 || act === 4 || !areasAgree() ? "warn" : l.length ? "ok" : ""); setText("nofly-margin", fmt(areaMargin(), 0));
   $("#nofly-sim").classList.toggle("hidden", !(S.demo && sim)); setText("nofly-list", `<option value="">Saved fields (${Object.keys(S.settings.nofly || {}).length})</option>` + Object.keys(S.settings.nofly || {}).sort().map((n) => `<option>${esc(n)}</option>`).join(""));
+  { const op = seenOpen(), near = op.filter((q) => q.d < 20), row = ({ o, d }, i) => `<tr data-i="${i}"><td>${esc(o.cls)}</td><td class="num">${fmt(o.n, 0)}</td><td class="num">${fmt(o.e, 0)}</td><td class="num">${fmt(o.top, 0)} m</td><td class="num">${o.flights}</td><td>${plan.pts.length ? (d < 0 ? "<b>on the way</b>" : `${fmt(d, 0)} m beside the way`) : ""}</td><td><button class="small" data-seen="add">Add as area</button></td></tr>`;
+    setText("seen-box", op.length ? `<h4 style="margin:12px 0 4px">Seen by the camera, not in an area yet</h4><div style="overflow-x:auto"><table class="t">${`<tr><th></th><th>North m</th><th>East m</th><th>Height</th><th>Flights</th><th></th><th></th></tr>` + op.slice(0, 8).map(row).join("")}</table></div>
+      <div class="row" style="margin-top:6px">${near.length ? `<button class="small" data-seen="near">Add the ${near.length} within 20 m of the way</button>` : ""}<button class="small" data-seen="clear">Forget all</button>${op.length > 8 ? `<span class="muted">and ${op.length - 8} further away</span>` : ""}</div>` : "");
+    PLN.open = op; }
   const akey = JSON.stringify([l, PLN.asel]);
   if (akey !== PLN.akey) {
     PLN.akey = akey; const n = (k, v, w) => `<input type="number" data-k="${k}" value="${v}" step="1" style="width:${w}px">`;
@@ -207,6 +227,7 @@ function areasDraw(ctx, X, Y, sc, on, oe, compact) {
     ctx.strokeStyle = cssVar("--crit"); go(2 * a.r * sc, hot === i + 1 ? 0.7 : i === PLN.asel && !compact ? 0.55 : 0.38);
     if (!compact) { go(2 * (a.r + areaMargin()) * sc, 0.12); ctx.globalAlpha = 1; ctx.fillStyle = cssVar("--text"); ctx.font = `11px ${cssVar("--mono")}`; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(`${i + 1}${a.top ? ` · ${a.top} m` : ""}`, (x1 + x2) / 2, (y1 + y2) / 2); }
   });
+  if (!compact) { ctx.strokeStyle = COLORS.b; ctx.lineWidth = 1.5; ctx.setLineDash([3, 3]); for (const { o } of PLN.open || []) { ctx.beginPath(); ctx.arc(X(o.e + oe), Y(o.n + on), Math.max(4, o.r * sc), 0, 7); ctx.stroke(); } ctx.setLineDash([]); }
   ctx.restore();
 }
 

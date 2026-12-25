@@ -21,22 +21,26 @@ Up to 24 points, the list flown 1 to 20 times.
 ## How it is flown (`core/plan_flight.cpp`)
 
 * **The dongle first.** Nothing about its place is carried over from earlier
-  flights. After the climb the plane searches (`ftm_acquire_s`), at the height of
+  flights. The distance measured before take-off and the ranges of the climb leave two
+  places, one on either side of the path. Once a turn has ruled one out (nine tenths of
+  the weight for 2 s) the plan begins, on the camera's navigation, before the dongle is
+  located exactly; the first point or two may then be passed 5-15 m off. After the climb the plane searches (`ftm_acquire_s`), at the height of
   the first point if that is above `target_alt_m`. **Not found: it lands without
   flying the plan.**
 * **The shortest way through all the points** (`core/plan_path.cpp`). The plane
   cannot turn on the spot, so between two points the shortest way is a turn, a
   straight line and a turn (or three turns); in which direction to pass each point
-  is chosen so that the whole plan comes out shortest. Round a sharp corner it
-  swings wide on both sides: about 8 m at 90 deg, 14 m at 120 deg. The turns are
-  planned for 28 deg of bank with half the wind added to the speed (radius 28 m in
-  still air, 40 m at 3-4 m/s), so in wind the way is longer than the map shows.
+  is chosen so that the whole plan comes out shortest. The turns are planned for
+  `plan_bank_deg` (40) with half the wind added to the speed: radius 17 m in still
+  air, 23 m at 4 m/s, so in wind the way is longer than the map shows.
+* **Round the no-fly areas and inside the geofence.** Ways that lead there count as
+  far longer, so the next best is taken: a turn to the other side, a loop round the
+  point, or past either end of the area. The margin is `nofly_margin_m` + 2 m, and
+  12 m more by 180 m from the dongle, where only the camera holds the position.
 * **Pass within** (0-20 m, 0 to start with): the path may pass a point that far
   inside its corner where that is shorter. The first and last point are flown over.
-* **A swing that would lead into a no-fly area or within 5 m of the geofence**: the
-  plane turns inside that corner instead, up to 40 m before the point. The page
-  says which point and by how much it is missed. Where the legs are too short even
-  for that, the page says so and the plane goes round the area.
+* **Only where no way is clear, not even a loop**, it turns inside the corner. The page
+  says which point and by how much it is missed.
 * More than 12 m beside the path (gust, going round an area): a new path from there.
 * Up at once, down along the leg. More throttle while climbing.
 * After a circle it goes on round, at most one turn, until it points to the next one.
@@ -72,7 +76,7 @@ Refused: missing numbers, too low or too high, closer to the dongle than it is
 high, circles outside 30-200 m, outside `fence_range_m`. Pointed out: past the
 ranging, passing over the ground station (15 m), small circles, longer than the
 flight-time limit, legs through a no-fly area. **It knows nothing about trees and
-buildings you have not drawn** as no-fly areas ([no-fly.md](no-fly.md)).
+buildings that are not drawn** as no-fly areas ([no-fly.md](no-fly.md)).
 
 ## Results (simulators)
 
@@ -82,3 +86,19 @@ points with turns of 78-174 deg in the browser simulator, 10 flights: points pas
 on average, 10 m at most (0-30 m, 13 m on average, when corners were cut), for 13 % more way
 in still air and up to 30 % in 3 m/s of wind. What is left is mostly the navigation's own error. `tests/test_plan.js`, regression
 scenarios `plan_*`.
+
+## Trees and buildings that are not drawn
+
+* **Automatic avoidance is on during a plan** (setting `plan_auto_avoid`; the box on
+  the camera page switches it off until the plan is over). The camera's detector runs
+  on the ground station, so it needs the link and the video.
+* **What the camera saw is remembered** by its place from the dongle (`seen.js`) and
+  suggested under the no-fly areas after the flight. Added as areas, the plane goes
+  round them by itself, without camera or link. The same tree may be listed twice when
+  the position was off, and now and then a patch of ground: look before adding.
+
+The user's plan of 25 Dec (ten points, two areas, a 10 m tree on a leg flown at 10 m) in
+the browser simulator, 32 flights without avoidance: point 8 passed at 0-5 m (33 m
+before), no area entered after the dongle was located (13 of 20 before), one grazed by
+1 m before it was (5 of 20). The tree was hit once; with avoidance or as an area it is
+passed at 14 m or more.

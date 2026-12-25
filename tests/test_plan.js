@@ -13,7 +13,7 @@ const fs = require("fs"), vm = require("vm"), path = require("path"), ROOT = pat
 const page = { last: {} };
 Object.assign(globalThis, { S: { demo: true, link: { connected: true, last_rx_age: 0 }, settings: {}, muted: true }, H: {}, sim: null, msg: (t) => page.last[t] || null, fresh: (t) => !!page.last[t],
   battInfo: () => null, now: () => page.t || 0, num: (v) => typeof v === "number" && !Number.isNaN(v), esc: String, fmt: (v, d) => (+v).toFixed(d || 0), RWY: { ses: null }, manual: { engaged: false }, dangers: () => [], threats: () => [], load: (k, d) => d, store: () => {} });
-for (const f of ["sim/fc_wasm.js", "sim/aircraft.js", "sim/protocol.js", "sim/fdm.js", "sim/deadreckon.js", "sim/field.js", "sim/browsersim.js", "sim/camsim.js", "runway.js", "glidepanel.js", "flightplan.js", "nofly.js", "warnings.js"])
+for (const f of ["sim/fc_wasm.js", "sim/aircraft.js", "sim/protocol.js", "sim/fdm.js", "sim/deadreckon.js", "sim/field.js", "sim/browsersim.js", "sim/camsim.js", "runway.js", "glidepanel.js", "flightplan.js", "nofly.js", "seen.js", "warnings.js"])
   vm.runInThisContext(fs.readFileSync(path.join(ROOT, f), "utf8"), { filename: f });
 function seedRandom(n) { let a = n * 7919; Math.random = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 let fails = 0;
@@ -62,7 +62,15 @@ const passes = (r) => r.plan.pts.map((p) => { const c = P.xy(r.plan, p); let b =
     check(len(0) > line && len(0) < 1.14 * line && len(5) < 0.95 * len(0) && len(10) < len(5), `shortest way through a zigzag of ${line.toFixed(0)} m: ${len(0).toFixed(0)} m, within 5 m ${len(5).toFixed(0)} m`);
     const g = P.path(zig).legs, c = zig.pts.map((q) => P.xy(zig, q)); check(g.every((l) => Math.hypot(l.pts[0][0] - c[l.i - 1][0], l.pts[0][1] - c[l.i - 1][1]) < 1 && Math.hypot(l.pts[l.pts.length - 1][0] - c[l.i][0], l.pts[l.pts.length - 1][1] - c[l.i][1]) < 1), "it goes through every point"); }
   { const sq = plan([[70, 45, 15], [90, 110, 20], [80, 200, 12], [60, 300, 15]]), areas = [{ n1: -55, e1: 80, n2: -55, e2: 80, r: 4, top: 0 }], w = P.check(sq, { ...P.LIMITS, areas, margin: 8 });
-    check(w.path.inside.length === 1 && w.path.inside[0][0] === 1 && w.warnings.some((x) => /turns inside the corner/.test(x)) && !P.check(sq).path.inside.length, "a swing into a no-fly area: turned inside of, and said so"); }
+    const clear = (q) => Math.min(...areas.map((z) => NoFlyAreas.edge(z, q[0], q[1]))), last = w.path.legs[0].pts.slice(-1)[0], pt = P.xy(sq, sq.pts[1]);
+    check(!w.path.inside.length && w.path.legs.every((l) => l.pts.every((q) => clear(q) > 7.5)) && Math.hypot(last[0] - pt[0], last[1] - pt[1]) < 1, "a swing into a no-fly area: the other way round or a loop, still over the point"); }
+  { // The user's plan of 25 Dec: point 8 in the bend of an area, a leg through the tip of one far out
+    const p = plan([[103, 119], [88, 190], [90, 92], [178, 31], [118, 313], [155, 256], [110, 219], [95, 348], [118, 149], [29, 265]].map(([d, a]) => [d, a, 10])), areas = [{ n1: 88, e1: 62, n2: 61, e2: 108, r: 8, top: 0 }, { n1: 125, e1: 10, n2: 40, e2: 43, r: 8, top: 0 }], w = P.check(p, { ...P.LIMITS, areas, margin: 8 });
+    check(!w.path.inside.length && w.path.legs.every((l) => l.pts.every((q) => areas.every((z) => NoFlyAreas.edge(z, q[0], q[1]) > 7.5 + NoFlyAreas.far(q[0], q[1])))) && w.path.m < 1.03 * P.check(p).path.m, `ten points round two areas: ${w.path.m.toFixed(0)} m, without them ${P.check(p).path.m.toFixed(0)} m`); }
+  { const O = SeenObstacles, l = [], t = (o) => ({ n: 30, e: -90, r: 2, top: 10, hits: 8, p: 0.9, tall: true, far: 60, votes: { tree: 5, building: 1 }, id: 1, ...o }), at = { n: -35, e: 30 };
+    check(O.note(l, t(), at, 1) && !O.note(l, t({ hits: 3, n: 200 }), at, 1) && !O.note(l, t({ n: 200, tall: false, top: 1.5, hits: 20 }), at, 1) && l.length === 1 && l[0].cls === "tree" && near(l[0].n, 65) && near(l[0].e, -120), "seen by the camera: kept by its place from the dongle, unsure ones not");
+    O.note(l, t({ n: 34, id: 9 }), at, 2); check(l.length === 1 && l[0].flights === 2 && l[0].n > 65 && l[0].n < 69, "seen again in the next flight: the same tree");
+    const a = O.area(l[0]); check(a.r >= 4 && a.top >= 13 && O.open(l, []).length === 1 && O.open(l, [a]).length === 0 && O.read(JSON.parse(JSON.stringify(l))).length === 1, "suggested as an area until there is one"); }
 
   // ---- the plane takes only a whole, right plan, and only on the ground
   { const r = await start(1), p = plan([[70.5, 359.9, 15.5, { r: -47.5, amt: 1.5 }], [90, 110, 20, { spd: 2 }], [80, 200, 12, { spd: 0, r: 60, amt: 45, unit: "s" }]], 2), c = P.commands(p), st = () => { r.run(1.5); return page.last.FPL ? page.last.FPL.st : 0; };
@@ -102,7 +110,7 @@ const passes = (r) => r.plan.pts.map((p) => { const c = P.xy(r.plan, p); let b =
     if (process.env.VERBOSE) console.log(`  orbit past areas ${s}: nearest ${r.near.toFixed(1)} m`); check(!r.crash && r.near > 0 && r.acts.has(2) && r.evts.some((e) => /touchdown/i.test(e)), `orbit with areas, flight ${s}: kept out (${r.near.toFixed(1)} m) ${r.crash || ""}`); }
 
   { const l = [area(-55, 80, -55, 80, 4)], r = await fly(square, 30, { before: (q) => { sendZ(q, l); watch(q, l); } }), d = passes(r);
-    if (process.env.VERBOSE) console.log(`  swing at an area: nearest ${r.near.toFixed(1)} m, points passed at ${d.map((x) => x[0].toFixed(0)).join(", ")} m`); check(!r.crash && r.near > 0 && d[1][0] < 25 && d[0][0] < 12 && d[3][0] < 12, `an area outside a corner: turned inside of it (${r.near.toFixed(1)} m) ${r.crash || ""}`); }
+    if (process.env.VERBOSE) console.log(`  swing at an area: nearest ${r.near.toFixed(1)} m, points passed at ${d.map((x) => x[0].toFixed(0)).join(", ")} m`); check(!r.crash && r.near > 0 && d[1][0] < 12 && d[0][0] < 12 && d[3][0] < 12, `an area outside a corner: still over the point (${r.near.toFixed(1)} m) ${r.crash || ""}`); }
 
   // ---- return and land
   for (const [m, s, T] of [[6, 26, 40], [4, 27, 45], [4, 28, 6], [3, 29, 5]]) { const r = await start(s); r.sim.rx("set max_flight_s 600\n"); r.sim.rx("set orbit_time_s 300\n"); r.send({ ...square, laps: 9 }); r.sim.rx("return\n"); r.run(0.3); check(r.lines.some((l) => /not flying/.test(l)), "return on the ground: refused");

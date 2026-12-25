@@ -65,10 +65,31 @@ const char* NoFly::commit(uint16_t crc) {
 }
 
 void NoFly::place(float dN, float dE, float decl) {
+  put(p_, dN, dE, decl);
+  two_ = false;
+}
+
+void NoFly::placeSecond(float dN, float dE, float decl) {
+  put(p_ + n_, dN, dE, decl);
+  two_ = true;
+}
+
+bool NoFly::ends(uint8_t i, float alt, float* n1, float* e1, float* n2, float* e2) const {
+  if (!ready_ || i >= n_) return false;
+  const Placed& p = p_[i];
+  if (p.top > 0.0f && alt > p.top + kNoFlyOver) return false;
+  *n1 = p.n;
+  *e1 = p.e;
+  *n2 = p.n + p.dn;
+  *e2 = p.e + p.de;
+  return true;
+}
+
+void NoFly::put(Placed* to, float dN, float dE, float decl) {
   const float c = cosf(decl), s = sinf(decl);
   for (uint8_t i = 0; i < n_; ++i) {
     const NoFlyArea& a = a_[i];
-    Placed& p = p_[i];
+    Placed& p = to[i];
     p.n = dN + a.n1 * c - a.e1 * s;
     p.e = dE + a.n1 * s + a.e1 * c;
     const float ln = a.n2 - a.n1, le = a.e2 - a.e1;
@@ -92,13 +113,13 @@ float NoFly::nearest(float n, float e, float alt, uint8_t* which) const {
   float best = 9999.0f;
   *which = 0;
   if (!ready_) return best;
-  for (uint8_t i = 0; i < n_; ++i) {
+  for (uint8_t i = 0; i < placed(); ++i) {
     const Placed& p = p_[i];
     if (p.top > 0.0f && alt > p.top + kNoFlyOver) continue;
     const float d = edge(n, e, p.n, p.e, p.dn, p.de, p.len2, p.r);
     if (d < best) {
       best = d;
-      *which = static_cast<uint8_t>(i + 1);
+      *which = static_cast<uint8_t>(i % n_ + 1);
     }
   }
   return best;
@@ -116,7 +137,7 @@ float NoFly::flown(const NoFlyState& s, const NoFlyWish& w, float margin, float 
     c += kGravity * tanf(b) / v * kStep;
     n += v * cosf(c) * kStep;
     e += v * sinf(c) * kStep;
-    for (uint8_t i = 0; i < n_; ++i) {
+    for (uint8_t i = 0; i < placed(); ++i) {
       if (!use[i]) continue;
       const Placed& p = p_[i];
       const float d = edge(n, e, p.n, p.e, p.dn, p.de, p.len2, p.r);
@@ -131,9 +152,9 @@ float NoFly::flown(const NoFlyState& s, const NoFlyWish& w, float margin, float 
 
 bool NoFly::steer(const NoFlyState& s, const NoFlyWish& w, float margin, float maxBank, float kp, int8_t* side,
                   float* course) const {
-  bool use[kNoFlyMax], any = false;
+  bool use[2 * kNoFlyMax], any = false;
   const float reach = maxf(s.v, 5.0f) * kTryS + margin;
-  for (uint8_t i = 0; i < n_; ++i) {
+  for (uint8_t i = 0; i < placed(); ++i) {
     const Placed& p = p_[i];
     use[i] = ready_ && !(p.top > 0.0f && s.alt > p.top + kNoFlyOver) &&
              edge(s.n, s.e, p.n, p.e, p.dn, p.de, p.len2, p.r) < reach;

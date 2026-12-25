@@ -37,6 +37,7 @@
   X(roll_max_deg, 35.0f, 10.0f, 50.0f, "bank limit in normal flight")         \
   X(pitch_max_deg, 20.0f, 5.0f, 35.0f, "nose-up pitch limit")                 \
   X(pitch_min_deg, -15.0f, -30.0f, -2.0f, "nose-down pitch limit")            \
+  X(plan_bank_deg, 40.0f, 20.0f, 45.0f, "bank in the turns of a flight plan")    \
   X(upset_roll_deg, 60.0f, 30.0f, 90.0f, "bank that triggers recovery")       \
   X(upset_pitch_deg, 40.0f, 20.0f, 80.0f, "pitch that triggers recovery")     \
   /* ---- Inner (attitude) loops ---- */                                     \
