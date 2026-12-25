@@ -3,6 +3,13 @@
 Work that was planned and agreed, then deliberately put off, with the
 decisions already made so nothing has to be asked again. Newest first.
 
+## Propeller strikes on the roll-out in a gusty tailwind
+
+Found while looking for a test flight for the camera navigation: `--mission circuit
+--vio --wind 3 --wind-dir 140 --turbulence 1`, 40 seeds: 4 end with the propeller
+touching the ground after the landing (3 with the version before, so not new).
+None of 16 with 2 m/s from ahead. Not looked into yet.
+
 ## Obstacle detector: what is left
 
 The network runs ([obstacle-detection.md](obstacle-detection.md)). Left: training it

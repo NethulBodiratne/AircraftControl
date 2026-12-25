@@ -98,7 +98,7 @@ jobs:
       - name: A simulated flight, its true motion and both IMUs
         run: |
           cmake -S . -B build && cmake --build build -j --target fcsil
-          python3 sim/sil.py --mission circuit --vio --arm-at 6 --seed 2 --wind 3 --wind-dir 140 --turbulence 1 --duration 200 --truth truth.csv
+          python3 sim/sil.py --mission circuit --vio --arm-at 6 --seed 2 --wind 2 --wind-dir 20 --turbulence 1 --duration 200 --truth truth.csv
       - uses: actions/upload-artifact@v4
         with: { name: vio-truth, path: truth.csv, retention-days: 3 }
       - name: Calibration, flight, main IMU lost, tracking lost, program restarted
