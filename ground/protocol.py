@@ -15,7 +15,7 @@ controller (replies to typed commands, boot messages).
 AIRCRAFT_MESSAGES = {
     "ATT": ["t_ms", "roll", "pitch", "yaw", "roll_sp", "pitch_sp",
             "p_dps", "q_dps", "r_dps"],
-    "IMU": ["t_ms", "ax", "ay", "az", "gx", "gy", "gz", "imu_ok"],
+    "IMU": ["t_ms", "ax", "ay", "az", "gx", "gy", "gz", "imu_ok", "vib"],
     "ALT": ["t_ms", "alt", "alt_sp", "agl", "vz", "airspeed", "range_m",
             "range_valid"],
     "SEN": ["t_ms", "baro_pa", "baro_temp_c", "baro_ok", "range_ok",

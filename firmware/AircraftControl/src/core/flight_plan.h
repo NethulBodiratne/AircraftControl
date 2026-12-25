@@ -32,12 +32,14 @@ struct PlanPoint {
 };
 
 const uint8_t kPlanMax = 24;
+const float kPlanMaxNearM = 20.0f;
 const float kPlanMinAltM = 3.0f, kPlanMinRadiusM = 30.0f, kPlanMaxRadiusM = 200.0f;
 
 class FlightPlan {
  public:
-  void clear() { n_ = laps_ = 0; got_ = 0; crc_ = 0; ready_ = false; }
-  bool begin(int n, int laps);
+  void clear() { n_ = laps_ = 0; near_ = 0.0f; got_ = 0; crc_ = 0; ready_ = false; }
+  // near: m the plane may pass a point by where that makes the way shorter.
+  bool begin(int n, int laps, float near = 0.0f);
   bool set(int i, const PlanPoint& p);       // i from 1
   bool set(int i, const char* text);         // "DIST/RADIAL/ALT/SPEED/RADIUS/AMOUNT(t|s)"
   // All points here, the ground station's checksum, every point flyable.
@@ -47,6 +49,7 @@ class FlightPlan {
   uint16_t checksum() const;
   uint8_t count() const { return n_; }
   uint8_t laps() const { return laps_; }
+  float near() const { return near_; }
   uint16_t crc() const { return crc_; }
   bool ready() const { return ready_; }
   bool receiving() const { return n_ > 0 && !ready_; }
@@ -55,6 +58,7 @@ class FlightPlan {
  private:
   PlanPoint p_[kPlanMax];
   uint8_t n_ = 0, laps_ = 0;
+  float near_ = 0.0f;
   uint32_t got_ = 0;
   uint16_t crc_ = 0;
   bool ready_ = false;

@@ -5,7 +5,7 @@
 (function () {
   const FIELDS = {
     ATT: ["t_ms", "roll", "pitch", "yaw", "roll_sp", "pitch_sp", "p_dps", "q_dps", "r_dps"],
-    IMU: ["t_ms", "ax", "ay", "az", "gx", "gy", "gz", "imu_ok"],
+    IMU: ["t_ms", "ax", "ay", "az", "gx", "gy", "gz", "imu_ok", "vib"],
     ALT: ["t_ms", "alt", "alt_sp", "agl", "vz", "airspeed", "range_m", "range_valid"],
     SEN: ["t_ms", "baro_pa", "baro_temp_c", "baro_ok", "range_ok", "diff_pa", "airspeed_ok", "battery_ok", "imu_ok"],
     OUT: ["t_ms", "armed", "throttle", "ail_l", "ail_r", "elev", "rud", "us_ail_l", "us_ail_r", "us_elev", "us_rud", "us_esc"],

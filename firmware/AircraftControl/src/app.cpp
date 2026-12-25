@@ -98,6 +98,7 @@ hal::SingleServo gGearServo;  // retractable landing gear
 hal::FlightLog gLog;
 
 FcSensorFrame gFrame;
+tlm::ImuMean gMeanImu;   // gyro and accelerometer between two telemetry frames
 FcOutputs gOut;
 bool gBaroPresent = false, gRangePresent = false, gAirspeedPresent = false;
 #if FC_REDUNDANCY
@@ -837,7 +838,7 @@ void pollTelemetry() {
     case tlm::MSG_ATT: n = tlm::encodeAtt(buf, sizeof(buf), s, gFrame); break;
     case tlm::MSG_ALT: n = tlm::encodeAlt(buf, sizeof(buf), s, gFrame); break;
     case tlm::MSG_OUT: n = tlm::encodeOut(buf, sizeof(buf), s, gOut); break;
-    case tlm::MSG_IMU: n = tlm::encodeImu(buf, sizeof(buf), s, gFrame); break;
+    case tlm::MSG_IMU: { float vib; const FcSensorFrame m = gMeanImu.take(gFrame, &vib); n = tlm::encodeImu(buf, sizeof(buf), s, m, vib); break; }
     case tlm::MSG_RC: n = tlm::encodeRc(buf, sizeof(buf), s, gFrame); break;
     case tlm::MSG_SEN: n = tlm::encodeSen(buf, sizeof(buf), s, gFc.usedFrame(gFrame)); break;
     case tlm::MSG_CAL: n = tlm::encodeCal(buf, sizeof(buf), s, gFc.calStatus()); break;
@@ -1757,6 +1758,7 @@ void loop() {
   readSensors();
   updateReadyInputs();
   gFc.update(gFrame, now, gOut);
+  gMeanImu.add(gFrame);
   piService();
   if (gServoTest && !gOut.armed) runServoTest();
   else applyOutputs();

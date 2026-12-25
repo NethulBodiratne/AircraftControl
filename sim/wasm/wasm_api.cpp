@@ -18,6 +18,7 @@ namespace {
 
 fc::FlightController gFc;
 FcSensorFrame gFrame;
+tlm::ImuMean gMeanImu;
 FcOutputs gOut;
 tlm::GcsLink gLink;
 bool gConsoleArm = false;
@@ -362,6 +363,7 @@ EXPORT int fc_step(uint32_t nowUs) {
   gFrame.mission_select = gMission;
   gFrame.arm_request = gConsoleArm ? 1 : 0;
   gFc.update(gFrame, nowUs, gOut);
+  gMeanImu.add(gFrame);
   if ((gWasArmed && !gOut.armed) || gFc.armRequestSpent()) gConsoleArm = false;
   gWasArmed = gOut.armed != 0;
   return gOut.armed;
@@ -399,7 +401,7 @@ EXPORT int fc_tlm(int msg, float cpuPct) {
     case tlm::MSG_ATT: return static_cast<int>(tlm::encodeAtt(gIo, c, st, gFrame));
     case tlm::MSG_ALT: return static_cast<int>(tlm::encodeAlt(gIo, c, st, gFrame));
     case tlm::MSG_OUT: return static_cast<int>(tlm::encodeOut(gIo, c, st, gOut));
-    case tlm::MSG_IMU: return static_cast<int>(tlm::encodeImu(gIo, c, st, gFrame));
+    case tlm::MSG_IMU: { float vib; const FcSensorFrame m = gMeanImu.take(gFrame, &vib); return static_cast<int>(tlm::encodeImu(gIo, c, st, m, vib)); }
     case tlm::MSG_RC: return static_cast<int>(tlm::encodeRc(gIo, c, st, gFrame));
     case tlm::MSG_SEN: return static_cast<int>(tlm::encodeSen(gIo, c, st, gFc.usedFrame(gFrame)));
     case tlm::MSG_CAL: return static_cast<int>(tlm::encodeCal(gIo, c, st, gFc.calStatus()));
@@ -704,3 +706,68 @@ EXPORT int fc_tx() {
   gTail = (gTail + 1) % kQ;
   return n;
 }
+
+// ---- The way a flight plan is flown, for the page's map (core/plan_path.h):
+// the points and areas, then fc_way_run, then every leg in turn.
+using fc::kNoFlyMax;
+using fc::kPlanMax;
+using fc::NoFly;
+using fc::NoFlyArea;
+using fc::PathLeg;
+using fc::PathPoint;
+using fc::PathPose;
+using fc::PlanPath;
+namespace {
+PathPoint gWayP[kPlanMax];
+PlanPath gWay;
+NoFly gWayAreas;
+NoFlyArea gWayA[kNoFlyMax];
+PathPose gWayAt;
+PathLeg gWayLeg;
+int gWayN = 0;
+float gWayMargin = 0.0f, gWayFence = 0.0f, gWayUp = 1.0f;
+bool wayBlocked(void*, float n, float e, float alt) {
+  uint8_t which;
+  if (gWayAreas.ready() && gWayAreas.nearest(n, e, alt, &which) < gWayMargin + 2.0f) return true;
+  return gWayFence > 0.0f && n * n + e * e + (alt - gWayUp) * (alt - gWayUp) > (gWayFence - 5.0f) * (gWayFence - 5.0f);
+}
+}  // namespace
+EXPORT float fc_way_radius(float v, float wind) { return PlanPath::turnRadius(v, wind); }
+EXPORT void fc_way_point(int i, float n, float e, float alt, float circle, float R) {
+  if (i < 0 || i >= kPlanMax) return;
+  const PathPoint p = {n, e, alt, circle, R};
+  gWayP[i] = p;
+}
+EXPORT void fc_way_area(int i, float n1, float e1, float n2, float e2, float r, float top) {
+  if (i < 0 || i >= kNoFlyMax) return;
+  const NoFlyArea a = {n1, e1, n2, e2, r, top};
+  gWayA[i] = a;
+}
+EXPORT void fc_way_run(int n, int laps, float near, int areas, float margin, float fence, float up) {
+  gWayN = n;
+  gWayMargin = margin;
+  gWayFence = fence;
+  gWayUp = up;
+  gWayAreas.clear();
+  if (areas > 0 && gWayAreas.begin(areas)) {
+    for (int i = 0; i < areas; ++i) gWayAreas.set(i + 1, gWayA[i]);
+    gWayAreas.commit(gWayAreas.checksum());
+  }
+  gWay.begin(gWayP, static_cast<uint8_t>(n), static_cast<uint8_t>(laps), near, wayBlocked, nullptr);
+  while (!gWay.step()) {}
+  gWayAt = gWay.first();
+}
+// The leg to point i (from 0) in round lap, after the one before it: its length.
+EXPORT float fc_way_leg(int lap, int i) {
+  const int from = i ? i - 1 : gWayN - 1;
+  if (gWayP[from].circle != 0.0f) gWayAt = gWay.leaving(static_cast<uint8_t>(from));
+  if (!gWay.leg(gWayAt, static_cast<uint8_t>(lap), static_cast<uint8_t>(i), &gWayLeg)) return 0.0f;
+  gWayAt = gWayLeg.at(gWayLeg.length(), nullptr);
+  return gWayLeg.length();
+}
+EXPORT float fc_way_at(float s, int what) {
+  const PathPose p = gWayLeg.at(s, nullptr);
+  return what ? p.e : p.n;
+}
+EXPORT float fc_way_miss(int i) { return gWay.inside(static_cast<uint8_t>(i)) ? gWay.miss(1, static_cast<uint8_t>(i)) : 0.0f; }
+EXPORT int fc_way_blocked() { return static_cast<int>(gWay.blockedLegs()); }

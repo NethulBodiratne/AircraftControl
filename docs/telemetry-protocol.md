@@ -84,7 +84,7 @@ Angles are in degrees with the aerospace sign conventions from
 | Type | Fields |
 |---|---|
 | `ATT` | t_ms, roll, pitch, yaw, roll_sp, pitch_sp, p_dps, q_dps, r_dps |
-| `IMU` | t_ms, ax, ay, az (m/s², specific force, body FRD), gx, gy, gz (rad/s), imu_ok |
+| `IMU` | t_ms, ax, ay, az (m/s², specific force, body FRD), gx, gy, gz (rad/s), imu_ok, vib (m/s² rms, vertical). The six readings are means over all control cycles since the last frame, `vib` is what the mean took out: the motor's vibration |
 | `ALT` | t_ms, alt, alt_sp, agl (m), vz (m/s, up +), airspeed (m/s, −1 = no sensor), range_m, range_valid |
 | `SEN` | t_ms, baro_pa, baro_temp_c, baro_ok, range_ok, diff_pa, airspeed_ok, battery_ok, imu_ok — the readings the controller actually used (after the redundancy layer: e.g. diff_pa from the two barometers when as_src = 1) |
 | `OUT` | t_ms, armed, throttle (0..1), ail_l, ail_r, elev, rud (deg), us_ail_l, us_ail_r, us_elev, us_rud, us_esc |

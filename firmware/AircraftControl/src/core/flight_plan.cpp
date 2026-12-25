@@ -35,11 +35,12 @@ float planGround(float slant, float alt, float antennaUp) {
   return d < 0.0f ? -1.0f : sqrtf(d);
 }
 
-bool FlightPlan::begin(int n, int laps) {
-  if (n < 1 || n > kPlanMax || laps < 1 || laps > 20) return false;
+bool FlightPlan::begin(int n, int laps, float near) {
+  if (n < 1 || n > kPlanMax || laps < 1 || laps > 20 || !inside(near, 0.0f, kPlanMaxNearM)) return false;
   clear();
   n_ = static_cast<uint8_t>(n);
   laps_ = static_cast<uint8_t>(laps);
+  near_ = near;
   return true;
 }
 
@@ -78,6 +79,7 @@ uint16_t FlightPlan::checksum() const {
   const auto add = [&c](int32_t v) { c = planCrc(c, v); };
   add(n_);
   add(laps_);
+  if (near_ > 0.0f) add(planTenths(near_));
   for (uint8_t i = 0; i < n_; ++i) {
     const PlanPoint& p = p_[i];
     add(planTenths(p.dist));

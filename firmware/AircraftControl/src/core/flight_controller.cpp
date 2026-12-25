@@ -621,6 +621,7 @@ void FlightController::update(const FcSensorFrame& raw, uint32_t nowUs,
   checkCrash(s);
 #if FC_NAV
   runNoFly();
+  if (path_.working()) path_.step();   // (a third of a millisecond)
 #endif
   applyAvoidance();
 
@@ -3840,9 +3841,53 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
   }
 }
 
+namespace {
+const float kEaseRollRate = 1.05f;   // rad/s, 60 deg/s
+const float kEasePitchRate = 0.35f;  // rad/s, 20 deg/s
+const float kEaseVzRate = 2.0f;      // m/s2
+const float kEaseAglM = 2.0f;        // m, lower down on the approach every setpoint counts at once
+}  // namespace
+
 // ---------------------------------------------------------------------------
 // Control loops
 // ---------------------------------------------------------------------------
+
+// The way to go is right behind the plane: both ways round are as good, and
+// noise alone would change the choice from cycle to cycle. Once chosen, the
+// side is kept until the plane has come round to within 150 deg.
+float FlightController::turnError(float err) {
+  if (absf(err) < 2.6f) {
+    turnSide_ = 0;
+    return err;
+  }
+  if (turnSide_ == 0) turnSide_ = err < 0.0f ? -1 : 1;
+  return err * static_cast<float>(turnSide_) < 0.0f ? err + 2.0f * kPi * static_cast<float>(turnSide_) : err;
+}
+
+// Flying by itself with nothing urgent: a new bank, climb rate or nose
+// attitude asked for in one step (the next point of a plan, the start of the
+// descent) is followed at a rate, not as a jerk. Not close to the ground, and
+// not when quick is what counts.
+bool FlightController::easeSetpoints() const {
+  if (!airborne_ || manual_ || avoidKind_ || lowEnergy_ || glideForced_ || (faults_ & (FC_FAULT_UPSET | FC_FAULT_MOTOR))) return false;
+  switch (phase_) {
+    case FC_PHASE_CLIMB:
+    case FC_PHASE_CRUISE:
+    case FC_PHASE_ORBIT:
+    case FC_PHASE_TUNE:
+    case FC_PHASE_LINK_RECOVER:
+    case FC_PHASE_SEARCH:
+#if FC_NAV
+    case FC_PHASE_PLAN:
+#endif
+      return true;
+    case FC_PHASE_APPROACH:
+      return (aglFromRange_ ? agl_ : alt_.altitude()) > kEaseAglM;
+    default:
+      return false;
+  }
+}
+
 void FlightController::runControllers(const FcSensorFrame& s, float dt,
                                       Efforts& e) {
   (void)s;
@@ -3879,7 +3924,7 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
 
   // ---- Lateral: heading -> bank -> aileron ----
   if (useHeading_) {
-    const float err = wrapPi(hdgSp_ - att_.yaw());
+    const float err = turnError(wrapPi(hdgSp_ - att_.yaw()));
     rollSp_ = clampf(p_.hdg_kp * err, -p_.orbit_bank_deg * kDegToRad,
                      p_.orbit_bank_deg * kDegToRad);
   }
@@ -3891,14 +3936,16 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
                      (phase_ == FC_PHASE_FLARE || phase_ == FC_PHASE_EMERGENCY_LAND) && alt_.altitude() < 3.0f;
   const float rollLim = (rough ? 5.0f : lowEnergy_ ? 10.0f : p_.roll_max_deg) * kDegToRad;
   rollSp_ = clampf(rollSp_, -rollLim, rollLim);
-  // Twice the gain in the flare: at 8 m/s the ailerons have under half the
+  const bool ease = easeSetpoints();
+  rollCmd_ = ease && easing_ ? slew(rollCmd_, rollSp_, kEaseRollRate * dt) : rollSp_;
+  // More gain in the flare: at 8 m/s the ailerons have under half the
   // effect they have at cruise speed, and a gust near the ground let a wing
   // drop 14 deg with most of their travel unused.
-  const float rollK = phase_ == FC_PHASE_FLARE || precise_ ? 2.0f : 1.0f;
+  const float rollK = phase_ == FC_PHASE_FLARE || precise_ ? 1.2f : 1.0f;
   const PidGains rollG = {rollK * p_.roll_kp, p_.roll_ki, rollK * p_.roll_kd, 0.3f, -1.0f,
                           1.0f};
   const bool onGround = !airborne_;
-  e.roll = rollPid_.update(rollG, rollSp_ - roll, p, dt, 0.0f, !onGround);
+  e.roll = rollPid_.update(rollG, rollCmd_ - roll, p, dt, 0.0f, !onGround);
 
   // ---- Longitudinal: altitude -> climb rate -> pitch -> elevator ----
   const float alt = alt_.altitude();
@@ -3910,6 +3957,7 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
     vzSp_ = clampf(p_.alt_kp * (altSp_ - alt), -p_.sink_max_mps, climbMax);
   }
   float pitchSp = pitchSp_;
+  vzCmd_ = ease && easing_ && useVz_ ? slew(vzCmd_, vzSp_, kEaseVzRate * dt) : vzSp_;
   if (useVz_ && powerForSink_) {
     // Small pitch trim on top of the fixed descent attitude, throttle does
     // the real work (see APPROACH).
@@ -3927,11 +3975,13 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
     const float cr = cosf(roll);
     const float turnPitch = (cr > 0.5f) ? (1.0f / cr - 1.0f) * 0.15f : 0.15f;
     // Four times the gain in the flare: the last metre needs a quick answer.
-    const float vzKp = phase_ == FC_PHASE_FLARE ? (precise_ ? 3.0f : 4.0f) * p_.vz_kp : precise_ ? 2.0f * p_.vz_kp : p_.vz_kp;
+    // (On the glide path higher up that gain only made the nose nod at 2 Hz.)
+    const float low = clampf((3.0f - (aglFromRange_ ? agl_ : alt)) / 1.5f, 0.0f, 1.0f);
+    const float vzKp = phase_ == FC_PHASE_FLARE ? (precise_ ? 3.0f : 4.0f) * p_.vz_kp : precise_ ? (1.2f + 0.8f * low) * p_.vz_kp : p_.vz_kp;
     const PidGains vzG = {vzKp, p_.vz_ki, 0.0f, 0.2f, pitchMinLim_ - 0.1f,
                           pitchMaxLim_ + 0.1f};
     pitchSp = p_.pitch_trim_deg * kDegToRad + turnPitch +
-              vzPid_.update(vzG, vzSp_ - vz, 0.0f, dt);
+              vzPid_.update(vzG, vzCmd_ - vz, 0.0f, dt);
     // Stall protection when airspeed is known: below V2 (1.2 x stall
     // speed) the nose is lowered in proportion to the speed missing.
     // In a hand-flown bank the wing stalls sooner (stall speed x
@@ -3955,6 +4005,9 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
   }
 #endif
   pitchSp = clampf(pitchSp, pitchMinLim_, pitchMaxLim_);
+  if (ease && easing_) pitchSp = slew(pitchCmd_, pitchSp, kEasePitchRate * dt);
+  pitchCmd_ = pitchSp;
+  easing_ = ease;
   pitchSp_ = pitchSp;
   // Pitch rate needed to stay level in a coordinated turn.
   const float qTurn = kGravity / vForTurn * sinf(roll) * tanf(clampf(
@@ -3968,7 +4021,7 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
 #else
   const float pk = 1.0f, pki = 1.0f;   // (no landing by position there)
 #endif
-  const PidGains pitchG = {pk * p_.pitch_kp, pki * p_.pitch_ki, pk * p_.pitch_kd, 0.3f, -1.0f,
+  const PidGains pitchG = {pk * p_.pitch_kp, pki * p_.pitch_ki, (precise_ ? 1.6f : 1.0f) * pk * p_.pitch_kd, 0.3f, -1.0f,
                            1.0f};
   const bool pitchIntegrate =
       airborne_ || (phase_ == FC_PHASE_TAKEOFF_ROLL && rotated_);
@@ -4147,7 +4200,7 @@ void FlightController::fillStatus(const FcSensorFrame& s, float dtMs) {
   st_.roll_deg = att_.roll() * kRadToDeg;
   st_.pitch_deg = att_.pitch() * kRadToDeg;
   st_.yaw_deg = att_.yaw() * kRadToDeg;
-  st_.roll_sp_deg = rollSp_ * kRadToDeg;
+  st_.roll_sp_deg = rollCmd_ * kRadToDeg;
   st_.pitch_sp_deg = pitchSp_ * kRadToDeg;
   st_.altitude_m = alt_.altitude();
   st_.altitude_sp_m = altSp_;

@@ -9,8 +9,10 @@ const PLAN_WHY = ["", "complete", "the ground station was not found", "position 
 
 function planLimits() {
   const v = (k, d) => { const x = paramValue(k); return x == null ? d : x; }, D = FlightPlan.LIMITS;
-  return { maxAlt: v("max_alt_m", D.maxAlt), up: v("anchor_up_m", D.up), reach: v("ftm_reach_m", D.reach), flightS: v("max_flight_s", D.flightS), fence: v("fence_range_m", 0) };
+  return { maxAlt: v("max_alt_m", D.maxAlt), up: v("anchor_up_m", D.up), reach: v("ftm_reach_m", D.reach), flightS: v("max_flight_s", D.flightS), fence: v("fence_range_m", 0), areas: areasGet(), margin: areaMargin() };
 }
+// The page finds the way with the flight code's own path finder.
+if (window.BrowserSim && window.FC_WASM_B64) BrowserSim.core().then((x) => { FlightPlan.useCore(x); if ($("#plan-tag")) renderPlan(); }).catch(() => { /* straight lines then */ });
 function planGet() {
   if (!PLN.plan) { const d = load("plan", null); try { PLN.plan = FlightPlan.read(d.plan); PLN.name = d.name || ""; } catch (e) { PLN.plan = FlightPlan.blank(); } }
   return PLN.plan;
@@ -93,11 +95,13 @@ function buildPlan() {
       <div id="plan-checks"></div></div>
     <div class="card"><h3>Points</h3>
       <div class="row"><span class="muted">Angle</span><select id="plan-to"><option value="0">Radial from the dongle</option><option value="1">Bearing to the dongle</option></select>
-        <span class="muted">Rounds</span><input type="number" id="plan-laps" min="1" max="20" step="1" style="width:64px"></div>
+        <span class="muted">Rounds</span><input type="number" id="plan-laps" min="1" max="20" step="1" style="width:64px">
+        <span class="muted">Pass within</span><input type="number" id="plan-near" min="0" max="20" step="1" style="width:64px" title="0: straight over every point. More: the plane may pass a point this far off where that makes the way shorter."><span class="muted">m</span></div>
       <div style="overflow-x:auto"><table class="t plantable" id="plan-table"></table></div>
       <div class="row" style="margin-top:8px"><button id="plan-add">Add point</button><button id="plan-clear" class="small">Clear all</button></div>
       <p class="note">Distance: straight line to the dongle. Angle: magnetic, 0° north, 90° east. Height: above the take-off ground, from the barometer; the rangefinder takes over in the last metre or so above the ground.</p>
-      <p class="note">The plane takes off, finds the dongle, flies the points and lands. If it does not find the dongle within the search time it lands without flying the plan. It climbs at once and comes down along the leg, and cuts corners between points it only passes.</p></div>
+      <p class="note">The plane takes off, finds the dongle, flies the points and lands. If it does not find the dongle within the search time it lands without flying the plan. It climbs at once and comes down along the leg.</p>
+      <p class="note">The line on the map is the way it flies: the shortest one through all points. It cannot turn on the spot, so round a sharp corner it swings a little wide on both sides. “Pass within” lets it pass that far beside a point, which shortens sharp corners. The first and last point are always flown over.</p></div>
     <div class="card"><h3>Map <span class="tag" id="plan-len">—</span></h3><div class="row" style="margin-bottom:8px"><span class="muted">Draw</span><span class="seg"><button id="draw-points">Points</button><button id="draw-areas">No-fly areas</button></span></div><div style="position:relative;height:460px"><canvas class="fill" id="plan-map"></canvas></div>
       <p class="note" id="plan-maphelp"></p></div>
     <div class="card span-all"><h3>No-fly areas <span class="tag" id="nofly-tag">—</span></h3>
@@ -117,6 +121,7 @@ function buildPlan() {
   $("#plan-send").onclick = planSend;
   $("#plan-to").onchange = (e) => { FlightPlan.setTo(planGet(), e.target.value === "1"); planChanged(); };
   $("#plan-laps").onchange = (e) => { planGet().laps = Math.max(1, Math.min(20, Math.round(+e.target.value) || 1)); planChanged(); };
+  $("#plan-near").onchange = (e) => { planGet().near = Math.max(0, Math.min(FlightPlan.NEAR, +e.target.value || 0)); planChanged(); };
   $("#plan-add").onclick = () => { const p = planGet(), l = p.pts[p.pts.length - 1]; planAdd(l ? { ...l, a: FlightPlan.wrap(l.a + 60) } : FlightPlan.point(60, p.to ? 180 : 0, 10)); };
   $("#plan-clear").onclick = () => { planGet().pts = []; PLN.sel = -1; planChanged(); };
   const tb = $("#plan-table");
@@ -160,13 +165,14 @@ function renderPlan() {
   put(tag, "textContent", st[0]); put(tag, "className", "tag " + st[1]);
   if (document.activeElement !== $("#plan-name")) put($("#plan-name"), "value", PLN.name);
   put($("#plan-to"), "value", plan.to ? "1" : "0"); if (document.activeElement !== $("#plan-laps")) put($("#plan-laps"), "value", String(plan.laps));
+  if (document.activeElement !== $("#plan-near")) put($("#plan-near"), "value", String(plan.near || 0));
   const names = Object.keys(planSaved()).sort(); setText("plan-list", `<option value="">Saved plans (${names.length})</option>` + names.map((n) => `<option>${esc(n)}</option>`).join(""));
   const li = (x, cls) => x.map((t) => `<li class="${cls}">${esc(t)}</li>`).join("");
   const tooLong = c.path && !c.errors.length && c.path.total > L.flightS, want = tooLong ? Math.ceil((c.path.total + 30) / 30) * 30 : 0;
   setText("plan-checks", (c.errors.length || c.warnings.length ? `<ul class="faultlist" style="margin-top:8px">${li(c.errors, "crit")}${li(c.warnings, "warn")}</ul>` : `<p class="note ${none ? "" : "ok"}">${none ? "No points: only the no-fly areas are sent. They count for every mission." : "Ready to send."}</p>`) +
     (tooLong && want <= 1800 ? `<button class="small" id="plan-time">Raise the flight-time limit to ${FlightPlan.clock(want)}</button>` : ""));
   const tm = $("#plan-time"); if (tm) tm.onclick = () => { sendCmd("set max_flight_s " + want); setTimeout(() => sendCmd("save"), 300); setTimeout(() => sendCmd("get max_flight_s"), 600); };
-  setText("plan-len", c.path && plan.pts.length ? `${fmt(c.path.m, 0)} m between the points, about ${FlightPlan.clock(c.path.total)} in all` : "—");
+  setText("plan-len", c.path && plan.pts.length ? `${fmt(c.path.m, 0)} m along the path, about ${FlightPlan.clock(c.path.total)} in all` : "—");
   put($("#plan-send"), "disabled", !!c.errors.length || !!(PLN.send && !PLN.send.done));
   for (const k of ["points", "areas"]) $("#draw-" + k).classList.toggle("on", PLN.draw === k);
   setText("plan-maphelp", (PLN.draw === "areas" ? "Click for a tree, drag for a row of trees or a house; drag an area to move it. " : "Click to add a point, drag a point to move it. ") + "The dongle is in the middle, magnetic north up.");
@@ -211,8 +217,10 @@ function planDraw(ctx, X, Y, sc, on, oe, compact) {
   const P = plan.pts.map((p) => { const c = FlightPlan.xy(plan, p, L); return [c[0] + on, c[1] + oe]; });
   ctx.save(); ctx.strokeStyle = COLORS.a; ctx.lineWidth = 2; ctx.lineJoin = "round"; ctx.beginPath();
   const one = { ...plan, laps: Math.min(plan.laps, 2) };
-  for (const g of FlightPlan.path(one, L).legs) { if (g.lap > 1) break; ctx.moveTo(X(g.a[1] + oe), Y(g.a[0] + on)); ctx.lineTo(X(g.b[1] + oe), Y(g.b[0] + on)); }
+  const legs = FlightPlan.path(one, L).legs, straight = (g) => { ctx.moveTo(X(g.a[1] + oe), Y(g.a[0] + on)); ctx.lineTo(X(g.b[1] + oe), Y(g.b[0] + on)); };
+  for (const g of legs) if (g.pts) g.pts.forEach((q, k) => (k ? ctx.lineTo(X(q[1] + oe), Y(q[0] + on)) : ctx.moveTo(X(q[1] + oe), Y(q[0] + on)))); else straight(g);
   ctx.stroke();
+  if (!compact) { ctx.globalAlpha = 0.45; ctx.lineWidth = 1; ctx.setLineDash([3, 4]); ctx.beginPath(); legs.filter((g) => g.pts).forEach(straight); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1; ctx.lineWidth = 2; }
   plan.pts.forEach((p, i) => {
     const x = X(P[i][1]), y = Y(P[i][0]);
     if (p.r) { const R = Math.abs(p.r) * sc; ctx.beginPath(); ctx.arc(x, y, R, 0, 7); ctx.stroke(); const s = p.r > 0 ? 1 : -1; ctx.fillStyle = COLORS.a; ctx.beginPath(); ctx.moveTo(x + s * 6, y - R); ctx.lineTo(x - s * 4, y - R - 5); ctx.lineTo(x - s * 4, y - R + 5); ctx.fill(); }

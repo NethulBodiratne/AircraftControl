@@ -231,6 +231,19 @@ function airspeedAvailable() {
 // ===========================================================================
 // Incoming data
 // ===========================================================================
+// When a frame was sent, on this page's clock. The plane's own clock gives the
+// spacing; frames arrive up to 20-100 ms late, so placing them by their arrival
+// makes a smooth curve ragged. The offset between the clocks is the smallest
+// delay seen, let up slowly (50 ms a second) as the two drift.
+const PCLK = { off: null, t: 0 };
+function planeTime(ms, lastMs, t) {
+  if (S.demo && sim && sim.opts.timeScale !== 1) return t - (lastMs - ms) / 1000 / sim.opts.timeScale;   // the simulator runs faster or slower than this clock
+  const o = t - lastMs / 1000;
+  if (PCLK.off == null || Math.abs(o - PCLK.off) > 0.5) PCLK.off = o;
+  else PCLK.off = Math.min(o, PCLK.off + 0.05 * Math.max(0, t - PCLK.t));
+  PCLK.t = t;
+  return ms / 1000 + PCLK.off;
+}
 function onState(st) {
   rwyFeed(st);
   { const y = st.msgs && st.msgs.SYS; if (y) flightsUpdate(!!y.armed); }
@@ -252,14 +265,14 @@ function onState(st) {
       if (!fresh.length) return [];
       const lastMs = fresh[fresh.length - 1].t_ms;
       S.lastT[k] = lastMs;
-      return fresh.map((f) => [f, num(f.t_ms) && num(lastMs) ? t - (lastMs - f.t_ms) / 1000 : t]);
+      return fresh.map((f) => [f, num(f.t_ms) && num(lastMs) ? planeTime(f.t_ms, lastMs, t) : t]);
     }
     if (st.recent) return [];  // nothing new of this type
     return m[k] && m[k].t_ms !== S.lastT[k] && (S.lastT[k] = m[k].t_ms, true) ? [[m[k], t]] : [];
   };
   for (const [a, ft] of frames("ATT"))
     for (const k of ["roll", "pitch", "yaw", "roll_sp", "pitch_sp", "p_dps", "q_dps", "r_dps"]) pushH(k, a[k], ft);
-  for (const [a, ft] of frames("IMU")) for (const k of ["ax", "ay", "az", "gx", "gy", "gz"]) pushH(k, a[k], ft);
+  for (const [a, ft] of frames("IMU")) for (const k of ["ax", "ay", "az", "gx", "gy", "gz", "vib"]) pushH(k, a[k], ft);
   for (const [a, ft] of frames("ALT")) {
     for (const k of ["alt", "alt_sp", "agl", "vz"]) pushH(k, a[k], ft);
     if (a.airspeed >= 0) pushH("airspeed", a.airspeed, ft);
@@ -613,7 +626,7 @@ function drawChart(el, def) {
     const y = Math.round(Y(v)) + 0.5;
     ctx.globalAlpha = Math.abs(v) < step * 1e-6 ? 1 : 0.6;
     ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(w - R, y); ctx.stroke(); ctx.globalAlpha = 1;
-    ctx.textAlign = "right"; ctx.fillText(+v.toPrecision(6) + "", L - 5, y + 4);
+    ctx.textAlign = "right"; ctx.fillText(Math.abs(v) < step * 1e-6 ? "0" : +v.toPrecision(6) + "", L - 5, y + 4);
   }
   ctx.textAlign = "center"; ctx.globalAlpha = 0.35;
   for (let s = 5; s < win; s += 5) { const x = Math.round(X(t0 + s)) + 0.5; ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, T + ph); ctx.stroke(); }
@@ -630,7 +643,7 @@ function drawChart(el, def) {
   ctx.textAlign = "left"; ctx.font = "12px " + cssVar("--sans");
   for (const [k, label, col, dash] of def.s) {
     const data = H[k] || NO_DATA;
-    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.setLineDash(dash ? [5, 4] : []);
+    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.lineJoin = "round"; ctx.setLineDash(dash ? [5, 4] : []);
     ctx.beginPath(); let started = false, prev = null;
     for (let i = data.from(t0); i < data.length; i++) {
       const t = data.t(i), v = data.v(i);
@@ -1144,7 +1157,7 @@ function renderDev() {
         ["x (forward)", "y (right wing)", "z (down)"].map((n, i) => {
           const a = imu ? imu[["ax", "ay", "az"][i]] : NaN, g = imu ? imu[["gx", "gy", "gz"][i]] : NaN;
           return `<tr><td>${n}</td><td class="num">${fmt(a, 2)}</td><td class="num">${fmt(g, 3)}</td><td class="num">${fmt(g * 57.2958, 1)}</td></tr>`;
-        }).join("") + `<tr><td>|a| magnitude</td><td class="num">${fmt(mag, 2)}</td><td colspan="2" class="muted">${num(mag) ? (mag / 9.81).toFixed(2) + " g" : ""}</td></tr>`);
+        }).join("") + `<tr><td>|a| magnitude</td><td class="num">${fmt(mag, 2)}</td><td colspan="2" class="muted">${num(mag) ? (mag / 9.81).toFixed(2) + " g" : ""}</td></tr><tr><td>Vibration</td><td class="num">${fmt(imu && imu.vib, 2)}</td><td colspan="2" class="muted">m/s² rms, warning above 4</td></tr>`);
       break;
     }
     case "altitude":

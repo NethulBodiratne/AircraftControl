@@ -24,9 +24,20 @@ Up to 24 points, the list flown 1 to 20 times.
   flights. After the climb the plane searches (`ftm_acquire_s`), at the height of
   the first point if that is above `target_alt_m`. **Not found: it lands without
   flying the plan.**
-* On the line between two points; corners between points it only passes are cut
-  by as much as the turn needs (up to 40 m before the point). The last point and
-  one before a circle are flown over.
+* **The shortest way through all the points** (`core/plan_path.cpp`). The plane
+  cannot turn on the spot, so between two points the shortest way is a turn, a
+  straight line and a turn (or three turns); in which direction to pass each point
+  is chosen so that the whole plan comes out shortest. Round a sharp corner it
+  swings wide on both sides: about 8 m at 90 deg, 14 m at 120 deg. The turns are
+  planned for 28 deg of bank with half the wind added to the speed (radius 28 m in
+  still air, 40 m at 3-4 m/s), so in wind the way is longer than the map shows.
+* **Pass within** (0-20 m, 0 to start with): the path may pass a point that far
+  inside its corner where that is shorter. The first and last point are flown over.
+* **A swing that would lead into a no-fly area or within 5 m of the geofence**: the
+  plane turns inside that corner instead, up to 40 m before the point. The page
+  says which point and by how much it is missed. Where the legs are too short even
+  for that, the page says so and the plane goes round the area.
+* More than 12 m beside the path (gust, going round an area): a new path from there.
 * Up at once, down along the leg. More throttle while climbing.
 * After a circle it goes on round, at most one turn, until it points to the next one.
 * Then the usual landing on the runway it took off from, first down to the circling height.
@@ -46,8 +57,8 @@ ranging; arming is refused without them, or without a plan.
 
 ## Loading
 
-`plan new N ROUNDS`, `plan I DIST/RADIAL/ALT/SPEED/RADIUS/AMOUNT(t|s)` for each
-point, `plan ok CHECKSUM` (CRC-16 over all numbers). The plane takes a plan only
+`plan new N ROUNDS` or `plan new N ROUNDS/NEAR`, `plan I DIST/RADIAL/ALT/SPEED/RADIUS/AMOUNT(t|s)` for each
+point, `plan ok CHECKSUM` (CRC-16 over all numbers; NEAR counts only if it is not 0). The plane takes a plan only
 whole, with the right checksum, within its own limits, and disarmed. It keeps it
 until it is switched off. The page sends it step by step, each after the plane
 has shown the one before (telemetry `FPL`), and selects mission 6.
@@ -66,6 +77,8 @@ buildings you have not drawn** as no-fly areas ([no-fly.md](no-fly.md)).
 ## Results (simulators)
 
 JSBSim, dongle 0-60 m from the runway, wind up to 3 m/s, 24 flights of four points or
-circles: all flown and landed. Points passed within 0-25 m (corners cut), heights
-within 5 m, circles held within a metre or two. `tests/test_plan.js`, regression
+circles: all flown and landed, circles held within a metre or two. A zigzag of eight
+points with turns of 78-174 deg in the browser simulator, 10 flights: points passed at 2.6 m
+on average, 9 m at most (0-30 m, 13 m on average, when corners were cut), for 12 % more way
+in still air and up to 30 % in 3 m/s of wind. What is left is mostly the navigation's own error. `tests/test_plan.js`, regression
 scenarios `plan_*`.

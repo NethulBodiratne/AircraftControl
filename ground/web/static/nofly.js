@@ -31,6 +31,7 @@
       const cross = new Set();
       for (const g of P) {
         const to = plan.pts[g.i], from = plan.pts[(g.i + plan.pts.length - 1) % plan.pts.length]; if (above(a, Math.min(to.h, from.h))) continue;
+        if (g.pts) { if (g.pts.some((q) => edge(a, q[0], q[1]) < margin)) cross.add(g.i + 1); continue; }
         for (let s = 0; s <= g.len; s += 2) if (edge(a, g.a[0] + (g.b[0] - g.a[0]) * s / g.len, g.a[1] + (g.b[1] - g.a[1]) * s / g.len) < margin) { cross.add(g.i + 1); break; }
       }
       plan.pts.forEach((p, i) => { if (!p.r || above(a, p.h)) return; const c = at(p); for (let q = 0; q < 72; q++) if (edge(a, c[0] + Math.abs(p.r) * Math.cos(q * Math.PI / 36), c[1] + Math.abs(p.r) * Math.sin(q * Math.PI / 36)) < margin) { cross.add(i + 1); break; } });

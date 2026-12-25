@@ -19,7 +19,7 @@ function seedRandom(n) { let a = n * 7919; Math.random = () => { a = (a + 0x6D2B
 let fails = 0;
 const check = (c, what) => { if (!c) { fails++; console.log("  FAIL", what); } else if (process.env.VERBOSE) console.log("  ok  ", what); };
 const P = FlightPlan, near = (a, b, e = 0.01) => Math.abs(a - b) < e;
-const plan = (pts, laps = 1, to = false) => ({ to, laps, pts: pts.map(([d, a, h, x]) => ({ ...P.point(d, a, h), ...x })) });
+const plan = (pts, laps = 1, to = false, near = 0) => ({ to, laps, near, pts: pts.map(([d, a, h, x]) => ({ ...P.point(d, a, h), ...x })) });
 
 async function start(seed, o = {}) {
   seedRandom(seed); page.last = {}; W.prev = {}; const r = { crash: null, evts: [], lines: [], alerts: {}, track: [] };
@@ -36,10 +36,12 @@ async function fly(p, seed, o = {}) {
   r.sim.rx("mission 6\n"); r.run(0.5); r.sim.rx("arm yes\n"); r.run(20); if (o.air) o.air(r);
   r.run(330, () => !page.last.SYS.armed); r.plan = p; r.end = page.last.FPL; return r;
 }
+const zigzag = () => plan([[40, -60], [40, 40], [-60, 60], [60, 75], [60, -20], [-40, 20], [-50, -70], [-20, 70]].map(([n, e]) => { const q = P.fromXY({ to: false }, n, e, 15); return [q.d, q.a, 15]; }));
 // How near the plane came to each point (or its circle), m, and its height there.
 const passes = (r) => r.plan.pts.map((p) => { const c = P.xy(r.plan, p); let b = [1e9, 0]; for (const t of r.track) { const d = Math.abs(Math.hypot(t[0] - c[0], t[1] - c[1]) - Math.abs(p.r)); if (d < b[0]) b = [d, t[2] - p.h]; } return b; });
 
 (async () => {
+  P.useCore(await BrowserSim.core());
   // ---- numbers
   { const p = plan([[100, 90, 21]]), [n, e] = P.xy(p, p.pts[0]); check(near(n, 0) && near(e, Math.sqrt(100 * 100 - 400)), "100 m on radial 090 at 21 m lies 98 m east"); }
   { const p = plan([[80, 30, 10], [60, 200, 12]]), before = p.pts.map((q) => P.xy(p, q)), sum = P.checksum(p); P.setTo(p, true);
@@ -52,6 +54,15 @@ const passes = (r) => r.plan.pts.map((p) => { const c = P.xy(r.plan, p); let b =
   check(errs([[130, 0, 10]]).warnings.some((w) => /camera/.test(w)) && errs([[60, 0, 10], [60, 180, 10]]).warnings.some((w) => /over the ground station/.test(w)) && errs([[110, 0, 10], [110, 120, 10], [110, 240, 10]], 9).warnings.some((w) => /flight-time/.test(w)), "far points, legs over the ground station and long plans are pointed out");
   check(JSON.stringify(P.read(JSON.parse(JSON.stringify(plan([[80, 5, 10, { r: -50, amt: 2 }]], 3))))) === JSON.stringify(plan([[80, 5, 10, { r: -50, amt: 2 }]], 3)), "saved and loaded: the same plan");
 
+  { const p = { ...plan([[80, 5, 10], [60, 100, 10]]), near: 5 }; check(P.commands(p).first === "plan new 2 1/5" && P.checksum(p) !== P.checksum({ ...p, near: 0 }) && P.read(JSON.parse(JSON.stringify(p))).near === 5 && P.check({ ...p, near: 25 }).errors.length === 1, "pass within: sent, saved, in the checksum, at most 20 m"); }
+
+  // ---- the way through the points, as the page draws it
+  { const zig = zigzag(), line = P.path(zig).legs.reduce((s, g) => s + g.line, 0), len = (near) => P.path({ ...zig, near }).legs.reduce((s, g) => s + g.len, 0);
+    check(len(0) > line && len(0) < 1.14 * line && len(5) < 0.95 * len(0) && len(10) < len(5), `shortest way through a zigzag of ${line.toFixed(0)} m: ${len(0).toFixed(0)} m, within 5 m ${len(5).toFixed(0)} m`);
+    const g = P.path(zig).legs, c = zig.pts.map((q) => P.xy(zig, q)); check(g.every((l) => Math.hypot(l.pts[0][0] - c[l.i - 1][0], l.pts[0][1] - c[l.i - 1][1]) < 1 && Math.hypot(l.pts[l.pts.length - 1][0] - c[l.i][0], l.pts[l.pts.length - 1][1] - c[l.i][1]) < 1), "it goes through every point"); }
+  { const sq = plan([[70, 45, 15], [90, 110, 20], [80, 200, 12], [60, 300, 15]]), areas = [{ n1: -55, e1: 80, n2: -55, e2: 80, r: 4, top: 0 }], w = P.check(sq, { ...P.LIMITS, areas, margin: 8 });
+    check(w.path.inside.length === 1 && w.path.inside[0][0] === 1 && w.warnings.some((x) => /turns inside the corner/.test(x)) && !P.check(sq).path.inside.length, "a swing into a no-fly area: turned inside of, and said so"); }
+
   // ---- the plane takes only a whole, right plan, and only on the ground
   { const r = await start(1), p = plan([[70.5, 359.9, 15.5, { r: -47.5, amt: 1.5 }], [90, 110, 20, { spd: 2 }], [80, 200, 12, { spd: 0, r: 60, amt: 45, unit: "s" }]], 2), c = P.commands(p), st = () => { r.run(1.5); return page.last.FPL ? page.last.FPL.st : 0; };
     r.sim.rx(c.first + "\n"); r.sim.rx(c.points[0] + "\n"); r.sim.rx(c.points[2] + "\n"); r.sim.rx(c.last + "\n"); check(st() === 1 && r.lines.some((l) => /missing/.test(l)), "a point missing: not accepted");
@@ -62,11 +73,11 @@ const passes = (r) => r.plan.pts.map((p) => { const c = P.xy(r.plan, p); let b =
 
   // ---- flown
   const square = plan([[70, 45, 15], [90, 110, 20], [80, 200, 12], [60, 300, 15]]), circles = plan([[80, 60, 15, { r: 45, amt: 2 }], [70, 180, 15, { r: -50, amt: 1 }], [60, 270, 12, { spd: 2 }]]);
-  for (const [name, p, seeds] of [["four points", square, [1, 2, 3, 4]], ["circles", circles, [5, 6, 7]], ["two rounds", { ...square, laps: 2 }, [8]]]) for (const s of seeds) {
+  for (const [name, p, seeds] of [["four points", square, [1, 2, 3, 4]], ["circles", circles, [5, 6, 7]], ["two rounds", { ...square, laps: 2 }, [8]], ["zigzag", zigzag(), [9, 10]]]) for (const s of seeds) {
     const r = await fly(p, s), d = passes(r), v = Math.min(...r.track.map((t) => t[3]));
     if (process.env.VERBOSE) console.log(`  ${name} ${s}:`, d.map((x) => `${x[0].toFixed(0)} m, height ${x[1] >= 0 ? "+" : ""}${x[1].toFixed(0)}`).join("; "), `slowest ${v.toFixed(1)} m/s`);
     check(!r.crash && !page.last.SYS.armed && r.evts.some((e) => /touchdown/i.test(e)) && r.evts.some((e) => /plan complete/.test(e)), `${name}, flight ${s}: flown and landed ${r.crash || ""}`);
-    check(d.every((x) => x[0] < 30 && Math.abs(x[1]) < 7), `${name}, flight ${s}: passed every point ${JSON.stringify(d.map((x) => x.map(Math.round)))}`);
+    check(d.every((x) => x[0] < 12 && Math.abs(x[1]) < 4) && d.reduce((s, x) => s + x[0], 0) / d.length < 6, `${name}, flight ${s}: passed every point ${JSON.stringify(d.map((x) => x.map(Math.round)))}`);
     check(v > 8, `${name}, flight ${s}: never slow (${v.toFixed(1)} m/s)`);
     const early = Object.keys(r.alerts).filter((k) => /^(DISARM|WAITRDY|ARMING|TOROLL|CLIMB) /.test(k)); check(early.length === 0, `${name}, flight ${s}: no caution before or during take-off: ${early}`);
   }
@@ -88,6 +99,9 @@ const passes = (r) => r.plan.pts.map((p) => { const c = P.xy(r.plan, p); let b =
       if (process.env.VERBOSE) console.log(`  plan past areas ${s}: nearest ${r.near.toFixed(1)} m`); check(!r.crash && r.near > 0 && r.acts.has(2) && r.evts.some((e) => /touchdown/i.test(e)), `plan with areas, flight ${s}: kept out (${r.near.toFixed(1)} m), landed ${r.crash || ""}`); } }
   for (const [m, s] of [[4, 24], [4, 25]]) { const l = [area(50, 50, 50, 50, 8), area(-5, 100, 5, 100, 6)], r = await start(s); sendZ(r, l); watch(r, l); r.sim.rx(`mission ${m}\n`); r.run(0.5); r.sim.rx("arm yes\n"); r.run(20); r.run(300, () => !page.last.SYS.armed);
     if (process.env.VERBOSE) console.log(`  orbit past areas ${s}: nearest ${r.near.toFixed(1)} m`); check(!r.crash && r.near > 0 && r.acts.has(2) && r.evts.some((e) => /touchdown/i.test(e)), `orbit with areas, flight ${s}: kept out (${r.near.toFixed(1)} m) ${r.crash || ""}`); }
+
+  { const l = [area(-55, 80, -55, 80, 4)], r = await fly(square, 30, { before: (q) => { sendZ(q, l); watch(q, l); } }), d = passes(r);
+    if (process.env.VERBOSE) console.log(`  swing at an area: nearest ${r.near.toFixed(1)} m, points passed at ${d.map((x) => x[0].toFixed(0)).join(", ")} m`); check(!r.crash && r.near > 0 && d[1][0] < 25 && d[0][0] < 12 && d[3][0] < 12, `an area outside a corner: turned inside of it (${r.near.toFixed(1)} m) ${r.crash || ""}`); }
 
   // ---- return and land
   for (const [m, s, T] of [[6, 26, 40], [4, 27, 45], [4, 28, 6], [3, 29, 5]]) { const r = await start(s); r.sim.rx("set max_flight_s 600\n"); r.sim.rx("set orbit_time_s 300\n"); r.send({ ...square, laps: 9 }); r.sim.rx("return\n"); r.run(0.3); check(r.lines.some((l) => /not flying/.test(l)), "return on the ground: refused");

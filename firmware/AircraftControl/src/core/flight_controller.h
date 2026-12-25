@@ -15,6 +15,7 @@
 #include "events.h"
 #include "fc_types.h"
 #include "flight_plan.h"
+#include "plan_path.h"
 #include "no_fly.h"
 #include "gyro_cal.h"
 #include "glide_plan.h"
@@ -501,6 +502,11 @@ class FlightController {
 
   // --- setpoints for the controllers ---
   float rollSp_, pitchSp_, vzSp_, altSp_, hdgSp_;
+  float rollCmd_ = 0.0f, pitchCmd_ = 0.0f, vzCmd_ = 0.0f;  // what the loops follow: the setpoints, eased
+  bool easing_ = false;     // the three above run on from the last cycle
+  int8_t turnSide_ = 0;     // a turn of nearly 180 deg goes on this way round
+  float turnError(float err);
+  bool easeSetpoints() const;
   bool useHeading_, useAlt_, useVz_, useSpeed_;
   bool powerForSink_;  // descend: fixed pitch, throttle controls sink rate
   float speedSp_;
@@ -565,22 +571,30 @@ class FlightController {
   // --- flight plan (plan_flight.cpp) ---
   struct PlanFlight {
     uint8_t state = 0, why = 0;                    // PlanState, PlanEnd
-    uint8_t cur = 0, prev = 0, lap = 0, stage = 0; // stage: 0 on the way, 1 circling
+    uint8_t cur = 0, lap = 0, stage = 0;           // stage: 0 on the way, 1 circling
     uint8_t retries = 0;
     float oN = 0.0f, oE = 0.0f;                    // the dongle, m from the take-off point
-    float sN = 0.0f, sE = 0.0f, sAlt = 0.0f;       // where this leg began, m from the dongle
+    PathLeg way, after;                            // the path to this point, and on to the next (m from the dongle)
+    bool hasWay = false, hasAfter = false, best = false;  // best: made with the finished table
+    float s = 0.0f, limitS = 0.0f, sAlt = 0.0f;    // m along it; time it may take; height it began at
     float togo = 0.0f, done = 0.0f, left = 0.0f, th = 0.0f, outAt = 0.0f;
     bool out = false;                              // circled enough, waiting for the way out
-    uint32_t originMs = 0, posMs = 0, vioMs = 0, legMs = 0, circleMs = 0;
+    uint32_t originMs = 0, posMs = 0, vioMs = 0, legMs = 0, circleMs = 0, wayMs = 0;
   };
   FlightPlan plan_;
+  PlanPath path_;
   PlanFlight pf_;
   bool planEditable() const;
   bool planFlyable(bool report);
   void planOffset(uint8_t i, float* n, float* e) const;
   void startPlan();
-  void planLeg(bool cut);
-  void planNext(bool cut);
+  void planPath(bool flying);                      // the work of finding the path starts (again)
+  static bool planBlocked(void* self, float n, float e, float alt);
+  void planWay();                                  // the path to this point from where the plane is
+  bool planAfter(uint8_t* i, uint8_t* lap) const;  // the point after this one
+  bool planFollow(float vg);                       // bank for the path; false: at its end
+  void planLeg();
+  void planNext(bool on);                          // on: straight on along the path
   void endPlan(uint8_t why);
   void runPlan();
   // --- no-fly areas ---

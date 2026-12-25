@@ -154,12 +154,16 @@
     if (!wasmModule) wasmModule = await WebAssembly.compile(b64ToBytes(window.FC_WASM_B64));
     return wasmModule;
   }
-  async function newFlightComputer() {
+  async function newCore() {
     const env = { powf: Math.pow, atan2f: Math.atan2, cosf: Math.cos, sinf: Math.sin, asinf: Math.asin, tanf: Math.tan, acosf: Math.acos, logf: Math.log, expf: Math.exp,
       fminf: (a, b) => (a !== a ? b : b !== b ? a : Math.min(a, b)), fmaxf: (a, b) => (a !== a ? b : b !== b ? a : Math.max(a, b)) };
     const inst = await WebAssembly.instantiate(await loadModule(), { env });
     const X = inst.exports;
     X.__wasm_call_ctors();
+    return X;
+  }
+  async function newFlightComputer() {
+    const X = await newCore();
     X.fc_init();
     const enc = new TextEncoder(), dec = new TextDecoder();
     return {
@@ -751,5 +755,6 @@ class BrowserSim {
     camera() { return CAM; }
   }
 
+  BrowserSim.core = newCore;   // the flight code by itself (the flight plan page asks it for the path)
   window.BrowserSim = BrowserSim;
 })();

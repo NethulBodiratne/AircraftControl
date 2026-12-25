@@ -13,6 +13,7 @@
 #ifndef TELEMETRY_H
 #define TELEMETRY_H
 
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -71,9 +72,38 @@ size_t encodeLogLine(char* buf, size_t cap, const FcStatus& s, const FcOutputs& 
 // "#EVENT,t_ms,text value" (value with 3 decimals, or a word such as a phase name)
 size_t encodeLogEvent(char* buf, size_t cap, uint32_t t_ms, const char* text, const char* word, float value);
 
+// The gyro and accelerometer between two frames: the control loop reads them 200
+// times a second, a frame goes out 5-25 times. One reading picked out of that
+// shows the motor's vibration as if the plane shook; the mean shows its motion,
+// and the vibration is sent as a number of its own.
+class ImuMean {
+ public:
+  void add(const FcSensorFrame& f) {  // every control cycle
+    if (!f.imu_ok) return;
+    for (int i = 0; i < 3; ++i) { g_[i] += f.gyro[i]; a_[i] += f.accel[i]; }
+    if (n_) { const float d = f.accel[2] - last_; dd_ += d * d; }
+    last_ = f.accel[2];
+    ++n_;
+  }
+  // f with the means since the last call; vib: m/s2 rms, vertical. (From one
+  // reading to the next, so that a turn or a pull-up is not counted.)
+  FcSensorFrame take(const FcSensorFrame& f, float* vib) {
+    FcSensorFrame r = f;
+    if (n_ && f.imu_ok)
+      for (int i = 0; i < 3; ++i) { r.gyro[i] = g_[i] / static_cast<float>(n_); r.accel[i] = a_[i] / static_cast<float>(n_); }
+    if (vib) *vib = n_ > 1 ? sqrtf(0.5f * dd_ / static_cast<float>(n_ - 1)) : 0.0f;
+    *this = ImuMean();
+    return r;
+  }
+
+ private:
+  float g_[3] = {0.0f, 0.0f, 0.0f}, a_[3] = {0.0f, 0.0f, 0.0f}, dd_ = 0.0f, last_ = 0.0f;
+  uint32_t n_ = 0;
+};
+
 // One encoder per message type. Each returns the frame length (0 = error).
 size_t encodeAtt(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f);
-size_t encodeImu(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f);
+size_t encodeImu(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f, float vib = 0.0f);
 size_t encodeAlt(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f);
 size_t encodeSen(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f);
 size_t encodeOut(char* buf, size_t cap, const FcStatus& s, const FcOutputs& o);

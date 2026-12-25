@@ -31,6 +31,7 @@ struct Sim {
   char events[kEventQueue][96];
   int head, tail;
   radiosim::RadioSim radio;
+  tlm::ImuMean meanImu;
 };
 
 void onEvent(void* ctx, uint32_t t, fc::EventId id, float value) {
@@ -89,6 +90,7 @@ FC_EXPORT void fc_step(void* h, const FcSensorFrame* in, uint32_t now_us,
                        FcOutputs* out, FcStatus* status) {
   Sim* s = static_cast<Sim*>(h);
   s->fc.update(*in, now_us, *out);
+  s->meanImu.add(*in);
   *status = s->fc.status();
 }
 
@@ -132,7 +134,7 @@ FC_EXPORT int fc_tlm_frame(void* h, int msg, const FcSensorFrame* f,
     case tlm::MSG_ATT: return static_cast<int>(tlm::encodeAtt(buf, c, st, *f));
     case tlm::MSG_ALT: return static_cast<int>(tlm::encodeAlt(buf, c, st, *f));
     case tlm::MSG_OUT: return static_cast<int>(tlm::encodeOut(buf, c, st, *o));
-    case tlm::MSG_IMU: return static_cast<int>(tlm::encodeImu(buf, c, st, *f));
+    case tlm::MSG_IMU: { float vib; const FcSensorFrame m = s->meanImu.take(*f, &vib); return static_cast<int>(tlm::encodeImu(buf, c, st, m, vib)); }
     case tlm::MSG_RC: return static_cast<int>(tlm::encodeRc(buf, c, st, *f));
     case tlm::MSG_SEN: return static_cast<int>(tlm::encodeSen(buf, c, st, s->fc.usedFrame(*f)));
     case tlm::MSG_CAL:

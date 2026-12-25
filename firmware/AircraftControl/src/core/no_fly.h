@@ -37,7 +37,8 @@ class NoFly {
  public:
   void clear() { n_ = 0; got_ = 0; crc_ = 0; ready_ = false; }
   bool begin(int n);
-  bool set(int i, const char* text);  // i from 1; "N1/E1/N2/E2/R/TOP"
+  bool set(int i, const NoFlyArea& a);  // i from 1
+  bool set(int i, const char* text);  // "N1/E1/N2/E2/R/TOP"
   const char* commit(uint16_t crc);   // nullptr = ready, else why not
   uint16_t checksum() const;
   uint8_t count() const { return n_; }

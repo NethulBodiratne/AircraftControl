@@ -245,13 +245,14 @@ size_t encodeAtt(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& 
   return w.finish();
 }
 
-size_t encodeImu(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f) {
+size_t encodeImu(char* buf, size_t cap, const FcStatus& s, const FcSensorFrame& f, float vib) {
   FrameWriter w(buf, cap);
   w.begin("IMU");
   w.addUInt(s.time_ms);
   for (int i = 0; i < 3; ++i) w.addFloat(f.accel[i], 2);
   for (int i = 0; i < 3; ++i) w.addFloat(f.gyro[i], 3);
   w.addUInt(f.imu_ok);
+  w.addFloat(vib, 2);
   return w.finish();
 }
 

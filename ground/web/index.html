@@ -179,7 +179,7 @@
     </div>
 
     <div class="panel grid2" data-tab="imu">
-      <div class="card intro"><h3>IMU — ICM-42688-P <span class="tag" id="imu-tag">—</span></h3><p class="note">Raw sensor readings in body axes (x forward, y right wing, z down). The accelerometer measures <b>specific force</b>, so a plane sitting level reads about <b>(0, 0, −9.81) m/s²</b>. In a steady turn |a| grows to 9.81 / cos(bank). Gyro readings are in rad/s here (deg/s on the Attitude tab). Noise that grows with throttle is motor vibration — check the mounting if it is large.</p></div>
+      <div class="card intro"><h3>IMU — ICM-42688-P <span class="tag" id="imu-tag">—</span></h3><p class="note">Sensor readings in body axes, averaged from one message to the next (x forward, y right wing, z down). The accelerometer measures <b>specific force</b>, so a plane sitting level reads about <b>(0, 0, −9.81) m/s²</b>. In a steady turn |a| grows to 9.81 / cos(bank). Gyro readings are in rad/s here (deg/s on the Attitude tab). The motor's vibration is averaged out of the curves and shown as a number in the table; check the propeller and the mounting if it is large.</p></div>
       <div class="card"><h3>Accelerometer (m/s²)</h3><div class="chart tall" data-chart="accel"></div></div>
       <div class="card"><h3>Gyroscope (rad/s)</h3><div class="chart tall" data-chart="gyro"></div></div>
       <div class="card span-all"><table class="t" id="imu-table"></table></div>

@@ -40,9 +40,9 @@
   X(upset_roll_deg, 60.0f, 30.0f, 90.0f, "bank that triggers recovery")       \
   X(upset_pitch_deg, 40.0f, 20.0f, 80.0f, "pitch that triggers recovery")     \
   /* ---- Inner (attitude) loops ---- */                                     \
-  X(roll_kp, 1.2f, 0.0f, 10.0f, "aileron effort per rad bank error")         \
+  X(roll_kp, 2.5f, 0.0f, 10.0f, "aileron effort per rad bank error")         \
   X(roll_ki, 0.15f, 0.0f, 5.0f, "roll integral gain")                         \
-  X(roll_kd, 0.10f, 0.0f, 2.0f, "aileron effort per rad/s roll rate")         \
+  X(roll_kd, 0.15f, 0.0f, 2.0f, "aileron effort per rad/s roll rate")         \
   X(pitch_kp, 1.6f, 0.0f, 10.0f, "elevator effort per rad pitch error")      \
   X(pitch_ki, 0.40f, 0.0f, 5.0f, "pitch integral gain")                       \
   X(pitch_kd, 0.12f, 0.0f, 2.0f, "elevator effort per rad/s pitch rate")      \

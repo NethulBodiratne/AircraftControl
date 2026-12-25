@@ -2769,10 +2769,70 @@ static void testMotionForPi() {
   CHECK(st.imu == 1);
 }
 
+// The way through a flight plan (core/plan_path.h).
+static bool pathNorthOf88(void*, float n, float, float) { return n > 88.0f; }
+static void testPlanPath() {
+  const auto near = [](float a, float b, float e) { return absf(a - b) < e; };
+  // Every kind of way ends where it should, and is no shorter than a straight line.
+  uint32_t seed = 7;
+  const auto rnd = [&seed](float a, float b) { seed = seed * 1664525u + 1013904223u; return a + (b - a) * static_cast<float>(seed >> 8) / 16777216.0f; };
+  int bad = 0;
+  for (int k = 0; k < 20000; ++k) {
+    const PathPose a = {rnd(-80, 80), rnd(-80, 80), rnd(-3, 3)}, b = {rnd(-80, 80), rnd(-80, 80), rnd(-3, 3)};
+    PathLeg l;
+    const float L = shortestWay(a, b, rnd(18, 45), &l), d = sqrtf(sqf(a.n - b.n) + sqf(a.e - b.e));
+    const PathPose q = l.at(L, nullptr);
+    if (sqrtf(sqf(q.n - b.n) + sqf(q.e - b.e)) > 0.8f || absf(wrapPi(q.h - b.h)) > 0.03f || L < d - 0.01f) ++bad;
+  }
+  CHECK(bad == 0);
+  // Straight on; back to the same place: once round.
+  { const PathPose a = {0, 0, 0}, b = {50, 0, 0}; PathLeg l; CHECK(near(shortestWay(a, b, 20, &l), 50.0f, 0.1f)); CHECK(near(shortestWay(a, a, 20, &l), 125.7f, 0.2f)); }
+  // Three points, a sharp corner: through the point itself, or within 5 m of it.
+  static PlanPath path;
+  const auto run = [](const PathPoint* p, uint8_t n, uint8_t laps, float by, PathBlocked bl) { path.begin(p, n, laps, by, bl, nullptr); int k = 0; while (!path.step() && ++k < 20000) {} return k; };
+  const PathPoint z[3] = {{0, 0, 10, 0, 28}, {50, 0, 10, 0, 28}, {0, 40, 10, 0, 28}};
+  const auto length = [](int legs, float* worst) {
+    PathPose q = path.first(); float t = 0.0f; *worst = 0.0f;
+    for (int i = 1; i <= legs; ++i) { PathLeg l; CHECK(path.leg(q, 0, static_cast<uint8_t>(i), &l)); t += l.length(); q = l.at(l.length(), nullptr); if (i == 1) *worst = sqrtf(sqf(q.n - 50.0f) + sqf(q.e)); }
+    return t; };
+  float off;
+  CHECK(run(z, 3, 1, 0.0f, nullptr) < 200);
+  const float exact = length(2, &off);
+  CHECK(off < 0.8f);
+  run(z, 3, 1, 5.0f, nullptr);
+  CHECK(length(2, &off) < exact - 3.0f && off < 5.8f && off > 4.0f);
+  // Nowhere north of 88 m: the swing goes there, the corner itself does not.
+  const PathPoint y[3] = {{0, 0, 10, 0, 28}, {86, 0, 10, 0, 28}, {36, 86, 10, 0, 28}};
+  run(y, 3, 1, 0.0f, pathNorthOf88);
+  CHECK(path.ready() && path.inside(1) && !path.inside(0) && path.miss(0, 1) > 5.0f && path.blockedLegs() == 0);
+  { PathPose q = path.first(); PathLeg l; path.leg(q, 0, 1, &l); q = l.at(l.length(), nullptr); CHECK(near(sqrtf(sqf(q.n - 86.0f) + sqf(q.e)), path.miss(0, 1), 0.8f)); }
+  // A circle is met where a line touches it, going its way round.
+  const PathPoint c[2] = {{0, 0, 10, 0, 28}, {100, 0, 10, 40, 28}};
+  run(c, 2, 1, 0.0f, nullptr);
+  { PathLeg l; CHECK(path.leg(path.first(), 0, 1, &l)); const PathPose q = l.at(l.length(), nullptr); CHECK(near(sqrtf(sqf(q.n - 100.0f) + sqf(q.e)), 40.0f, 0.5f)); CHECK(q.e < 0.0f); }   // clockwise from the south: passes west of it
+  { const PathPose in = {100, 10, 0}; PathLeg l; CHECK(!path.leg(in, 0, 1, &l)); }   // already inside
+}
+
+// Telemetry's IMU readings: the mean, and the vibration by itself.
+static void testImuMean() {
+  tlm::ImuMean m;
+  FcSensorFrame f;
+  memset(&f, 0, sizeof(f));
+  f.imu_ok = 1;
+  for (int i = 0; i < 10; ++i) { f.accel[2] = -9.8f + (i % 2 ? 1.0f : -1.0f); f.gyro[0] = 0.1f * static_cast<float>(i); m.add(f); }
+  float vib = 0.0f;
+  FcSensorFrame r = m.take(f, &vib);
+  CHECK(absf(r.accel[2] + 9.8f) < 0.01f && absf(r.gyro[0] - 0.45f) < 0.001f && absf(vib - 1.414f) < 0.01f);
+  r = m.take(f, &vib);   // nothing since: the last reading
+  CHECK(r.accel[2] == f.accel[2] && vib == 0.0f);
+}
+
 int main() {
   testGyroCal();
   testMotionForPi();
   testFlightPlan();
+  testPlanPath();
+  testImuMean();
   testNoFly();
   testGlidePlan();
   testRingFit();

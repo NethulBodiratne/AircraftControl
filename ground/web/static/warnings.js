@@ -200,11 +200,10 @@ function collectAlerts() {
     W.prev.g = 0.7 * (W.prev.g || 1) + 0.3 * n;
     if (airborne && W.prev.g > ws("g_limit"))
       add("glimit", "warning", `G LIMIT ${W.prev.g.toFixed(1)} g (limit ${ws("g_limit")})`, { say: "Over G", every: 3, pfd: "G LIMIT" });
-    // vibration: spread of the vertical accelerometer over ~1 s
-    const az = H.az ? H.az.tail(25) : [];
-    if (az.length > 10) {
-      const m = az.reduce((s, x) => s + x, 0) / az.length;
-      const sd = Math.sqrt(az.reduce((s, x) => s + (x - m) * (x - m), 0) / az.length);
+    // vibration as the plane measures it (every reading, not only those sent), over ~1 s
+    const vb = H.vib ? H.vib.tail(25) : [];
+    if (vb.length > 10) {
+      const sd = Math.sqrt(vb.reduce((s, x) => s + x * x, 0) / vb.length);
       if (sd > 4) add("vibration", "caution", `HIGH VIBRATION (${sd.toFixed(1)} m/s² rms) — check prop balance and IMU mounting`, { say: "Vibration", every: 30 });
     }
   }

@@ -30,10 +30,16 @@ bool NoFly::set(int i, const char* s) {
     if (!s || (k < 5 && *s++ != '/')) return false;
   }
   if (*s) return false;
-  for (int k = 0; k < 4; ++k)
-    if (!inside(v[k], -1000.0f, 1000.0f)) return false;
-  if (!inside(v[4], 1.0f, 200.0f) || !inside(v[5], 0.0f, 120.0f)) return false;
   const NoFlyArea a = {v[0], v[1], v[2], v[3], v[4], v[5]};
+  return set(i, a);
+}
+
+bool NoFly::set(int i, const NoFlyArea& a) {
+  if (i < 1 || i > n_ || ready_) return false;
+  const float v[4] = {a.n1, a.e1, a.n2, a.e2};
+  for (float x : v)
+    if (!inside(x, -1000.0f, 1000.0f)) return false;
+  if (!inside(a.r, 1.0f, 200.0f) || !inside(a.top, 0.0f, 120.0f)) return false;
   a_[i - 1] = a;
   got_ = static_cast<uint16_t>(got_ | (1u << (i - 1)));
   return true;

@@ -11,7 +11,8 @@ namespace fc {
 #if FC_NAV
 
 namespace {
-const float kPlanBank = 30.0f;        // deg, on the legs
+const float kPlanLeadS = 0.8f;         // s, the bank for a turn is asked for this much before it
+const float kPlanOffM = 12.0f;         // m beside the path: a new one from here
 const uint32_t kPlanBadMs = 5000u;    // position not good enough for this long ends the plan
 const uint32_t kPlanNoOriginMs = 30000u;
 // A whole number up to 99999, -1 = none.
@@ -28,26 +29,34 @@ long num(const char* s) {
 
 bool FlightController::planEditable() const { return !armed_ && phase_ != FC_PHASE_WAIT_READY; }
 
-// The "plan" command: new N LAPS | I DIST/RADIAL/ALT/SPEED/RADIUS/AMOUNT(t|s)
+// The "plan" command: new N LAPS/NEAR | I DIST/RADIAL/ALT/SPEED/RADIUS/AMOUNT(t|s)
 // | ok CHECKSUM | clear. nullptr = done, else what is wrong.
 const char* FlightController::planCommand(const char* a, const char* b, const char* c) {
-  if (!a) return "use: plan new N LAPS | plan I DIST/RADIAL/ALT/SPEED/RADIUS/AMOUNT(t|s) | plan ok CHECKSUM | plan clear";
+  if (!a) return "use: plan new N LAPS/NEAR | plan I DIST/RADIAL/ALT/SPEED/RADIUS/AMOUNT(t|s) | plan ok CHECKSUM | plan clear";
   if (!planEditable()) return "disarm first";
   if (!strcmp(a, "clear")) {
     plan_.clear();
+    path_.clear();
     pf_ = PlanFlight();
     return nullptr;
   }
   if (!strcmp(a, "new")) {
     pf_ = PlanFlight();
-    return plan_.begin(static_cast<int>(num(b)), static_cast<int>(num(c))) ? nullptr : "1-24 points, 1-20 rounds";
+    path_.clear();
+    float laps = 0.0f, near = 0.0f;                    // LAPS or LAPS/NEAR
+    const char* e = c ? planNumber(c, &laps) : nullptr;
+    if (e && *e == '/') e = planNumber(e + 1, &near);
+    if (!e || *e) return "use: plan new N LAPS/NEAR";
+    return plan_.begin(static_cast<int>(num(b)), static_cast<int>(laps), near) ? nullptr : "1-24 points, 1-20 rounds, at most 20 m beside a point";
   }
   if (!strcmp(a, "ok")) {
     const long crc = num(b);
     if (crc < 0 || crc > 0xFFFF) return "checksum";
     // (Sent again because the answer was lost: still fine.)
     if (plan_.ready() && plan_.crc() == crc) return nullptr;
-    return plan_.commit(static_cast<uint16_t>(crc), p_.max_alt_m, p_.anchor_up_m);
+    const char* bad = plan_.commit(static_cast<uint16_t>(crc), p_.max_alt_m, p_.anchor_up_m);
+    if (!bad) planPath(false);
+    return bad;
   }
   const long i = num(a);
   return i > 0 && plan_.set(static_cast<int>(i), b) ? nullptr : "point not accepted";
@@ -82,6 +91,36 @@ void FlightController::planOffset(uint8_t i, float* n, float* e) const {
   *e = g * sinf(a);
 }
 
+// May the plane be at this place (m from the dongle)?
+bool FlightController::planBlocked(void* self, float n, float e, float alt) {
+  const FlightController& f = *static_cast<FlightController*>(self);
+  const Params& p = f.p_;
+  const float hN = n + f.pf_.oN, hE = e + f.pf_.oE, up = alt - p.anchor_up_m;
+  uint8_t which;
+  if (f.noFly_.ready() && f.noFly_.nearest(hN, hE, alt, &which) < p.nofly_margin_m + 2.0f) return true;
+  if (p.fence_range_m > 0.0f && sqf(n) + sqf(e) + sqf(up) > sqf(maxf(p.fence_range_m - 5.0f, 0.0f))) return true;
+  return p.fence_r_m > 0.0f && f.pf_.state == PLAN_FLYING && sqf(hN) + sqf(hE) > sqf(maxf(p.fence_r_m - 5.0f, 0.0f));
+}
+
+void FlightController::planPath(bool flying) {
+  if (!plan_.ready()) return;
+  const NavOutput& no = nav_.out();
+  const float wind = flying ? sqrtf(no.wN * no.wN + no.wE * no.wE) : 0.0f;
+  // Without a pitot cruise throttle flies about a sixth faster than cruise speed.
+  const float v = p_.cruise_speed_mps * (airspeedHealthy_ || !flying ? 1.0f : 1.17f);
+  PathPoint q[kPlanMax];
+  for (uint8_t i = 0; i < plan_.count(); ++i) {
+    const PlanPoint& w = plan_.at(i);
+    planOffset(i, &q[i].n, &q[i].e);
+    q[i].alt = w.alt;
+    q[i].circle = w.radius;
+    q[i].R = PlanPath::turnRadius(v * (w.speed == PLAN_FAST ? 1.25f : 1.0f), wind);
+  }
+  // (runNoFly puts the areas there as well, once the dongle is found.)
+  noFly_.place(pf_.oN, pf_.oE, p_.mag_decl_deg * kDegToRad);
+  path_.begin(q, plan_.count(), plan_.laps(), plan_.near(), planBlocked, this);
+}
+
 void FlightController::startPlan() {
   pf_ = PlanFlight();
   const NavOutput& no = nav_.out();
@@ -94,21 +133,35 @@ void FlightController::startPlan() {
   pf_.oE = no.dlE;
   pf_.originMs = nowMs_;
   emit(EV_PLAN_START, plan_.count());
-  planLeg(false);
+  planPath(true);
+  planLeg();
   setPhase(FC_PHASE_PLAN);
 }
 
-// The leg to point pf_.cur begins. cut: at the previous point's corner, so the
-// line flown is the one between the points; else from where the plane is.
-void FlightController::planLeg(bool cut) {
+bool FlightController::planAfter(uint8_t* i, uint8_t* lap) const {
+  *i = static_cast<uint8_t>(pf_.cur + 1);
+  *lap = pf_.lap;
+  if (*i < plan_.count()) return true;
+  *i = 0;
+  return ++*lap < plan_.laps();
+}
+
+void FlightController::planWay() {
   const NavOutput& no = nav_.out();
-  if (cut) {
-    planOffset(pf_.prev, &pf_.sN, &pf_.sE);
-  } else {
-    pf_.sN = no.pN - pf_.oN;
-    pf_.sE = no.pE - pf_.oE;
-  }
+  const float vg = sqrtf(no.vN * no.vN + no.vE * no.vE);
+  const PathPose from = {no.pN - pf_.oN, no.pE - pf_.oE, vg > 3.0f ? atan2f(no.vE, no.vN) : att_.yaw()};
+  pf_.hasWay = path_.leg(from, pf_.lap, pf_.cur, &pf_.way);
+  pf_.hasAfter = false;
+  pf_.best = path_.ready();
+  pf_.s = 0.0f;
+  pf_.wayMs = nowMs_;
+}
+
+// The leg to point pf_.cur begins where the plane is.
+void FlightController::planLeg() {
+  planWay();
   pf_.sAlt = alt_.altitude();
+  pf_.limitS = 30.0f + (pf_.hasWay ? pf_.way.length() / 3.0f : 60.0f);
   pf_.stage = 0;
   pf_.out = false;
   pf_.done = 0.0f;
@@ -116,18 +169,55 @@ void FlightController::planLeg(bool cut) {
   pf_.retries = 0;
 }
 
-void FlightController::planNext(bool cut) {
-  pf_.prev = pf_.cur;
-  if (++pf_.cur >= plan_.count()) {
-    pf_.cur = 0;
-    if (++pf_.lap >= plan_.laps()) {
-      pf_.cur = static_cast<uint8_t>(plan_.count() - 1);
-      pf_.lap = static_cast<uint8_t>(plan_.laps() - 1);
-      endPlan(PLAN_END_DONE);
-      return;
-    }
+void FlightController::planNext(bool on) {
+  if (!planAfter(&pf_.cur, &pf_.lap)) {
+    pf_.cur = static_cast<uint8_t>(plan_.count() - 1);
+    pf_.lap = static_cast<uint8_t>(plan_.laps() - 1);
+    endPlan(PLAN_END_DONE);
+    return;
   }
-  planLeg(cut);
+  const bool on2 = on && pf_.hasAfter;
+  const PathLeg after = pf_.after;
+  const float s = pf_.hasWay ? maxf(pf_.s - pf_.way.length(), 0.0f) : 0.0f;
+  const bool best = pf_.best;
+  planLeg();
+  if (!on2) return;
+  pf_.way = after;
+  pf_.hasWay = true;
+  pf_.best = best;
+  pf_.s = s;
+  pf_.limitS = 30.0f + after.length() / 3.0f;
+}
+
+// Along the path: the bank its curve needs, asked for a little ahead because
+// the plane takes time to roll, and back onto it when beside it.
+bool FlightController::planFollow(float vg) {
+  const NavOutput& no = nav_.out();
+  const float pN = no.pN - pf_.oN, pE = no.pE - pf_.oE, len = pf_.way.length();
+  PathPose q;
+  for (int k = 0; k < 2; ++k) {
+    q = pf_.way.at(pf_.s, nullptr);
+    pf_.s = maxf(pf_.s + clampf((pN - q.n) * cosf(q.h) + (pE - q.e) * sinf(q.h), -5.0f, 5.0f), 0.0f);
+  }
+  uint8_t ni, nl;
+  if (!pf_.hasAfter && plan_.at(pf_.cur).radius == 0.0f && planAfter(&ni, &nl))
+    pf_.hasAfter = path_.leg(pf_.way.at(len, nullptr), nl, ni, &pf_.after);
+  q = pf_.way.at(pf_.s, nullptr);
+  const float cross = -(pN - q.n) * sinf(q.h) + (pE - q.e) * cosf(q.h);
+  const float ahead = pf_.s + kPlanLeadS * vg;
+  float curve = 0.0f;
+  if (ahead < len || !pf_.hasAfter) pf_.way.at(ahead, &curve);
+  else pf_.after.at(ahead - len, &curve);
+  const float chi = vg > 3.0f ? atan2f(no.vE, no.vN) : att_.yaw(), lim = p_.roll_max_deg * kDegToRad;
+  const float want = q.h - atan2f(cross, maxf(25.0f, 2.0f * vg));
+  rollSp_ = clampf(atan2f(vg * vg * curve, kGravity) + p_.hdg_kp * wrapPi(want - chi), -lim, lim);
+  pf_.togo = maxf(len - pf_.s, 0.0f);
+  // Well beside it (blown off, went round a no-fly area, the dongle's place was
+  // corrected), or the table is finished now: a new path from here.
+  const bool off = absf(cross) > kPlanOffM && nfSide_ == 0 && nowMs_ - pf_.wayMs > 3000u;
+  if (off || (!pf_.best && path_.ready() && pf_.togo > 2.0f * pf_.way.R)) planWay();
+  else if (!pf_.best && path_.ready() && pf_.togo > kPlanLeadS * vg + 2.0f) { pf_.hasAfter = false; pf_.best = true; }
+  return pf_.s >= len - 0.5f;
 }
 
 // Over: land, by the usual rules (from the orbit, once down at its height).
@@ -185,7 +275,6 @@ void FlightController::runPlan() {
   planOffset(pf_.cur, &tN, &tE);
   const float pN = no.pN - pf_.oN, pE = no.pE - pf_.oE;   // from the dongle
   const float vg = maxf(sqrtf(no.vN * no.vN + no.vE * no.vE), 5.0f);
-  const float dN = tN - pf_.sN, dE = tE - pf_.sE, len = sqrtf(dN * dN + dE * dE);
   const float legS = static_cast<float>(nowMs_ - pf_.legMs) * 0.001f;
   const float alt = minf(w.alt, p_.max_alt_m - 1.0f);
   float frac = 1.0f, thr = p_.thr_cruise;
@@ -193,85 +282,69 @@ void FlightController::runPlan() {
   else if (w.speed == PLAN_FAST) thr += 0.15f;
   speedSp_ = p_.cruise_speed_mps * (w.speed == PLAN_SLOW ? 0.9f : w.speed == PLAN_FAST ? 1.25f : 1.0f);
 
-  if (w.radius != 0.0f) {
-    const float R = absf(w.radius), turn = w.radius > 0.0f ? 1.0f : -1.0f;
-    const float d = sqrtf(sqf(pN - tN) + sqf(pE - tE)), th = atan2f(pE - tE, pN - tN);
-    rollSp_ = circleRoll(tN + pf_.oN, tE + pf_.oE, R, turn);
-    if (pf_.stage == 0) {
-      pf_.togo = maxf(d - R, 0.0f);
-      frac = len > R + 5.0f ? 1.0f - pf_.togo / (len - R) : 1.0f;
+  if (pf_.stage == 0) {
+    bool end = true;
+    if (pf_.hasWay) {
+      end = planFollow(vg);
+      frac = clampf(pf_.s / maxf(pf_.way.length(), 1.0f), 0.0f, 1.0f);
+      if (w.speed == PLAN_SLOW && absf(rollSp_) > 0.26f) {   // no slow flight in a turn
+        thr = p_.thr_cruise;
+        speedSp_ = p_.cruise_speed_mps;
+      }
+    }
+    if (end && w.radius != 0.0f) {
+      const float R = absf(w.radius), d = sqrtf(sqf(pN - tN) + sqf(pE - tE));
+      rollSp_ = circleRoll(tN + pf_.oN, tE + pf_.oE, R, w.radius > 0.0f ? 1.0f : -1.0f);
+      pf_.togo = 0.0f;
       if (absf(d - R) < 15.0f) {
         pf_.stage = 1;
         pf_.circleMs = nowMs_;
-        pf_.th = th;
+        pf_.th = atan2f(pE - tE, pN - tN);
         emit(EV_PLAN_CIRCLE, pf_.cur + 1);
-      } else if (legS > 30.0f + maxf(len, 2.0f * R) / 3.0f) {
-        emit(EV_PLAN_SKIP, pf_.cur + 1);
-        planNext(false);
+      }
+    } else if (end) {
+      const PathPose q = pf_.way.at(pf_.way.length(), nullptr);
+      const float miss = pf_.hasWay ? sqrtf(sqf(pN - q.n) + sqf(pE - q.e)) : 0.0f;
+      if (miss < kPlanOffM + 3.0f || pf_.retries >= 2) {
+        emit(miss < 2.0f * kPlanOffM ? EV_PLAN_POINT : EV_PLAN_SKIP, pf_.cur + 1);
+        planNext(miss < kPlanOffM);
         return;
       }
-    } else {
-      thr = maxf(thr, p_.thr_cruise + 0.05f);   // no slow flight in a turn
-      if (w.speed == PLAN_SLOW) speedSp_ = p_.cruise_speed_mps;
-      pf_.togo = 0.0f;
-      pf_.done += turn * wrapPi(th - pf_.th) / (2.0f * kPi);
-      pf_.th = th;
-      const float s = static_cast<float>(nowMs_ - pf_.circleMs) * 0.001f;
-      pf_.left = w.amount - (w.seconds ? s : pf_.done);
-      // Round enough: leave where the circle points to the next point (at most
-      // one more turn), or the next leg would begin with a wide swing.
-      if (pf_.left <= 0.0f && !pf_.out) {
-        pf_.out = true;
-        pf_.outAt = pf_.done;
-      }
-      bool off = false;
-      if (pf_.out) {
-        const bool more = pf_.cur + 1 < plan_.count() || pf_.lap + 1 < plan_.laps();
-        float nN, nE;
-        planOffset(static_cast<uint8_t>(pf_.cur + 1 < plan_.count() ? pf_.cur + 1 : 0), &nN, &nE);
-        const float err = wrapPi(atan2f(nE - pE, nN - pN) - atan2f(no.vE, no.vN));
-        off = !more || absf(err) < 0.35f || pf_.done - pf_.outAt > 1.0f || plan_.count() == 1;
-        pf_.left = 0.0f;
-      }
-      if (off || s > 60.0f + 4.0f * (w.seconds ? w.amount : (w.amount + 1.0f) * 2.0f * kPi * R / vg)) {
-        planNext(false);
-        return;
-      }
+      ++pf_.retries;   // passed it too far to the side: aim at it again from here
+      planWay();
+    }
+    if (pf_.stage == 0 && legS > pf_.limitS * (1.0f + static_cast<float>(pf_.retries))) {   // against more wind than it can fly
+      emit(EV_PLAN_SKIP, pf_.cur + 1);
+      planNext(false);
+      return;
     }
   } else {
-    const float dir = atan2f(dE, dN), c = cosf(dir), s = sinf(dir);
-    const float along = (pN - pf_.sN) * c + (pE - pf_.sE) * s, cross = -(pN - pf_.sN) * s + (pE - pf_.sE) * c;
-    const float togo = len - along;
-    rollSp_ = lineRoll(cross, dir, kPlanBank);
-    pf_.togo = maxf(togo, 0.0f);
-    frac = len > 1.0f ? clampf(along / len, 0.0f, 1.0f) : 1.0f;
-    // Round the corner to the next point, flown beside it as much as the turn
-    // needs; the last point, and one before a circle, is flown over.
-    const uint8_t nx = static_cast<uint8_t>(pf_.cur + 1 < plan_.count() ? pf_.cur + 1 : 0);
-    const bool more = pf_.cur + 1 < plan_.count() || pf_.lap + 1 < plan_.laps();
-    float early = 3.0f;
-    const bool corner = more && nx != pf_.cur && plan_.at(nx).radius == 0.0f;
-    if (corner) {
-      float nN, nE;
-      planOffset(nx, &nN, &nE);
-      const float turn = absf(wrapPi(atan2f(nE - tE, nN - tN) - dir));
-      const float R = vg * vg / (kGravity * 0.5f);
-      early = minf(R * tanf(0.5f * minf(turn, 2.0f)) + 0.4f * vg, minf(40.0f, 0.5f * len));
+    const float R = absf(w.radius), turn = w.radius > 0.0f ? 1.0f : -1.0f, th = atan2f(pE - tE, pN - tN);
+    rollSp_ = circleRoll(tN + pf_.oN, tE + pf_.oE, R, turn);
+    thr = maxf(thr, p_.thr_cruise + 0.05f);   // no slow flight in a turn
+    if (w.speed == PLAN_SLOW) speedSp_ = p_.cruise_speed_mps;
+    pf_.togo = 0.0f;
+    pf_.done += turn * wrapPi(th - pf_.th) / (2.0f * kPi);
+    pf_.th = th;
+    const float s = static_cast<float>(nowMs_ - pf_.circleMs) * 0.001f;
+    pf_.left = w.amount - (w.seconds ? s : pf_.done);
+    // Round enough: leave where the circle points to the next point (at most
+    // one more turn), or the next leg would begin with a wide swing.
+    if (pf_.left <= 0.0f && !pf_.out) {
+      pf_.out = true;
+      pf_.outAt = pf_.done;
     }
-    if (togo < maxf(early, 3.0f) || len < 5.0f) {
-      const float near = pf_.retries ? 40.0f : 25.0f;
-      if (absf(cross) < near || len < 5.0f || pf_.retries >= 2) {
-        if (absf(cross) >= near && len >= 5.0f) emit(EV_PLAN_SKIP, pf_.cur + 1);
-        else emit(EV_PLAN_POINT, pf_.cur + 1);
-        planNext(corner);
-        return;
-      }
-      // Passed it too far to the side: aim at it again from here.
-      const uint8_t r = static_cast<uint8_t>(pf_.retries + 1);
-      planLeg(false);
-      pf_.retries = r;
-    } else if (legS > 30.0f + len / 3.0f) {   // against more wind than it can fly
-      emit(EV_PLAN_SKIP, pf_.cur + 1);
+    bool off = false;
+    if (pf_.out) {
+      uint8_t ni, nl;
+      const bool more = planAfter(&ni, &nl);
+      float nN, nE;
+      planOffset(ni, &nN, &nE);
+      const float err = wrapPi(atan2f(nE - pE, nN - pN) - atan2f(no.vE, no.vN));
+      off = !more || absf(err) < 0.35f || pf_.done - pf_.outAt > 1.0f || plan_.count() == 1;
+      pf_.left = 0.0f;
+    }
+    if (off || s > 60.0f + 4.0f * (w.seconds ? w.amount : (w.amount + 1.0f) * 2.0f * kPi * R / vg)) {
       planNext(false);
       return;
     }
