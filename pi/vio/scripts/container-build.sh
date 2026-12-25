@@ -17,7 +17,7 @@ if [ ! -f /etc/apt/sources.list.d/raspi.list ]; then
   apt-get update -q
 fi
 apt-get install -y -q --no-install-recommends build-essential cmake ninja-build git pkg-config libcamera-dev \
-  libeigen3-dev libtbb-dev libfmt-dev nlohmann-json3-dev \
+  libeigen3-dev libtbb-dev libfmt-dev nlohmann-json3-dev libcereal-dev \
   libopencv-core-dev libopencv-imgproc-dev libopencv-features2d-dev libopencv-calib3d-dev libopencv-imgcodecs-dev
 if [ $BASALT = ON ]; then
   git config --global --add safe.directory '*'

@@ -87,7 +87,7 @@ jobs:
       - name: Libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libcamera-dev libeigen3-dev libtbb-dev libfmt-dev nlohmann-json3-dev libopencv-dev
+          sudo apt-get install -y ninja-build libcamera-dev libeigen3-dev libtbb-dev libfmt-dev nlohmann-json3-dev libcereal-dev libopencv-dev
           pip install -r sim/requirements.txt
       - name: Basalt sources (pinned, with our patch)
         run: sh pi/vio/basalt/fetch.sh

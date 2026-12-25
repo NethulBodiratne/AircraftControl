@@ -172,7 +172,7 @@ cmake -S pi/vio -B pi/vio/build && cmake --build pi/vio/build -j && ctest --test
 With Basalt (about 5 minutes on 4 cores):
 
 ```bash
-sudo apt install ninja-build libcamera-dev libeigen3-dev libtbb-dev libfmt-dev nlohmann-json3-dev libopencv-dev
+sudo apt install ninja-build libcamera-dev libeigen3-dev libtbb-dev libfmt-dev nlohmann-json3-dev libcereal-dev libopencv-dev
 sh pi/vio/basalt/fetch.sh
 cmake -S pi/vio -B pi/vio/build -G Ninja -DWITH_BASALT=ON -DBASALT_TOOLS=ON && cmake --build pi/vio/build
 ```
