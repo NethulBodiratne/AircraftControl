@@ -1,0 +1,405 @@
+diff --git a/include/basalt/optical_flow/frame_to_frame_optical_flow.h b/include/basalt/optical_flow/frame_to_frame_optical_flow.h
+index d16e708..bb0853f 100644
+--- a/include/basalt/optical_flow/frame_to_frame_optical_flow.h
++++ b/include/basalt/optical_flow/frame_to_frame_optical_flow.h
+@@ -318,7 +318,8 @@ class FrameToFrameOpticalFlow : public OpticalFlowBase {
+     KeypointsData kd;
+ 
+     detectKeypoints(pyramid->at(0).lvl(0), kd,
+-                    config.optical_flow_detection_grid_size, 1, pts0);
++                    config.optical_flow_detection_grid_size, 1, pts0,
++                    config.optical_flow_min_threshold);
+ 
+     Eigen::aligned_map<KeypointId, Eigen::AffineCompact2f> new_poses0,
+         new_poses1;
+diff --git a/include/basalt/utils/keypoints.h b/include/basalt/utils/keypoints.h
+index d9eed21..471a53f 100644
+--- a/include/basalt/utils/keypoints.h
++++ b/include/basalt/utils/keypoints.h
+@@ -57,7 +57,8 @@ void detectKeypoints(
+     const basalt::Image<const uint16_t>& img_raw, KeypointsData& kd,
+     int PATCH_SIZE = 32, int num_points_cell = 1,
+     const Eigen::aligned_vector<Eigen::Vector2d>& current_points =
+-        Eigen::aligned_vector<Eigen::Vector2d>());
++        Eigen::aligned_vector<Eigen::Vector2d>(),
++    int min_threshold = 5);
+ 
+ void computeAngles(const basalt::Image<const uint16_t>& img_raw,
+                    KeypointsData& kd, bool rotate_features);
+diff --git a/include/basalt/utils/vio_config.h b/include/basalt/utils/vio_config.h
+index cebf67f..5fd1eb3 100644
+--- a/include/basalt/utils/vio_config.h
++++ b/include/basalt/utils/vio_config.h
+@@ -53,6 +53,7 @@ struct VioConfig {
+   int optical_flow_levels;
+   float optical_flow_epipolar_error;
+   int optical_flow_skip_frames;
++  int optical_flow_min_threshold;  // plane: weakest corner taken, grey levels
+ 
+   LinearizationType vio_linearization_type;
+   bool vio_sqrt_marg;
+@@ -84,6 +85,10 @@ struct VioConfig {
+   double vio_init_pose_weight;
+   double vio_init_ba_weight;
+   double vio_init_bg_weight;
++  // Plane: a start with known motion (0 = not known, as in Basalt).
++  double vio_init_vel_weight;
++  double vio_init_tilt_weight;
++  double vio_height_loosen;  // the height's error, held against 20 readings/s
+ 
+   bool vio_marg_lost_landmarks;
+   double vio_kf_marg_feature_ratio;
+diff --git a/include/basalt/vi_estimator/sqrt_keypoint_vio.h b/include/basalt/vi_estimator/sqrt_keypoint_vio.h
+index 69494db..8232911 100644
+--- a/include/basalt/vi_estimator/sqrt_keypoint_vio.h
++++ b/include/basalt/vi_estimator/sqrt_keypoint_vio.h
+@@ -252,6 +252,17 @@ class SqrtKeypointVioEstimator : public VioEstimatorBase,
+   constexpr static Scalar initial_vee = Scalar(2.0);
+   Scalar lambda, min_lambda, max_lambda, lambda_vee;
+ 
++  // Plane: velocity each state should have with the scale from the height
++  // above the ground, and the square root of its weight.
++  struct VelRef {
++    Vec3 v;
++    Scalar w;
++  };
++  std::map<int64_t, VelRef> vel_refs;
++  void addVelRef();
++  // Adds the part of these references to an error (half the squares).
++  Scalar velRefError() const;
++
+   std::shared_ptr<std::thread> processing_thread;
+ 
+   // timing and stats
+diff --git a/include/basalt/vi_estimator/vio_estimator.h b/include/basalt/vi_estimator/vio_estimator.h
+index 9b755a0..b8cd843 100644
+--- a/include/basalt/vi_estimator/vio_estimator.h
++++ b/include/basalt/vi_estimator/vio_estimator.h
+@@ -93,6 +93,13 @@ class VioEstimatorBase {
+   virtual void initialize(const Eigen::Vector3d& bg,
+                           const Eigen::Vector3d& ba) = 0;
+ 
++  // Plane: height of the camera above the ground from another sensor
++  // (barometer, rangefinder), m, and its 1-sigma; sd 0 = there is none. One
++  // camera cannot measure distances by itself, only their ratios, and in
++  // steady flight the IMU does not help it. Points on the ground lie this far
++  // below the camera: that gives the scale, wherever it is known.
++  std::atomic<double> ground_height{0}, ground_height_sd{0};
++
+   virtual void maybe_join() = 0;
+ 
+   virtual inline void drain_input_queues() {
+diff --git a/src/utils/keypoints.cpp b/src/utils/keypoints.cpp
+index d7c11cb..8d33bfd 100644
+--- a/src/utils/keypoints.cpp
++++ b/src/utils/keypoints.cpp
+@@ -161,7 +161,8 @@ void detectKeypointsMapping(const basalt::Image<const uint16_t>& img_raw,
+ void detectKeypoints(
+     const basalt::Image<const uint16_t>& img_raw, KeypointsData& kd,
+     int PATCH_SIZE, int num_points_cell,
+-    const Eigen::aligned_vector<Eigen::Vector2d>& current_points) {
++    const Eigen::aligned_vector<Eigen::Vector2d>& current_points,
++    int min_threshold) {
+   kd.corners.clear();
+   kd.corner_angles.clear();
+   kd.corner_descriptors.clear();
+@@ -208,7 +209,7 @@ void detectKeypoints(
+       int points_added = 0;
+       int threshold = 40;
+ 
+-      while (points_added < num_points_cell && threshold >= 5) {
++      while (points_added < num_points_cell && threshold >= min_threshold) {
+         std::vector<cv::KeyPoint> points;
+         cv::FAST(subImg, points, threshold);
+ 
+diff --git a/src/utils/vio_config.cpp b/src/utils/vio_config.cpp
+index 9db1775..0321b1a 100644
+--- a/src/utils/vio_config.cpp
++++ b/src/utils/vio_config.cpp
+@@ -54,6 +54,7 @@ VioConfig::VioConfig() {
+   optical_flow_levels = 3;
+   optical_flow_epipolar_error = 0.005;
+   optical_flow_skip_frames = 1;
++  optical_flow_min_threshold = 5;
+ 
+   vio_linearization_type = LinearizationType::ABS_QR;
+   vio_sqrt_marg = true;
+@@ -84,6 +85,9 @@ VioConfig::VioConfig() {
+   vio_init_pose_weight = 1e8;
+   vio_init_ba_weight = 1e1;
+   vio_init_bg_weight = 1e2;
++  vio_init_vel_weight = 0;
++  vio_init_tilt_weight = 0;
++  vio_height_loosen = 1;
+ 
+   vio_marg_lost_landmarks = true;
+ 
+diff --git a/src/vi_estimator/sqrt_keypoint_vio.cpp b/src/vi_estimator/sqrt_keypoint_vio.cpp
+index 55984fc..4e37343 100644
+--- a/src/vi_estimator/sqrt_keypoint_vio.cpp
++++ b/src/vi_estimator/sqrt_keypoint_vio.cpp
+@@ -90,11 +90,12 @@ SqrtKeypointVioEstimator<Scalar_>::SqrtKeypointVioEstimator(
+     // prior on yaw
+     marg_data.H(5, 5) = std::sqrt(Scalar(config.vio_init_pose_weight));
+ 
+-    // small prior to avoid jumps in bias
++    // small prior to avoid jumps in bias (plane: gyro at 9, accelerometer at
++    // 12, as PoseVelBiasState::applyInc has them; Basalt had them swapped)
+     marg_data.H.diagonal().template segment<3>(9).array() =
+-        std::sqrt(Scalar(config.vio_init_ba_weight));
+-    marg_data.H.diagonal().template segment<3>(12).array() =
+         std::sqrt(Scalar(config.vio_init_bg_weight));
++    marg_data.H.diagonal().template segment<3>(12).array() =
++        std::sqrt(Scalar(config.vio_init_ba_weight));
+   } else {
+     // prior on position
+     marg_data.H.diagonal().template head<3>().setConstant(
+@@ -102,11 +103,22 @@ SqrtKeypointVioEstimator<Scalar_>::SqrtKeypointVioEstimator(
+     // prior on yaw
+     marg_data.H(5, 5) = Scalar(config.vio_init_pose_weight);
+ 
+-    // small prior to avoid jumps in bias
++    // small prior to avoid jumps in bias (plane: gyro at 9, accelerometer at
++    // 12, as PoseVelBiasState::applyInc has them; Basalt had them swapped)
+     marg_data.H.diagonal().template segment<3>(9).array() =
+-        Scalar(config.vio_init_ba_weight);
+-    marg_data.H.diagonal().template segment<3>(12).array() =
+         Scalar(config.vio_init_bg_weight);
++    marg_data.H.diagonal().template segment<3>(12).array() =
++        Scalar(config.vio_init_ba_weight);
++  }
++
++  // Plane: a start with known velocity and tilt.
++  for (int i : {3, 4}) {
++    const Scalar w(config.vio_init_tilt_weight);
++    marg_data.H(i, i) = marg_data.is_sqrt ? std::sqrt(w) : w;
++  }
++  for (int i : {6, 7, 8}) {
++    const Scalar w(config.vio_init_vel_weight);
++    marg_data.H(i, i) = marg_data.is_sqrt ? std::sqrt(w) : w;
+   }
+ 
+   std::cout << "marg_H (sqrt:" << marg_data.is_sqrt << ")\n"
+@@ -175,7 +187,9 @@ void SqrtKeypointVioEstimator<Scalar_>::initialize(const Eigen::Vector3d& bg_,
+         while (!vision_data_queue.empty()) vision_data_queue.pop(curr_frame);
+       }
+ 
+-      if (!curr_frame.get()) {
++      // Plane: the IMU's end mark ends it too (the loops below only left
++      // themselves with it, and went on with an empty sample).
++      if (!curr_frame.get() || !data) {
+         break;
+       }
+ 
+@@ -190,6 +204,7 @@ void SqrtKeypointVioEstimator<Scalar_>::initialize(const Eigen::Vector3d& bg_,
+           data->gyro = calib.calib_gyro_bias.getCalibrated(data->gyro);
+           // std::cout << "Skipping IMU data.." << std::endl;
+         }
++        if (!data) break;
+ 
+         Vec3 vel_w_i_init;
+         vel_w_i_init.setZero();
+@@ -219,6 +234,47 @@ void SqrtKeypointVioEstimator<Scalar_>::initialize(const Eigen::Vector3d& bg_,
+         initialized = true;
+       }
+ 
++      // Plane: started from a known state at some moment before the first
++      // picture (which one comes first is not known beforehand): carry it on
++      // to that picture with the IMU.
++      if (!prev_frame && curr_frame->t_ns != last_state_t_ns) {
++        if (curr_frame->t_ns < last_state_t_ns) continue;
++        const int64_t t0 = last_state_t_ns, t1 = curr_frame->t_ns;
++        IntegratedImuMeasurement<Scalar> m(t0, bg, ba);
++        while (data && data->t_ns <= t0) {
++          data = popFromImuDataQueue();
++          if (!data) break;
++          data->accel = calib.calib_accel_bias.getCalibrated(data->accel);
++          data->gyro = calib.calib_gyro_bias.getCalibrated(data->gyro);
++        }
++        while (data && data->t_ns <= t1) {
++          m.integrate(*data, accel_cov, gyro_cov);
++          data = popFromImuDataQueue();
++          if (!data) break;
++          data->accel = calib.calib_accel_bias.getCalibrated(data->accel);
++          data->gyro = calib.calib_gyro_bias.getCalibrated(data->gyro);
++        }
++        if (!data) break;
++        if (m.get_start_t_ns() + m.get_dt_ns() < t1) {
++          const int64_t tmp = data->t_ns;
++          data->t_ns = t1;
++          m.integrate(*data, accel_cov, gyro_cov);
++          data->t_ns = tmp;
++        }
++        PoseVelBiasState<Scalar> next = frame_states.at(t0).getState();
++        m.predictState(frame_states.at(t0).getState(), g, next);
++        frame_states.clear();
++        imu_meas.clear();
++        last_state_t_ns = t1;
++        imu_meas[t1] = IntegratedImuMeasurement<Scalar>(t1, bg, ba);
++        frame_states[t1] = PoseVelBiasStateWithLin<Scalar>(
++            t1, next.T_w_i, next.vel_w_i, bg, ba, true);
++        marg_data.order.abs_order_map.clear();
++        marg_data.order.abs_order_map[t1] =
++            std::make_pair(0, POSE_VEL_BIAS_SIZE);
++        nullspace_marg_data.order = marg_data.order;
++      }
++
+       if (prev_frame) {
+         // preintegrate measurements
+ 
+@@ -239,6 +295,8 @@ void SqrtKeypointVioEstimator<Scalar_>::initialize(const Eigen::Vector3d& bg_,
+           data->gyro = calib.calib_gyro_bias.getCalibrated(data->gyro);
+         }
+ 
++        if (!data) break;
++
+         while (data->t_ns <= curr_frame->t_ns) {
+           meas->integrate(*data, accel_cov, gyro_cov);
+           data = popFromImuDataQueue();
+@@ -739,6 +797,27 @@ void SqrtKeypointVioEstimator<Scalar_>::marginalize(
+         lqr->get_dense_H_b(Q2Jp_or_H, Q2r_or_b);
+       }
+ 
++      // Plane: what the height said about the states that go now.
++      for (const auto& kv : vel_refs) {
++        if (kv.first >= last_state_to_marg || !aom.abs_order_map.count(kv.first))
++          continue;
++        const int idx = aom.abs_order_map.at(kv.first).first + 6;
++        const Scalar w = kv.second.w;
++        const Vec3 r =
++            frame_states.at(kv.first).getState().vel_w_i - kv.second.v;
++        if (is_lin_sqrt && marg_data.is_sqrt) {
++          const int n = Q2Jp_or_H.rows();
++          Q2Jp_or_H.conservativeResize(n + 3, Eigen::NoChange);
++          Q2r_or_b.conservativeResize(n + 3);
++          Q2Jp_or_H.template bottomRows<3>().setZero();
++          Q2Jp_or_H.template block<3, 3>(n, idx).diagonal().setConstant(w);
++          Q2r_or_b.template tail<3>() = w * r;
++        } else {
++          Q2Jp_or_H.diagonal().template segment<3>(idx).array() += w * w;
++          Q2r_or_b.template segment<3>(idx) += w * w * r;
++        }
++      }
++
+       stats_sums_.add("marg_linearize", t_linearize.elapsed()).format("ms");
+     }
+ 
+@@ -1008,6 +1087,60 @@ void SqrtKeypointVioEstimator<Scalar_>::marginalize(
+   stats_sums_.add("marginalize", t_total.elapsed()).format("ms");
+ }
+ 
++template <class Scalar_>
++void SqrtKeypointVioEstimator<Scalar_>::addVelRef() {
++  while (!vel_refs.empty() &&
++         vel_refs.begin()->first < frame_states.begin()->first)
++    vel_refs.erase(vel_refs.begin());
++  const double h = this->ground_height, sd = this->ground_height_sd;
++  if (!(sd > 0) || !(h > 1.5) || !opt_started) return;
++  const PoseVelBiasState<Scalar>& st = frame_states.at(last_state_t_ns).getState();
++  const Vec3 cam = (st.T_w_i * calib.T_i_c[0]).translation();
++  const Scalar speed = st.vel_w_i.norm();
++  if (speed < Scalar(3)) return;
++  // How far below the camera the points on the ground are, in the
++  // estimator's own scale: the middle value of all points seen well below the
++  // horizon. (Trees stand higher, but few are that close under the nose.)
++  Eigen::aligned_vector<Eigen::Matrix<double, 3, 1>> points;
++  std::vector<int> ids;
++  this->get_current_points(points, ids);
++  std::vector<double> below;
++  for (const auto& p : points) {
++    const Eigen::Vector3d d = p - cam.template cast<double>();
++    if (d.allFinite() && -d.z() > 0.2 * d.norm()) below.push_back(-d.z());
++  }
++  if (below.size() < 6) return;
++  auto middle = [](std::vector<double>& a) {
++    std::nth_element(a.begin(), a.begin() + a.size() / 2, a.end());
++    return a[a.size() / 2];
++  };
++  const double m = middle(below);
++  for (double& b : below) b = std::abs(b - m);
++  const double spread = 1.48 * middle(below) / m;
++  const double ratio = std::min(4.0, std::max(0.25, h / m));
++  const double rel = std::sqrt(sd * sd / (h * h) + 0.05 * 0.05 +
++                               spread * spread / below.size());
++  VelRef r;
++  r.v = st.vel_w_i * Scalar(ratio);
++  // The same height error stays for seconds: 20 readings a second say no
++  // more than one or two.
++  r.w = Scalar(1.0 / (config.vio_height_loosen * rel * std::max(5.0, double(speed) * ratio)));
++  vel_refs[last_state_t_ns] = r;
++}
++
++template <class Scalar_>
++Scalar_ SqrtKeypointVioEstimator<Scalar_>::velRefError() const {
++  Scalar e = 0;
++  for (const auto& kv : vel_refs) {
++    auto it = frame_states.find(kv.first);
++    if (it == frame_states.end()) continue;
++    const Scalar w2 = kv.second.w * kv.second.w;
++    e += Scalar(0.5) * w2 *
++         (it->second.getState().vel_w_i - kv.second.v).squaredNorm();
++  }
++  return e;
++}
++
+ template <class Scalar_>
+ void SqrtKeypointVioEstimator<Scalar_>::optimize() {
+   if (config.vio_debug) {
+@@ -1110,6 +1243,7 @@ void SqrtKeypointVioEstimator<Scalar_>::optimize() {
+         // linearize residuals
+         bool numerically_valid;
+         error_total = lqr->linearizeProblem(&numerically_valid);
++        error_total += velRefError();
+         BASALT_ASSERT_STREAM(
+             numerically_valid,
+             "did not expect numerical failure during linearization");
+@@ -1201,6 +1335,15 @@ void SqrtKeypointVioEstimator<Scalar_>::optimize() {
+           VecX b;
+ 
+           lqr->get_dense_H_b(H, b);
++          for (const auto& kv : vel_refs) {  // plane
++            auto it = frame_states.find(kv.first);
++            if (it == frame_states.end()) continue;
++            const int idx = aom.abs_order_map.at(kv.first).first + 6;
++            const Scalar w2 = kv.second.w * kv.second.w;
++            H.diagonal().template segment<3>(idx).array() += w2;
++            b.template segment<3>(idx) +=
++                w2 * (it->second.getState().vel_w_i - kv.second.v);
++          }
+ 
+           stats.add("get_dense_H_b", t.reset()).format("ms");
+ 
+@@ -1243,6 +1386,15 @@ void SqrtKeypointVioEstimator<Scalar_>::optimize() {
+ 
+           Timer t;
+           l_diff = lqr->backSubstitute(inc);
++          for (const auto& kv : vel_refs) {  // plane
++            auto it = frame_states.find(kv.first);
++            if (it == frame_states.end()) continue;
++            const Vec3 d = inc.template segment<3>(
++                aom.abs_order_map.at(kv.first).first + 6);
++            l_diff -= kv.second.w * kv.second.w *
++                      d.dot(it->second.getState().vel_w_i - kv.second.v +
++                            Scalar(0.5) * d);
++          }
+           stats.add("backSubstitute", t.reset()).format("ms");
+         }
+ 
+@@ -1288,7 +1440,8 @@ void SqrtKeypointVioEstimator<Scalar_>::optimize() {
+         }
+ 
+         Scalar after_error_total = after_update_vision_and_inertial_error +
+-                                   after_update_marg_prior_error;
++                                   after_update_marg_prior_error +
++                                   velRefError();
+ 
+         // check cost decrease compared to quadratic model cost
+         Scalar f_diff;
+@@ -1430,6 +1583,7 @@ template <class Scalar_>
+ void SqrtKeypointVioEstimator<Scalar_>::optimize_and_marg(
+     const std::map<int64_t, int>& num_points_connected,
+     const std::unordered_set<KeypointId>& lost_landmaks) {
++  addVelRef();
+   optimize();
+   marginalize(num_points_connected, lost_landmaks);
+ }

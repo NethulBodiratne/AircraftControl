@@ -1,44 +1,236 @@
 name: CI
 
+# A push is tested once. Its pull request shows the same results (they belong
+# to the commit), so only pull requests from forks run by themselves.
 on:
   push:
   pull_request:
 
+# A newer push to the same branch replaces a run still going (never on main).
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   tests-and-simulation:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: "**/requirements.txt"
       - name: Install simulator dependencies
         run: pip install -r sim/requirements.txt
+      - name: The browser simulator flies the same aircraft as the PC one
+        run: |
+          python3 sim/wasm/export_aircraft.py
+          git diff --exit-code -- ground/web/static/sim/aircraft.js || { echo "::error::aircraft.js is out of date: run python3 sim/wasm/export_aircraft.py and commit it"; exit 1; }
       - name: Build unit tests and simulator library
         run: cmake -S . -B build && cmake --build build -j
       - name: Unit tests
         run: ctest --test-dir build --output-on-failure
+      - name: Telemetry protocol (firmware C++ vs ground station Python)
+        run: python3 tests/test_protocol.py
+      - name: Ground station hands every frame to the browser
+        run: |
+          pip install -r ground/requirements.txt
+          python3 tests/test_gcs_server.py
       - name: Flight regression (fixed scenarios + 20 random)
         run: python3 sim/regression.py --monte-carlo 20
+      - name: Cold starts (the dongle somewhere new each flight; median of 5)
+        run: python3 sim/coldstart.py --flights 5 --no-baseline --median
+      - name: Ground-station link against the simulator
+        run: python3 tests/test_gcs_link.py && python3 tests/test_video_stats.py
+      - name: Browser simulator and runway recognition (flight core compiled to WebAssembly)
+        run: |
+          sudo apt-get install -y clang lld
+          sim/wasm/build.sh
+          node tests/test_runway.js & runway=$!
+          node tests/test_placer.js
+          node tests/test_obstacles.js
+          node tests/test_field.js
+          node tests/test_browser_sim.js
+          node tests/test_landing.js
+          node tests/test_plan.js
+          wait $runway
+
+  pi-vio:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    # The Pi program (pi/vio) without Basalt: libcamera (camera code compiled,
+    # no camera present), unit and link tests. Basalt: the two jobs below.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libcamera headers
+        run: sudo apt-get update && sudo apt-get install -y libcamera-dev
+      - name: Build
+        run: cmake -S pi/vio -B pi/vio/build && cmake --build pi/vio/build -j
+      - name: Tests (clock sync, blade mask, exposure, recorder, link over a pty)
+        run: ctest --test-dir pi/vio/build --output-on-failure
+      - name: Shell scripts parse
+        run: for f in pi/vio/scripts/*.sh; do sh -n "$f"; done
+
+  vio:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    # Camera navigation with Basalt from its pinned sources, on drawn pictures
+    # whose right answer is known (pi/vio/tools): the calibration, a flight,
+    # and starting again in the air.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libcamera-dev libeigen3-dev libtbb-dev libfmt-dev nlohmann-json3-dev libcereal-dev libopencv-dev
+          pip install -r sim/requirements.txt
+      - name: Basalt sources (pinned, with our patch)
+        run: sh pi/vio/basalt/fetch.sh
+      - name: Build
+        run: cmake -S pi/vio -B pi/vio/build -G Ninja -DWITH_BASALT=ON -DBASALT_TOOLS=ON && cmake --build pi/vio/build
+      - name: Unit tests with Basalt
+        run: pi/vio/build/test_pi
+      - name: A simulated flight, its true motion and both IMUs
+        run: |
+          cmake -S . -B build && cmake --build build -j --target fcsil
+          python3 sim/sil.py --mission circuit --vio --arm-at 6 --seed 2 --wind 2 --wind-dir 20 --turbulence 1 --duration 200 --truth truth.csv
+      - uses: actions/upload-artifact@v4
+        with: { name: vio-truth, path: truth.csv, retention-days: 3 }
+      - name: Calibration, flight, main IMU lost, tracking lost, program restarted
+        run: sh pi/vio/tests/replay.sh pi/vio/build truth.csv
+
+  pi-binary:
+    needs: vio
+    # The programs for the Pi Zero 2 W, built on an ARM machine against the
+    # libraries of Raspberry Pi OS Bookworm, and the same tests with them.
+    # Download "pi-vio" from the run's page.
+    runs-on: ubuntu-24.04-arm
+    container: debian:bookworm
+    steps:
+      - run: apt-get update -q && apt-get install -y -q --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v4
+      - name: Build
+        run: sh pi/vio/scripts/container-build.sh
+      - name: Unit tests
+        run: pi/vio/build-arm64/test_pi
+      - uses: actions/download-artifact@v4
+        with: { name: vio-truth }
+      - name: The same calibration and flights with the Pi's own code
+        run: apt-get install -y -q --no-install-recommends python3 && sh pi/vio/tests/replay.sh pi/vio/build-arm64 truth.csv
+      - uses: actions/upload-artifact@v4
+        with: { name: pi-vio, path: pi/vio/build-arm64/pi, retention-days: 90 }
 
   firmware:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
+    env:
+      # Pinned: a new core is tried on purpose, not whenever it comes out.
+      ESP32_CORE: "4.0.0"
     strategy:
       fail-fast: false
       matrix:
         fqbn:
           - esp32:esp32:nano_nora
           - esp32:esp32:XIAO_ESP32S3
+          # ESP32-S3-DevKitC-1 N16R8: the v1 profile (DEVKITC1_V1) by default
+          - esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M
           - esp32:esp32:esp32
           - arduino:avr:mega
     steps:
       - uses: actions/checkout@v4
       - uses: arduino/setup-arduino-cli@v2
+      # One cache for the four ESP32 boards (they use the same toolchain).
+      - name: Toolchain from the cache
+        if: startsWith(matrix.fqbn, 'esp32:')
+        id: core
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            !~/.arduino15/staging
+          key: arduino-esp32-${{ env.ESP32_CORE }}
       - name: Install core
+        if: steps.core.outputs.cache-hit != 'true'
         run: |
-          arduino-cli config init
+          arduino-cli config init --overwrite
           arduino-cli config set board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core update-index
-          arduino-cli core install "$(echo '${{ matrix.fqbn }}' | cut -d: -f1-2)"
-      - name: Compile
+          case '${{ matrix.fqbn }}' in
+            esp32:*) arduino-cli core install "esp32:esp32@$ESP32_CORE" ;;
+            *) arduino-cli core install arduino:avr ;;
+          esac
+      # The default build of the Nano ESP32 and the DevKitC-1 IS the flying
+      # configuration (Wi-Fi, ground dongle, Pi switch, gear, boom compass on
+      # its own bus).
+      # The ESP32 has no double-precision hardware: on the Nano ESP32 the same
+      # build fails on any float silently widened to double in our own code
+      # (core/ and link/ are also checked in the host build). The warning flag
+      # does not change the program, so its size is the -Os figure below.
+      - name: Compile (default; the v1 aircraft on the Nano ESP32 and DevKitC-1)
+        if: matrix.fqbn != 'esp32:esp32:nano_nora'
         run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} firmware/AircraftControl
+      - name: Compile the v1 aircraft, no float widened to double (Nano ESP32)
+        if: matrix.fqbn == 'esp32:esp32:nano_nora'
+        shell: bash
+        run: |
+          arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-Wdouble-promotion" --output-dir out_Os firmware/AircraftControl 2>&1 | tee build.log
+          grep -E "sketch/.*Wdouble-promotion" build.log | sed -E 's#.*sketch/##' | sort -u > promo.txt || true
+          echo "double promotions in firmware sources: $(wc -l < promo.txt)"; cat promo.txt
+          test ! -s promo.txt
+      # -Os (Arduino's default) vs -O2: program size against the 3 MB app
+      # partition, and the RAM sections. Which one flies is decided by the
+      # board's own "loop max" (docs/performance.md); this only reports the cost.
+      - name: Size report, -Os vs -O2 (Nano ESP32)
+        if: matrix.fqbn == 'esp32:esp32:nano_nora'
+        run: |
+          arduino-cli compile -b ${{ matrix.fqbn }} --build-property "compiler.optimization_flags=-O2" --output-dir out_O2 firmware/AircraftControl > /dev/null
+          SIZE=$(ls ~/.arduino15/packages/esp32/tools/esp-x32/*/bin/xtensa-esp32s3-elf-size | head -1)
+          echo "| build | flash code+data (bytes) | IRAM | DRAM | of 3 MB app partition |" >> $GITHUB_STEP_SUMMARY
+          echo "|---|---|---|---|---|" >> $GITHUB_STEP_SUMMARY
+          for o in Os O2; do
+            elf=$(ls out_$o/*.elf)
+            bin=$(ls out_$o/*.ino.bin)
+            flash=$(stat -c %s "$bin")
+            iram=$($SIZE -A "$elf" | awk '/^\.iram0\.(text|vectors)/{s+=$2} END{print s}')
+            dram=$($SIZE -A "$elf" | awk '/^\.dram0\.(data|bss)/{s+=$2} END{print s}')
+            pct=$(awk -v f=$flash 'BEGIN{printf "%.1f %%", 100*f/3145728}')
+            echo "-$o: image $flash bytes ($pct of the app partition), IRAM $iram, DRAM $dram"
+            echo "| -$o | $flash | $iram | $dram | $pct |" >> $GITHUB_STEP_SUMMARY
+          done
+      - name: Compile the bare bench board (no v1 profile)
+        if: matrix.fqbn == 'esp32:esp32:nano_nora'
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DNANO_ESP32_V1=0" firmware/AircraftControl
+      # The radio UART uses the Nano's D0/D1, which are the mission switch and
+      # the gear servo: the pin check refuses that unless both are moved off.
+      - name: Compile the DevKitC-1 bare bench board (no v1 profile)
+        if: startsWith(matrix.fqbn, 'esp32:esp32:esp32s3')
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DDEVKITC1_V1=0" firmware/AircraftControl
+      # (Not the DevKitC-1: all its clean pins are in use, so it has no radio UART.)
+      - name: Compile with the telemetry radio link (TELEM_UART 1)
+        if: matrix.fqbn != 'esp32:esp32:XIAO_ESP32S3' && matrix.fqbn != 'esp32:esp32:nano_nora' && !startsWith(matrix.fqbn, 'esp32:esp32:esp32s3')
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DTELEM_UART=1" firmware/AircraftControl
+      - name: Compile the Nano ESP32 with the telemetry radio (gear and mission bit 2 off)
+        if: matrix.fqbn == 'esp32:esp32:nano_nora'
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DNANO_ESP32_V1=0 -DTELEM_UART=1 -DPIN_GEAR_SERVO=-1 -DPIN_GEAR_FB=-1 -DPIN_MISSION_2=-1" firmware/AircraftControl
+      # The plane as its own access point. On the v1 boards the default build
+      # is Wi-Fi with the dongle, so there only the dongle is switched off.
+      - name: Compile with Wi-Fi telemetry and no dongle (ESP32 only)
+        if: startsWith(matrix.fqbn, 'esp32:')
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DTELEM_UART=2 -DGS_DONGLE=0" firmware/AircraftControl
+      # Radio link to the ground dongle (docs/radio-link.md): link tiers,
+      # long-range mode, ESP-NOW and FTM. The S3 and the Nano ESP32 (also an
+      # S3) have FTM; the classic ESP32 builds the RSSI-only variant.
+      # (The Nano ESP32 and the DevKitC-1 have it in their default build.)
+      - name: Compile with the ground dongle link (GS_DONGLE 1)
+        if: matrix.fqbn == 'esp32:esp32:XIAO_ESP32S3' || matrix.fqbn == 'esp32:esp32:esp32'
+        run: arduino-cli compile --warnings default -b ${{ matrix.fqbn }} --build-property "compiler.cpp.extra_flags=-DTELEM_UART=2 -DGS_DONGLE=1" firmware/AircraftControl
+      - name: Compile the ground dongle and the FTM bench sketch (ESP32-S3)
+        if: matrix.fqbn == 'esp32:esp32:XIAO_ESP32S3'
+        run: |
+          arduino-cli compile --warnings default -b ${{ matrix.fqbn }} firmware/Dongle
+          arduino-cli compile --warnings default -b ${{ matrix.fqbn }} firmware/FtmBench

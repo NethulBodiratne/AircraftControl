@@ -1,89 +1,155 @@
 # Hardware selection
 
-Choices for a small (~1 m span, ~0.8–1 kg) 3D‑printed electric plane with
-tricycle gear, flying short autonomous test missions at 5–30 m altitude
-without GPS. The firmware's sensor drivers sit behind a small HAL
-(`firmware/AircraftControl/src/hal/`), so you can swap any part later and
-only rewrite its driver.
+The v1 aircraft: a 3D-printed 2 m glider-style plane (XFLR5's default plane
+until the real model arrives), motor in the nose, a tail-wheel layout with
+folding main legs, flying short autonomous test missions at 5–30 m without
+GPS or an RC receiver. The full build plan (parts list with prices, layout,
+power budget, wiring diagrams) is the claude.ai document "AircraftControl –
+wiring, layout and power budget"; this page explains the sensor choices and
+how the firmware uses them. The drivers sit behind a small HAL
+(`firmware/AircraftControl/src/hal/`), so any part can be swapped by
+rewriting only its driver.
 
-## Recommended parts
+## Parts the firmware expects (v1)
 
-| Role | Part | Why |
-|---|---|---|
-| Flight computer | **Arduino Nano ESP32** (ESP32‑S3) | Official Arduino board in the Nano footprint and pin labels, 240 MHz dual core with an FPU, 16 MB of flash for on‑board flight logs, 3.3 V logic that matches all the sensors below. |
-| Smallest alternative | Seeed **XIAO ESP32‑S3** | 21 × 17.8 mm. It has only 11 pins, so the IMU runs on I2C and the mission is picked from the console. |
-| IMU (gyro + accel) | **TDK ICM‑42688‑P** on SPI | See the comparison below. |
-| Barometer | **Bosch BMP581** (Adafruit or SparkFun breakout) | Very low noise. Adafruit quotes ±0.4 Pa relative accuracy, about ±3 cm of altitude. |
-| Downward rangefinder (optional) | **Benewake TF‑Luna** lidar, I2C mode | 0.2–8 m. Used for a precise flare and touchdown. Much better outdoors than VL53L1X or ultrasonic sensors. |
-| Airspeed (optional) | **MS4525DO** pitot module | The standard ArduPilot/PX4/INAV part. Improves speed control in wind. |
-| RC receiver (strongly recommended) | Any receiver with **PPM** output | Lets you take over manually at any moment. |
-| Power | ESC with a 5 V BEC (≥ 3 A for 4 servos) | The servos run from the BEC. Sensors take 3.3 V from the Nano ESP32. |
+| Role | Part | Bus / address | Notes |
+|---|---|---|---|
+| Flight computer | **ESP32-S3-DevKitC-1 N16R8** (ESP32-S3-WROOM-1, PCB antenna) | — | Needs 5 V on its 5V pin from a **5 V BEC** off the pack. Builds the v1 profile by default (`DEVKITC1_V1`, see [wiring.md](wiring.md)). The Arduino Nano ESP32 is still supported (`NANO_ESP32_V1`, runs off the 3S pack directly); pins below are DevKitC-1 GPIO (Nano pin in brackets). |
+| Main IMU | **ICM-42688-P** | SPI, CS GPIO10 (D10) | See the comparison below. |
+| Backup IMU + backup compass | **ICM-20948** | I2C 0x69 (its AK09916 at 0x0C) | A different chip from the main IMU, on a different bus. |
+| Static barometer | **BMP280** | I2C **0x77** (SDO to 3.3 V) | A BMP581 at 0x47/0x46 is still supported and is found first if fitted. |
+| Pitot barometer (optional, not budgeted for now: without it the airspeed comes from a thrust–drag model plus VIO and radio ranges, [radio-link.md](radio-link.md)) | **BMP280** on the pitot tube | I2C **0x76** | Airspeed = pitot − static (`as_src 1`, set automatically when no MS4525DO is found). Each BMP280 stays on its own address. |
+| Downward rangefinder | **VL53L1X** (short mode) | I2C 0x29 | 4 cm to about 1.3 m in sunlight, 4 m in the dark. A TF-Luna (0x10, 0.2–8 m) is also supported. |
+| Boom compass | **QMC5883L or QMC5883P** | **second I2C bus** (SDA GPIO15 / SCL GPIO16; A6 / A7), 0x0D or 0x2C | Boards sold as "GY-271 QMC5883L" often carry the QMC5883P; the driver reads either. |
+| Current and voltage | **INA226** with an R002 (2 mΩ) shunt | I2C 0x40 | The only battery source when fitted (no analog fallback). |
+| ESC | BLHeli_S 20 A, set to Bidirectional for reverse thrust | PWM GPIO14 (D4) | `esc_3d 1` with a bidirectional ESC only. |
+| Servos | 5 × EMAX ES9051 (4 surfaces + gear) | PWM | Gear servo on GPIO21 (D1), its potentiometer wiper on GPIO1 (A3). |
+| Camera and vision computer | Raspberry Pi Zero 2 W + Camera Module 3 Wide (in the canopy, looking forward through the propeller) | UART GPIO17/18 (A0/D0) (VIO link) + Wi-Fi | Powered through a switch on GPIO42 (D2). Records the flight and runs VIO ([vio.md](vio.md)). |
 
-Not used in v1: a magnetometer (motor, ESC and battery currents inside a
-small fuselage make it unreliable) and GPS. **GPS (e.g. a u‑blox M10) is the
-most valuable next addition.** Without it, wind drifts the plane and it lands
-some distance from where it took off; the simulator shows how far.
+Not fitted: an RC receiver and GPS. The ground station's Wi-Fi manual
+control replaces the receiver. The plane finds its position from the camera
+and the radio ranges to the dongle, and lands by it ([takeoff-landing.md](takeoff-landing.md),
+"Navigation"), to about 10 m. A u-blox M10 GPS module would be the next
+addition if that is not enough.
 
-## IMU: why the ICM‑42688‑P
+## IMU: why the ICM-42688-P
 
 A flight controller needs the raw rotation rate, fast, with little noise and
 little delay. It also needs full control of the filtering. Chips that fuse
 the data internally (BNO055/BNO085/BNO086) are tuned for phones and VR
-headsets. They report orientation, not the low‑latency rates a control loop
-wants, and their accuracy depends on a magnetometer that won't behave
-inside this fuselage. So the recommendation is a **raw 6‑axis IMU**, with the
-fusion done by the firmware's own filter, which the simulator has already
-tested.
+headsets: they report orientation, not the low-latency rates a control loop
+wants. So the recommendation is a **raw 6-axis IMU**, with the fusion done by
+the firmware's own filter, which the simulator tests.
 
 | Candidate | Verdict |
 |---|---|
-| **ICM‑42688‑P** ✅ | Lowest gyro noise of your list (2.8 mdps/√Hz) and the de‑facto standard in FPV and wing flight controllers. On‑chip anti‑alias and low‑pass filters, SPI at 24 MHz, 1 kHz+ output. The driver is in `hal/imu_icm42688.cpp`. Caveat: availability. Some breakout makers have reported supply shortages and price spikes. |
-| ICM‑45686 (not on your list) | TDK's newer part. ±4000 dps / ±32 g, "BalancedGyro" vibration rejection, better temperature and solder stability. Pixhawk 6X Pro uses it as one of its IMUs. **Best alternative if the 42688‑P is hard to get.** Fewer hobby breakouts so far, and it needs a small new driver. |
-| BMI088 (not on your list) | Bosch's drone IMU: vibration robust, ±24 g, used in many Pixhawk‑class autopilots. Noisier than the TDK parts. Prefer SPI; there are known jitter problems with its I2C driver in PX4. |
-| LSM6DSV16X (not on your list) | ST part with built‑in low‑power sensor fusion. Users report noticeable drift from that fusion output, so it would be run raw here, where it brings no gain over the 42688‑P. |
-| BNO085 / BNO086 | Easiest to start with, since it outputs quaternions directly. The BNO086 is a drop‑in successor to the BNO085. Fine for attitude display, but the fused output, its latency and the magnetometer dependence make it a poorer fit for closed‑loop control. |
-| LSM6DSOX | Good low‑power IMU, but its machine‑learning core is no use here and it is noisier than the 42688‑P. |
-| MPU‑6050 | End‑of‑life and noisier. Avoid. |
-| BNO055 | 100 Hz fusion and I2C clock‑stretching problems (ESP32 is sensitive to them). Avoid. |
+| **ICM-42688-P** ✅ | Low gyro noise (2.8 mdps/√Hz) and the de-facto standard in FPV and wing flight controllers. On-chip anti-alias and low-pass filters, SPI at 24 MHz, 1 kHz output. Driver: `hal/imu_icm42688.cpp`. |
+| ICM-45686 | TDK's newer part, ±4000 dps / ±32 g, better vibration rejection. Best alternative if the 42688-P is hard to get; needs a small new driver. |
+| BMI088 | Bosch's drone IMU, vibration-robust, noisier than the TDK parts. Prefer SPI. |
+| LSM6DSV16X | Would be run raw here, where it brings no gain over the 42688-P. |
+| BNO085 / BNO086 | Fused output, its latency and its magnetometer dependence make it a poor fit for closed-loop control. |
+| MPU-6050, BNO055 | Avoid (end-of-life and noisy; 100 Hz fusion and I2C clock stretching). |
 
-Mounting matters more than the chip. Mount the IMU near the centre of
-gravity on a little foam or silicone so motor vibration doesn't reach it,
-keep it away from the ESC, and route servo wires away from the SPI lines.
+Mount both IMUs side by side on the flight-controller shelf near the CG, on
+foam tape, axes parallel, so their readings can be compared directly.
 
-## Altitude sensing
+## Altitude and airspeed
 
-* **Barometer (BMP581)** is the main altitude source. Shield it from light
-  (a bit of open‑cell foam over it) and from the propeller's air blast.
-  Pressure errors at speed are normal. The simulator models a small one.
-* **Rangefinder (TF‑Luna)** is only used close to the ground: take‑off
-  detection, flare height and touchdown. It is optional; without it the
-  barometer is used, and the simulator confirms the landings still work.
-  * VL53L1X: ST and ArduPilot both say it is unreliable in bright sunlight.
-  * HC‑SR04 ultrasonic: picks up propeller noise, runs at 5 V, has a wide
-    cone and is slow. Avoid.
-  * TF‑Luna cannot see closer than 0.2 m. The firmware treats a reading that
-    drops below that minimum near the ground as "on the ground". Set
-    `range_mount_m` to the sensor's height above the runway with the
-    aircraft on its wheels.
+* **Static barometer (BMP280, 0x77)** is the main altitude source. Its port
+  must see static pressure, not cabin pressure: the pod has a cooling inlet
+  in the nose and no defined outlet, so cabin pressure rises with speed.
+  Fit two small static holes on the pod sides, tube them to a printed cap
+  sealed over the sensor, and keep it out of the light. The driver reports a
+  sample only when the conversion has changed (the BMP280 has no data-ready
+  flag); raw values frozen for 300 ms mark it failed and it is set up again
+  (a brown-out leaves it in sleep mode with the last result frozen).
+* **Pitot barometer (BMP280, 0x76)**: total pressure from the pitot tube.
+  Airspeed = pitot − static − `as_zero_pa`. Two separate sensors drift apart
+  with temperature (the datasheet's offset coefficient is about ±1.5 Pa/K),
+  and at the stall the dynamic pressure is only about 25–35 Pa, so treat
+  airspeed below about 8 m/s as approximate. The zero is taken at
+  calibration and again during the last 1.5 s of the countdown, if the readings
+  are steady and within 15 Pa of the last zero (a gust on the pitot is not
+  taken as zero).
+* **Rangefinder (VL53L1X)**: only used near the ground (lift-off detection,
+  flare and touchdown). In sunlight it reads to about 1.3 m; the flare starts
+  at about 0.9 m. The driver reports a reading only when the sensor's
+  data-ready flag is set and marks the sensor failed when no new reading has
+  come for about three measurement periods (75 ms at 40 Hz). The flight core
+  also ignores it when it disagrees with the barometer by more than 3 m.
+  Mounting: in the ventral hatch at the lowest point of the pod, looking
+  straight down through a hole (no window), protective film removed. The
+  firmware turns the slant reading into the height of the lowest main wheel
+  using the attitude and `range_dx_m` (0.14 m ahead of the main wheels),
+  `main_half_track_m` (0.095 m) and `range_mount_m` (0.10 m, the sensor's
+  height above the ground standing level on the wheels). Check on the bench:
+  hold it 0.5 m above the floor at 0°, 10° and 20° of tilt and compare `agl`
+  with a tape measure.
+* A **MS4525DO** differential pressure sensor is still supported for
+  airspeed (`as_src 0`); most modules need a 4.5–5.5 V supply with their I2C
+  lines held at 3.3 V.
 
-## Airspeed (optional)
+## Compasses
 
-Without a pitot tube the firmware flies fixed throttle settings and assumes
-cruise speed for its turn maths. That works in light wind; the regression
-suite checks it. With an MS4525DO fitted, throttle holds airspeed and the
-attitude filter's turn compensation becomes exact. Note that many MS4525DO
-modules are specified for a **4.5–5.5 V supply**: power the module from 5 V
-and make sure its I2C lines are pulled up to 3.3 V (or use a level shifter)
-when it is connected to an ESP32.
+Two compasses in different places, with the gyro as referee: the boom
+compass (QMC5883L or QMC5883P) inside the tail boom, away from the battery
+and motor currents, on its own I2C bus; and the ICM-20948's compass at the
+CG as the backup. Calibration, current compensation and the cross-checks are
+in [redundancy.md](redundancy.md).
+
+## Is one ESP32 enough?
+
+Yes, for flying, telemetry (including Wi-Fi) and a future GPS. Not for
+vision. Rough budget on an ESP32-S3 (240 MHz, dual core, hardware floating
+point), per 5 ms control cycle at 200 Hz:
+
+| Work | Time | Notes |
+|---|---|---|
+| Flight core (estimators, state machine, PIDs, calibration) | ~50–150 µs | about 7,400 instructions a step, counted on a PC |
+| IMU read over SPI | ~30–60 µs | every cycle |
+| Barometers, rangefinder, compasses, INA226 over I2C | ~100–300 µs | staggered |
+| Telemetry frame + UDP write | ~50–300 µs | at most one frame per cycle |
+| **Total** | **~0.3–0.7 ms of 5 ms (~5–15 %)** | |
+
+The Wi-Fi stack runs on the other core. The firmware measures its own load
+(`SYS.cpu_pct`, Developer → Health). A task watchdog resets the board if a
+cycle hangs for 1 s, and a reset in the air restarts straight into a
+motor-off glide-down ([redundancy.md](redundancy.md)).
+
+Vision runs off the flight controller: the camera and VIO run on the Pi
+Zero 2 W, which sends velocity and position estimates over a UART
+([vio.md](vio.md)). The flight controller checks every estimate and drops
+the Pi if it goes quiet, so a camera or Pi crash only takes away the
+position estimate; the plane keeps flying on its own sensors.
+
+## The radio antenna on the plane
+
+The DevKitC-1's ESP32-S3-WROOM-1 module has its antenna printed at the
+module's end, overhanging the board edge (the Nano ESP32's NORA-W106 is
+built the same way), so the board's placement is the antenna's placement:
+
+* **Line it up with the dongle's antenna.** Both small PCB antennas are
+  linearly polarised along their main trace. Mount the dongle upright and
+  the plane's board so that trace stands vertical too in level flight: then
+  the pattern is round in azimuth (the dongle can be in any direction) and
+  the weak spots point up and down, which only matters passing overhead.
+  Crossed polarisations cost 10–20 dB, more than the whole margin between
+  WEAK and SLIM.
+* **Keep the antenna end clear of conductors.** The LiPo, the motor and ESC
+  wiring and any carbon rod shadow 2.4 GHz behind them. Put the antenna end
+  where the fewest of them sit between it and the ground below and to the
+  sides (high in the fuselage, away from the battery bay), with at least
+  1–2 cm clear of wires and the ground plane of other boards.
+* **Measure, don't guess.** On the ground, 20–30 m from the dongle, turn the
+  plane through 360° in steps of 30° (and bank it ±30°): the FtmBench `tlm`
+  lines and the ground station's signal meter show the pattern. A null of
+  more than ~10 dB in one direction means move or turn the board.
 
 ## Sources
 
-* TDK InvenSense ICM‑42688‑P product page and SmartMotion flyer (noise figures).
-* TDK ICM‑45686 product page and datasheet highlights.
-* Bosch BMI088 product page; FCBase notes on the PX4 I2C driver issue.
-* ST community threads on LSM6DSV16X SFLP drift.
-* CEVA / Mouser BNO085/BNO086 notes; SparkFun BNO086 breakout page.
-* Adafruit BMP580/581/585 guide; Bosch BMP581 announcement.
-* ArduPilot VL53L0X/VL53L1X page; ST community threads on VL53L1X in sunlight.
-* Holybro / RMRC MS4525DO module specifications; PX4 airspeed sensor docs.
-* Seeed XIAO ESP32‑S3 wiki (dimensions).
+* TDK InvenSense ICM-42688-P and ICM-45686 product pages; Bosch BMI088.
+* Bosch BMP280 datasheet (noise, offset temperature coefficient).
+* ST VL53L1X datasheet and Ultra Lite Driver; ESPHome VL53L1X notes.
+* QST QMC5883L and QMC5883P datasheets; Adafruit QMC5883P guide.
+* TI INA226 datasheet (Mask/Enable register, conversion ready flag).
+* Holybro / RMRC MS4525DO module specifications.

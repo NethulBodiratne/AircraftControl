@@ -1,44 +1,56 @@
-# AircraftControl <br>
+# AircraftControl
 
-This project has two variations. <br>
-A. Arduino Flight Controller. aircraft_control1_Ardu.ino: C++ code which reads sensors to fly the plane in various modes. Designed to run on an Arduino. <br>
-B. Raspberry Pi Flight Controller. aircraft_controlX_RPi.py: Python code that senses the orientation of an aircraft and adjusts accordingly. Designed to run on a SenseHat. <br>
+Autonomous flight controller for a 3D-printed plane: portable C++ flight
+core (ESP32 / Arduino), a JSBSim software-in-the-loop simulator that runs the
+same code, and a ground station.
 
-A. Arduino Flight Controller <br>
-A1. Overview <br>
-This project is an autonomous flight controller for a 3D-printed aircraft I designed, written in Arduino C++. It utilizes multiple flight modes, onboard sensors, and a state-machine architecture to execute predefined flight plans, including takeoff, level flight, landing, and holding patterns. It also logs all events to an SD card for post-flight analysis. Flight modes are selected by digital pins, and each mode corresponds to a different flight plan (e.g, stopped, taxi, short flight, etc.).
+| | |
+|---|---|
+| Flight software | `firmware/AircraftControl` (Arduino IDE / arduino-cli, PlatformIO) |
+| Simulator | `python3 sim/sil.py --mission circuit --plot` — see [docs/simulation.md](docs/simulation.md) |
+| Ground station | `python3 ground/gcs.py` — see [docs/ground-station.md](docs/ground-station.md) |
+| Fly the simulator from the ground station | `python3 sim/sil.py --gcs` + `python3 ground/gcs.py --link udp` |
+| Simulator in the browser (no install) | open `ground/web/index.html` → Start the simulator |
+| Camera navigation (Pi Zero 2 W, Basalt VIO) | `pi/vio` — see [docs/vio.md](docs/vio.md) |
+| Timing, power and how to profile | [docs/performance.md](docs/performance.md), `tests/profile` |
+| Calibration (ground, weight & balance, in flight) | [docs/inflight-calibration.md](docs/inflight-calibration.md) |
+| Telemetry protocol | [docs/telemetry-protocol.md](docs/telemetry-protocol.md) |
+| Radio link, ranging, navigation | [docs/radio-link.md](docs/radio-link.md) |
+| Take-off, landing, manual flying | [docs/takeoff-landing.md](docs/takeoff-landing.md) |
+| Redundant sensors | [docs/redundancy.md](docs/redundancy.md) |
+| Obstacle detection | [docs/obstacle-detection.md](docs/obstacle-detection.md): which neural network, how it was tested, limits |
+| Flight plans (points round the dongle) | [docs/flight-plan.md](docs/flight-plan.md) |
+| No-fly areas, return and land | [docs/no-fly.md](docs/no-fly.md) |
+| Best range speed (self-tuning) | [docs/best-range-speed.md](docs/best-range-speed.md) |
+| Held for later | [docs/deferred.md](docs/deferred.md) |
+| Hardware, wiring, conventions | [docs/hardware.md](docs/hardware.md), [docs/wiring.md](docs/wiring.md), [docs/conventions.md](docs/conventions.md) |
+| Real aircraft model (from XFLR5) | [docs/aero-analysis.md](docs/aero-analysis.md) |
+| Before flying | [docs/flight-test-plan.md](docs/flight-test-plan.md) |
 
-A2. Sensors <br>
-A list of sensors the software uses includes: <br>
-1. IMU (Gyroscope & Accelerometer) for sensing the orientation of the plane.
-2. Distance Sensor (Ultrasonic or ToF) mounted underneath the plane to detect altitude.
-3. Magnetometer for detecting heading.
+---
 
-A3. Flight Plans <br>
-Binary Input  |  Mode Name                 |  Description                                                          | <br>
-0000          |  MODE_RESET_SENSORS        |  Resets sensors after ensuring plane is stationary                    | <br>
-0001          |  MODE_STOPPED              |  Parks the plane and checks if it's stationary                        | <br>
-0010          |  MODE_TAXI                 |  Taxi the plane on the runway                                         | <br>
-0011          |  MODE_TAKEOFF_LEVEL_LAND   |  Takeoff --> Level flight for set duration --> Landing                | <br>
-0100          |  MODE_HOLDING_PATTERN      |  Takeoff --> Holding pattern (circular) for duration --> Landing      | <br>
+## The v1 aircraft
 
-Additional modes can be added by expanding the Mode enum and updating the switch logic in loop().
+> **No hardware exists yet.** No parts have been bought, nothing has been
+> bench-tested and nothing has flown. Every result in this repository comes
+> from simulators, tests on PCs and CI machines, or published figures.
 
-A4. Logging <br>
-Flight logs are saved to flight_log.txt on the SD card and display information on events with timestamps. Examples of the display include: <br>
-Time: 00 MIN : 05 SEC : 024 MSEC - Entered MODE_TAXI <br>
-Time: 00 MIN : 10 SEC : 011 MSEC - Plane has completed taxi and stopped. <br>
-Time: 00 MIN : 12 SEC : 345 MSEC - Error: Plane is not stationary as expected! <br>
+A 2 m, about 0.8–1.25 kg 3D-printed plane with the motor in the nose, a
+tail wheel and folding main legs, flown from an ESP32-S3-DevKitC-1 N16R8
+(the default build for "ESP32S3 Dev Module" is its `DEVKITC1_V1` profile:
+Wi-Fi telemetry, landing gear, Pi Zero power switch, boom compass on its own
+I2C bus; the Arduino Nano ESP32's `NANO_ESP32_V1` profile is kept). No GPS and no RC
+receiver: manual flying is from the ground station over Wi-Fi, and the
+autopilot steers by the camera and the radio ranges, to about 10 m.
+A Pi Zero 2 W with a Camera Module 3 Wide records each flight and runs
+visual-inertial odometry; the flight computer turns that, and radio ranges to
+a ground "dongle" on the laptop, into a position, wind and height estimate.
+The simulators fly a JSBSim model of this plane at 1.0–1.25 kg.
 
-A5. Errors/Unexpected Behaviour <br>
-If an error or an unexpected behaviour occurs, the system will record the time and error details in the flight log and trigger the error LED.
+## First version (kept for reference)
 
-
-A6. To Be Completed <br>
-- Implement full takeOff(), land(), and holdingPattern() logic.
-- Add PID control for altitude and orientation.
-- Integrate GPS for more complex flight patterns.
-- Improve getCurrentAltitude() accuracy.
-- Implement telemetry over serial or RF.
-
-
+The files at the top of the repository (`aircraft_control1_Adru.ino`,
+`test_aircraft_control1_Ardu.ino`, `aircraft_control*_RPi.py`,
+`PID_control1.py`) are the first draft, an Arduino and a Raspberry Pi
+Sense HAT version. They are not built or used by anything here; the same
+draft is on the `obsolete-rough-draft` branch.

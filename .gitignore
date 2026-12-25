@@ -5,3 +5,12 @@ __pycache__/
 *.pyc
 .pio/
 .vscode/
+
+# Ground station: flight logs, photos/videos and local settings
+ground/logs/
+ground/media/
+ground/settings.json
+
+# Basalt sources and Pi builds
+pi/vio/ext/
+pi/vio/build*/

@@ -12,6 +12,8 @@ void AttitudeEstimator::reset() {
   q1_ = q2_ = q3_ = 0.0f;
   biasX_ = biasY_ = biasZ_ = 0.0f;
   roll_ = pitch_ = yaw_ = 0.0f;
+  speed_ = -1.0f;
+  accelX_ = alongX_ = 0.0f;
 }
 
 void AttitudeEstimator::initFromAccel(const float accel[3]) {
@@ -54,7 +56,7 @@ Vec3 AttitudeEstimator::bodyToNed(const Vec3& v) const {
 }
 
 void AttitudeEstimator::update(const float gyro[3], const float accel[3],
-                               float airspeed, float dt) {
+                               float airspeed, float dt, bool measured) {
   float gx = gyro[0], gy = gyro[1], gz = gyro[2];
 
   // Remove centripetal acceleration (omega x v with v = [V,0,0]).
@@ -62,6 +64,26 @@ void AttitudeEstimator::update(const float gyro[3], const float accel[3],
   if (airspeed > 3.0f) {
     fy -= airspeed * gz;   // a_y = V r
     fz += airspeed * gy;   // a_z = -V q
+  }
+  if (airspeed > 3.0f && measured) {
+    // a_x = dV/dt. The airspeed's change is only known through a low pass; the
+    // accelerometer's own reading beyond gravity goes through the same one, or
+    // every start and end of a braking would still look like a pitch angle. A
+    // jump (another source for the airspeed) is not a change of speed.
+    const float tau = 0.3f, k = clampf(dt / tau, 0.0f, 1.0f);
+    const float gx0 = -kGravity * downInBody().x;  // what gravity alone gives
+    if (speed_ < 0.0f) {
+      speed_ = airspeed;
+      accelX_ = alongX_ = 0.0f;
+    }
+    if (absf(airspeed - speed_ - accelX_ * tau) > 2.0f) speed_ = airspeed - accelX_ * tau;
+    accelX_ = clampf((airspeed - speed_) / tau, -6.0f, 6.0f);
+    speed_ += accelX_ * tau * k;
+    alongX_ += (fx - gx0 - alongX_) * k;
+    const float ax = hintTol_ >= 0.0f ? clampf(accelX_, hint_ - hintTol_, hint_ + hintTol_) : accelX_;
+    fx = gx0 + alongX_ - ax;
+  } else {
+    speed_ = -1.0f;
   }
   // Measured "down" direction = -specific force (valid when unaccelerated).
   Vec3 m = {-fx, -fy, -fz};
@@ -82,7 +104,8 @@ void AttitudeEstimator::update(const float gyro[3], const float accel[3],
       // Learn gyro bias only in calm, unaccelerated conditions; learning
       // during turns would absorb modelling errors as "bias" and drift later.
       const float rate = sqrtf(gx * gx + gy * gy + gz * gz);
-      if (ki_ > 0.0f && trust > 0.8f && rate < 0.1f) {
+      if (ki_ > 0.0f && trust > 0.8f && rate < 0.1f &&
+          absf(accelX_) < 0.5f) {
         biasX_ += ki_ * trust * e.x * dt;
         biasY_ += ki_ * trust * e.y * dt;
         biasZ_ += ki_ * trust * e.z * dt;
@@ -127,6 +150,28 @@ void AttitudeEstimator::updateEuler() {
   pitch_ = asinf(s);
   yaw_ = atan2f(2.0f * (q0_ * q3_ + q1_ * q2_),
                 1.0f - 2.0f * (q2_ * q2_ + q3_ * q3_));
+}
+
+// Pre-multiply by a rotation about NED z: q' = qz(angle) * q.
+void AttitudeEstimator::rotateYaw(float angle) {
+  const float c = cosf(0.5f * angle), z = sinf(0.5f * angle);
+  const float a0 = q0_, a1 = q1_, a2 = q2_, a3 = q3_;
+  q0_ = c * a0 - z * a3;
+  q1_ = c * a1 - z * a2;
+  q2_ = c * a2 + z * a1;
+  q3_ = c * a3 + z * a0;
+  const float n = sqrtf(q0_ * q0_ + q1_ * q1_ + q2_ * q2_ + q3_ * q3_);
+  if (n > 1e-6f) { q0_ /= n; q1_ /= n; q2_ /= n; q3_ /= n; }
+  updateEuler();
+}
+
+void AttitudeEstimator::correctYaw(float heading, float rate, float dt) {
+  const float err = wrapPi(heading - yaw_);
+  rotateYaw(err * clampf(rate * dt, 0.0f, 1.0f));  // time constant 1/rate
+}
+
+void AttitudeEstimator::snapYaw(float heading) {
+  rotateYaw(wrapPi(heading - yaw_));
 }
 
 }  // namespace fc
