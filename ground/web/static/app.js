@@ -1061,10 +1061,18 @@ function buildTabs() {
   const nav = $("#tabs");
   nav.innerHTML = TABS.map(([id, label]) => id === "sep" ? `<div class="sep">${label}</div>` : `<button data-tab="${id}">${label}<span class="st" id="st-${id}"></span></button>`).join("");
   nav.addEventListener("click", (e) => { const b = e.target.closest("button[data-tab]"); if (b) showTab(b.dataset.tab); });
+  // Narrow window: the list opens from a button and closes on a choice, a click elsewhere or Escape.
+  const open = (on) => { $("#dev").classList.toggle("tabs-open", on); $("#tabs-btn").setAttribute("aria-expanded", String(on)); if (on) { const b = $("#tabs button.on"); if (b) b.scrollIntoView({ block: "nearest" }); } };
+  $("#tabs-btn").onclick = () => open(!$("#dev").classList.contains("tabs-open"));
+  nav.addEventListener("click", (e) => { if (e.target.closest("button[data-tab]")) open(false); });
+  document.addEventListener("pointerdown", (e) => { if (!e.target.closest("#tabs, #tabs-btn")) open(false); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") open(false); });
   showTab(curTab);
 }
 function showTab(id) {
+  if (id !== curTab) $("#panels").scrollTop = 0;
   curTab = id; store("tab", id);
+  { const t = TABS.find((x) => x[0] === id); $("#tabs-now").textContent = t ? t[1] : "Pages"; }
   $$("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === id));
   $$(".panel").forEach((p) => p.classList.toggle("on", p.dataset.tab === id));
   if ((id === "params" || id === "takeoff") && !Object.keys(S.params).length && (S.link.connected || S.demo)) sendCmd("params");
@@ -1072,7 +1080,8 @@ function showTab(id) {
   if (id === "plan") buildPlan();
   if (id === "deadreckon" && !$("#dr-body").innerHTML) buildDeadReckoning();
 }
-function tabStatus(id, cls) { const el = document.getElementById("st-" + id), c = "st " + (cls || ""); if (el && el.className !== c) el.className = c; }
+function tabStatus(id, cls) { const el = document.getElementById("st-" + id), c = "st " + (cls || ""); if (el && el.className !== c) { el.className = c;
+  const w = ["crit", "warn", "ok"].find((k) => $("#tabs .st." + k)), b = $("#tabs-st"); if (b) b.className = "st " + (w || ""); } }
 function sensorTag(id, okFlag, present, labelOk = "OK") {
   if (!present) { setTag(id, "no data", ""); return ""; }
   if (okFlag) { setTag(id, labelOk, "ok"); return "ok"; }

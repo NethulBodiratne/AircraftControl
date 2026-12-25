@@ -166,8 +166,12 @@ canvas.fill { position: absolute; inset: 0; width: 100%; height: 100%; }
 .camview .overlay { position: absolute; inset: 0; pointer-events: none; }
 
 /* ---- developer mode ---- */
-#dev { display: grid; grid-template-columns: 190px 1fr; gap: 10px; height: 100%; }
-#tabs { display: flex; flex-direction: column; gap: 2px; overflow: auto; }
+#dev { display: grid; grid-template-columns: 190px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 10px; height: 100%; }
+/* the page list and the page each scroll by themselves */
+#panels { overflow: auto; min-height: 0; overscroll-behavior: contain; }
+#tabs-btn { display: none; }
+#tabs { display: flex; flex-direction: column; gap: 2px; overflow: auto; min-height: 0; overscroll-behavior: contain; }
+#tabs > * { flex: none; }
 #tabs button {
   text-align: left; background: transparent; border: 1px solid transparent; display: flex; align-items: center; gap: 8px;
 }
@@ -247,9 +251,14 @@ body.sun #console-out { background: #0b1220; }
 
 @media (max-width: 1100px) {
   #simple { grid-template-columns: 1fr; }
-  #dev { grid-template-columns: 1fr; }
-  #tabs { flex-direction: row; flex-wrap: wrap; }
-  #tabs .sep { display: none; }
+  /* narrow window: the page list folds into a button that shows the open page */
+  #dev { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 8px; position: relative; }
+  #tabs-btn { display: flex; align-items: center; gap: 9px; justify-self: start; font-weight: 700; }
+  #tabs-btn .st { width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+  #tabs-btn .st.warn { background: var(--warn); } #tabs-btn .st.crit { background: var(--crit); } #tabs-btn .st.ok { background: var(--ok); }
+  #tabs { display: none; position: absolute; z-index: 30; top: 42px; left: 0; width: min(260px, 100%); max-height: calc(100% - 46px); padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, .45); }
+  #dev.tabs-open #tabs { display: flex; }
+  #tabs button.on { background: var(--panel-2); }
   .grid2, .grid3 { grid-template-columns: 1fr; }
   .span2 { grid-column: auto; }
 }
