@@ -35,6 +35,11 @@ class AttitudeEstimator {
               float dt, bool measured = true);
 
   void setGains(float kp, float ki) { kp_ = kp; ki_ = ki; }
+  // The change of speed the thrust and drag allow, m/s^2, for the next update
+  // (tol < 0: unknown). The estimated airspeed also changes when the camera
+  // comes back or the wind estimate moves, and in a gust: none of that is the
+  // plane speeding up, and taken for it, it bent the pitch angle by up to 9 deg.
+  void setAccelHint(float a, float tol) { hint_ = a; hintTol_ = tol; }
   // Scale (0..1) applied to the accelerometer correction. Lowered during the
   // take-off roll / roll-out, when forward acceleration would otherwise be
   // mistaken for a pitch change.
@@ -64,6 +69,7 @@ class AttitudeEstimator {
   float biasX_, biasY_, biasZ_;  // integral feedback (rad/s)
   float kp_, ki_;
   float trustScale_;
+  float hint_ = 0.0f, hintTol_ = -1.0f;
   float roll_, pitch_, yaw_;
   // Low-passed airspeed, its change, and what the accelerometer reads along
   // the nose beyond gravity, low-passed the same way (m/s, m/s2, m/s2).

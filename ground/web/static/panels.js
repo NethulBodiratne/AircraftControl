@@ -158,7 +158,7 @@ const CAL_ITEMS = [["trim", 1, "Trims (aileron, elevator)", "moves the steady ef
   ["thr", 2, "Cruise throttle", "finds the power for level flight at the cruise attitude (skipped with a pitot)"],
   ["roll", 4, "Roll gains", "small aileron doublets measure roll response, then scale the roll gains"],
   ["pitch", 8, "Pitch gains", "small elevator doublets measure pitch response, then scale the pitch gains"],
-  ["speed", 16, "Best cruise speed", "flies level at five airspeeds, measures the power at each and sets the most efficient one (needs an airspeed sensor)"]];
+  ["speed", 16, "Best cruise speed", "flies level at several airspeeds and measures the power at each. With an airspeed sensor it sets the most efficient one; without, it teaches the plane its best range speed (Navigation tab), which also needs the camera"]];
 
 function buildCalibration() {
   const el = $("#cal-body"); if (!el) return;
@@ -201,7 +201,7 @@ function buildCalibration() {
     <div class="row">${CAL_ITEMS.map(([k, bit, label, hint]) => `<label class="chk" title="${hint}"><input type="checkbox" data-calbit="${bit}" checked> ${label}</label>`).join("")}</div>
     <div class="row" style="margin:6px 0"><span>Best cruise speed for</span>
       <select id="c-obj"><option value="0">range: the most distance per charge</option><option value="1">endurance: the longest time in the air</option></select>
-      <span class="muted">The plane flies level at five airspeeds, measures the power at each (with the current sensor, or estimated from throttle) and sets the cruise speed automatically.</span></div>
+      <span class="muted">The plane flies level at several airspeeds and measures the power at each. Without an airspeed sensor it first has to learn its own speed (about a minute): give it a flight of its own, or raise max_flight_s to 360 to do all items in one.</span></div>
     <div class="row" style="margin:8px 0"><button class="primary" id="c-prep">Prepare calibration flight</button><span class="muted">then <b>Hold to ARM</b></span>
       <button id="c-save">Save results to flash</button><button id="c-discard">Discard (restart the flight controller)</button></div>
     <div id="c-prog"></div>
@@ -329,7 +329,7 @@ function renderCalibration() {
   const res = [`aileron ${(c.trim_roll * 100).toFixed(1)} %, elevator ${(c.trim_pitch * 100).toFixed(1)} %`, `${(c.thr_cruise * 100).toFixed(0)} %`,
     c.roll_eff ? `${c.roll_eff.toFixed(2)} rad/s per unit → gains ×${c.roll_ratio.toFixed(2)}` : "—",
     c.pitch_eff ? `${c.pitch_eff.toFixed(2)} rad/s per unit → gains ×${c.pitch_ratio.toFixed(2)}` : "—",
-    c.speed_best ? `${c.speed_best.toFixed(1)} m/s (${spd && spd.objective ? "endurance" : "range"})` : "skipped: needs an airspeed sensor"];
+    c.speed_best ? `${c.speed_best.toFixed(1)} m/s (${spd && spd.objective ? "endurance" : "range"})` : "skipped: airspeed not known well enough, or no time left"];
   el.innerHTML = `<table class="t"><tr><th>Item</th><th>Progress</th><th>Result</th></tr>${CAL_ITEMS.map(([k, bit, label], i) => {
     const on = c.mask & bit, done = c.done & bit;
     return `<tr><td>${label}</td><td>${on ? bar(prog[i], on) + ` <span class="mono">${prog[i]}%</span>` : '<span class="muted">not selected</span>'}</td><td class="${done ? "ok" : "muted"}">${done ? res[i] : on ? "learning…" : ""}</td></tr>`;
@@ -337,7 +337,7 @@ function renderCalibration() {
   <p class="note">${sys && sys.phase === "TUNE" ? `Flying the racetrack${c.test ? ` — ${c.test === 1 ? "roll" : "pitch"} doublet now` : ""}.` : c.mask && (c.done & c.mask) === c.mask ? "<b>All selected items finished.</b> Save to flash to keep them." : ""}
   Gain ×1.00 means the plane responds like the model the gains were tuned on; ×2 means it is half as responsive, so the gains were doubled.</p>
   ${spd && spd.n ? `<h3 style="margin-top:10px">Cruise-speed sweep</h3><div class="chart" style="position:relative;height:190px" id="c-spd"><canvas class="fill"></canvas></div>
-  <p class="note">Power drawn ${spd.power_measured ? "from the current sensor (W)" : "estimated from throttle (relative units, no current sensor)"} at each airspeed. The plane picks the speed with the least power per metre (range) or the least power (endurance) from the curve through the points, never below 1.2 × the rotate speed. Cruise speed now <b>${spd.cruise_speed.toFixed(1)} m/s</b>.</p>` : ""}`;
+  <p class="note">Power drawn ${spd.power_measured ? "from the current sensor (W)" : "estimated from throttle (relative units, no current sensor)"} at each airspeed. The plane picks the speed with the least power per metre (range) or the least power (endurance). With an airspeed sensor this becomes the cruise speed (now <b>${spd.cruise_speed.toFixed(1)} m/s</b>, never below 1.2 × the rotate speed); without one see Best range speed on the Navigation tab.</p>` : ""}`;
   if (spd && spd.n) drawSpeedSweep(spd);
 }
 

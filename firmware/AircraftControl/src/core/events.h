@@ -52,7 +52,10 @@
   X(EV_CAL_PITCH_DONE, 0, "in-flight cal: pitch gains scaled x")        \
   X(EV_CAL_COMPLETE, 0, "in-flight calibration complete - save to keep") \
   X(EV_CAL_SPEED_DONE, 0, "in-flight cal: best cruise speed m/s")         \
-  X(EV_CAL_SPEED_NA, 1, "in-flight cal: cruise speed needs an airspeed sensor, skipped") \
+  X(EV_ECO_ON, 0, "flying the tuned speed, m/s")                          \
+  X(EV_ECO_OFF, 0, "airspeed not known well enough: fixed cruise throttle")  \
+  X(EV_ECO_LOW, 1, "slow for this bank: climb power, m/s")               \
+  X(EV_CAL_SPEED_NA, 1, "in-flight cal: airspeed not known well enough or no time left for the speed sweep, skipped") \
   X(EV_GLIDE_DOWN, 2, "GLIDING DOWN - motor off, circling down to land")  \
   X(EV_GLIDE_REFUSED, 1, "glide refused: not flying") \
   X(EV_IMU_BACKUP, 2, "main IMU failed - flying on the backup IMU") \

@@ -27,7 +27,9 @@ async function fly(field, seed, o = {}) {
   const run = (secs, each) => { for (let i = 0; i < secs * 20 && !crash; i++) { sim.advance(0.05); page.t = sim.t; if (i % 10 === 0) sim.rx(Protocol.heartbeat(i)); if (i % 4 === 0 && page.last.SYS && page.last.SYS.airborne) for (const a of collectAlerts()) if (a.level !== "info") { const k = `${page.last.SYS.phase} ${a.id}`; alerts[k] = (alerts[k] || 0) + 1; } if (each && each()) return; } };
   run(4); for (const c of ["max_alt_m 60", "target_alt_m " + (o.alt || 25), "arm_countdown_s 1.5"]) sim.rx("set " + c + "\n");
   sim.rx(`mission ${o.mission || 3}\n`); run(0.5); sim.rx("arm yes\n"); run(6);
-  if (o.fail) { run(20); o.fail(sim); }
+  // Fails once it has turned back and is 240 m out: at a fixed second the failure
+  // came further away the slower it flew, at the very edge of its glide range.
+  if (o.fail) { let far = 0; run(20); run(20, () => { const d = Math.hypot(sim.ac.pos[0], sim.ac.pos[1]), back = d < far - 5; far = Math.max(far, d); return back && d < 240; }); o.fail(sim); }
   run(300, () => { const s = page.last.SYS; if (/EMLAND/.test(s.phase)) off++; if (off > 20 && sim.ac.agl() > 2.5) maxThr   // (a working motor may help the flare)
     = Math.max(maxThr, page.last.OUT ? page.last.OUT.throttle : 0); return !s.armed; });
   return { sim, crash, evts, alerts, maxThr, off, sys: page.last.SYS, end: sim.ac.pos.slice(0, 2), air: evts.some((e) => /touchdown/i.test(e)) };

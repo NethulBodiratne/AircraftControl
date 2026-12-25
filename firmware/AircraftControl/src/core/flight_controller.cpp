@@ -110,7 +110,10 @@ void FlightController::begin() {
   missionTimeUp_ = landingStarted_ = manualWasActive_ = false;
   rollSp_ = pitchSp_ = vzSp_ = altSp_ = hdgSp_ = 0.0f;
   useHeading_ = useAlt_ = useVz_ = useSpeed_ = false;
-  powerForSink_ = precise_ = false;
+#if FC_NAV
+  ecoWant_ = ecoSlow_ = false;
+#endif
+  powerForSink_ = precise_ = bankThr_ = false;
   speedSp_ = 0.0f;
   thrTarget_ = thrCur_ = 0.0f;
   pitchMinLim_ = pitchMaxLim_ = 0.0f;
@@ -127,6 +130,8 @@ void FlightController::begin() {
   avoidHdg_ = 0.0f;
   avoidAlt_ = 0.0f;
   tuneHdg_ = 0.0f;
+  tuneLane_ = false;
+  tuneN0_ = tuneE0_ = 0.0f;
   tuneLegMs_ = 0;
   cal_.reset(0, p_);
   att_.reset();
@@ -610,6 +615,7 @@ void FlightController::update(const FcSensorFrame& raw, uint32_t nowUs,
   updateGear(s);
 #if FC_NAV
   runNav(dt);
+  runEco(dt);
 #endif
   // Take-off speeds: refreshed every second on the ground (density follows
   // the barometer), frozen from the start of the roll.
@@ -875,6 +881,12 @@ void FlightController::updateEstimates(const FcSensorFrame& s, float dt) {
       measured = no.mode == NAV_VIO;
 #endif
     }
+#if FC_NAV
+    const bool hint = airborne_ && !airspeedHealthy_ && nav_.out().vaDotOk;
+    // 0.8 m/s^2 either way: 0.4 and 0.15 made the pitch angle on the approach
+    // worse in the simulator (the thrust and drag model has errors too).
+    att_.setAccelHint(hint ? nav_.out().vaDot : 0.0f, hint ? 0.8f : -1.0f);
+#endif
     att_.update(gyro_, accel_, vComp, dt, measured);
 #if FC_REDUNDANCY
     // Magnetometer heading: snap on the first fix, follow it quickly while
@@ -1249,8 +1261,19 @@ void FlightController::runSafetyChecks(const FcSensorFrame& s) {
   if ((faults_ & FC_FAULT_BATTERY_LOW) && airborne_) missionTimeUp_ = true;
 
   // ---- Motor / ESC failure: throttle up, but the pack gives no current ----
+  // At the tuned speed the throttle stays near 0.4. There a turning motor still
+  // draws well over the limit, unless the air drives the propeller: too fast for
+  // the throttle. So a lower throttle counts while the propeller must be pulling.
+  bool pulling = st_.throttle > 0.5f;
+#if FC_NAV
+  if (!pulling && st_.throttle > 0.33f && eco_.ok()) {
+    const float vp = (p_.air_prop_speed_mps > 0.0f ? p_.air_prop_speed_mps : p_.prop_speed_mps) * st_.throttle /
+                     maxf(p_.thr_climb, 0.1f);
+    pulling = eco_.speed() < 0.55f * vp;
+  }
+#endif
   if (armed_ && airborne_ && p_.motor_fail_a > 0.0f && batteryA_ >= 0.0f &&
-      st_.throttle > 0.5f && batteryA_ < p_.motor_fail_a) {
+      pulling && batteryA_ < p_.motor_fail_a) {
     if (motorFailSinceMs_ == 0) motorFailSinceMs_ = nowMs_;
     if (nowMs_ - motorFailSinceMs_ > 2000u && !(faults_ & FC_FAULT_MOTOR)) {
       faults_ |= FC_FAULT_MOTOR;
@@ -1638,6 +1661,7 @@ void FlightController::enterMission() {
   } else if (mission_ == FC_MISSION_TUNE) {
     tuneTurning_ = false;
     tuneHdg_ = headingRef_;
+    tuneLane_ = false;
     tuneLegMs_ = nowMs_;
     setPhase(FC_PHASE_TUNE);
 #if FC_NAV
@@ -2065,7 +2089,9 @@ const float FlightController::kGlideFloatS = 4.2f;  // flare to touchdown, motor
 
 bool FlightController::guidedPossible() const {
   const NavOutput& no = nav_.out();
-  return (no.mode == NAV_VIO || no.mode == NAV_DEADRECKON) && no.posSd < 25.0f && !homeDoubt_;
+  // (25 m until Dec 25, when the filter claimed half its real error; the figure
+  // is honest now, and at 25 it flew the blind circuit with an 8 m error.)
+  return (no.mode == NAV_VIO || no.mode == NAV_DEADRECKON) && no.posSd < 35.0f && !homeDoubt_;
 }
 
 // The runway of this take-off: its middle line where the plane stood, and its
@@ -2540,6 +2566,17 @@ void FlightController::runInflightCal(float dt, Efforts& e) {
   in.power = in.powerMeasured ? batteryV_ * batteryA_
                               : 100.0f * thrCur_ * sqrtf(maxf(thrCur_, 0.0f));
   in.dt = dt;
+  in.speedEst = in.speedEstOk = false;
+  in.speedFloor = in.speedBest = 0.0f;
+#if FC_NAV
+  if (!airspeedHealthy_ && p_.eco > 0.5f) {
+    in.speedEst = true;
+    in.speedEstOk = eco_.ok();
+    in.airspeed = eco_.speed();
+    in.speedFloor = eco_.floorSpeed();
+    in.speedBest = eco_.best();
+  }
+#endif
   const bool wasDone = cal_.allDone();
   const uint8_t fin = cal_.update(in, p_, e, rollPid_, pitchPid_);
   const CalStatus& cs = cal_.status();
@@ -2832,6 +2869,9 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
   // Defaults for this cycle; each phase overrides what it needs.
   controlsActive_ = false;
   useHeading_ = useAlt_ = useVz_ = useSpeed_ = false;
+#if FC_NAV
+  ecoWant_ = ecoSlow_ = false;
+#endif
   powerForSink_ = precise_ = false;
   yawMode_ = YAW_NONE;
   rollSp_ = 0.0f;
@@ -3183,7 +3223,11 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       // Before a flight plan: at the height of its first point, if that is higher.
       if (mission_ == FC_MISSION_PLAN) altSp_ = maxf(altSp_, minf(plan_.at(0).alt, p_.max_alt_m - 1.0f));
       useSpeed_ = airspeedHealthy_;
-      thrTarget_ = p_.thr_cruise + 0.05f;
+      thrTarget_ = p_.thr_cruise;   // (more in a bank: see runControllers)
+      bankThr_ = true;
+#if FC_NAV
+      ecoWant_ = true;
+#endif
       const NavOutput& no = nav_.out();
       const bool located = no.dlState == DL_LOCKED;
       if (located || tp >= p_.ftm_acquire_s) {
@@ -3272,7 +3316,11 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       (void)back;
       (void)R;
       useSpeed_ = airspeedHealthy_;
-      thrTarget_ = p_.thr_cruise + 0.05f;
+      thrTarget_ = p_.thr_cruise;   // (more in a bank: see runControllers)
+      bankThr_ = true;
+#if FC_NAV
+      ecoWant_ = true;
+#endif
       if (tp >= p_.orbit_time_s) missionTimeUp_ = true;
       if (missionTimeUp_) {
         if (manualWasActive_) {
@@ -3319,7 +3367,10 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       yawMode_ = YAW_DAMPER;
       useAlt_ = true;
       useSpeed_ = airspeedHealthy_;
-      thrTarget_ = p_.thr_cruise + 0.05f;
+      thrTarget_ = p_.thr_cruise + 0.05f;   // on the way home
+#if FC_NAV
+      ecoWant_ = true;
+#endif
       float home;
       const bool homingNow = homeHeading(&home);
       checkHoming(homingNow);
@@ -3327,6 +3378,8 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
         useHeading_ = true;
         hdgSp_ = home;
       } else {
+        thrTarget_ = p_.thr_cruise;   // circling (more in a bank: see runControllers)
+        bankThr_ = true;
         rollSp_ = p_.orbit_bank_deg * kDegToRad;
       }
       // A link that comes and goes at the edge of its range must not reset
@@ -3371,13 +3424,39 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       useHeading_ = true;
       hdgSp_ = tuneHdg_;
       const float legT = static_cast<float>(nowMs_ - tuneLegMs_) * 0.001f;
-      const float err = wrapPi(tuneHdg_ - att_.yaw());
       // The cruise-speed sweep flies faster and slower than cruise: keep the
       // racetrack the same size (legs as long in metres, turns as tight).
       const float vk = cal_.speedTarget() > 0.0f
                            ? clampf(cal_.speedTarget() / p_.cruise_speed_mps, 0.6f, 1.6f)
                            : 1.0f;
       const float legS = p_.tune_leg_s / vk;
+      bool legOver = legT >= legS;
+#if FC_NAV
+      // Position known: two lanes over the ground, so that the wind does not
+      // carry the racetrack away (4 m/s from the side: 900 m in four minutes).
+      const NavOutput& no = nav_.out();
+      if ((no.mode == NAV_VIO || no.mode == NAV_DEADRECKON) && no.posSd < 40.0f) {
+        const float ca = cosf(headingRef_), sa = sinf(headingRef_);
+        if (!tuneLane_) {
+          tuneLane_ = true;
+          tuneN0_ = no.pN;
+          tuneE0_ = no.pE;
+        }
+        const bool back = absf(wrapPi(tuneHdg_ - headingRef_)) > 1.57f;
+        const float dN = no.pN - tuneN0_, dE = no.pE - tuneE0_;
+        const float along = ca * dN + sa * dE;
+        // The way back is one turn's width to the right.
+        const float width = 2.0f * sqf(p_.cruise_speed_mps) / (kGravity * tanf(p_.orbit_bank_deg * kDegToRad));
+        const float off = (-sa * dN + ca * dE - (back ? width : 0.0f)) * (back ? -1.0f : 1.0f);
+        const float ch = cosf(tuneHdg_), sh = sinf(tuneHdg_);
+        const float va = maxf(no.va, 8.0f), side = -sh * no.wN + ch * no.wE;
+        hdgSp_ = wrapPi(tuneHdg_ - asinf(clampf(side / va, -0.7f, 0.7f)) - clampf(0.008f * off, -0.45f, 0.45f));
+        const float len = p_.tune_leg_s * p_.cruise_speed_mps;
+        legOver = legT >= 4.0f && (back ? along <= 0.0f : along >= len);
+        if (legT > 3.0f * legS) legOver = true;
+      }
+#endif
+      const float err = wrapPi(hdgSp_ - att_.yaw());
       if (tuneTurning_) {
         if (absf(err) > 30.0f * kDegToRad) {
           useHeading_ = false;
@@ -3388,7 +3467,7 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
           tuneTurning_ = false;
           tuneLegMs_ = nowMs_;
         }
-      } else if (legT >= legS && !cal_.testRunning()) {
+      } else if (legOver && !cal_.testRunning()) {
         // (Not limited by FTM reach: the racetrack, like the circuit, stays
         // on the runway line - moved back into reach, the landing circuit
         // after it started elsewhere and clipped a tree.)
@@ -3396,13 +3475,20 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
         tuneHdg_ = wrapPi(tuneHdg_ + kPi);
         tuneLegMs_ = nowMs_;
       }
-      if (cal_.speedTarget() > 0.0f) speedSp_ = cal_.speedTarget();
+      if (cal_.speedTarget() > 0.0f) {
+        speedSp_ = cal_.speedTarget();
+#if FC_NAV
+        ecoWant_ = !airspeedHealthy_;   // (a pitot has its own loop here)
+#endif
+      }
       {
-        // The cruise-speed sweep needs about a minute more.
+        // The cruise-speed sweep needs about a minute more, and up to
+        // three without a pitot: the wing's angle has to be learned first.
+        // (max_flight_s ends it too: a flight with cal_mask 16 fits in 180 s.)
         const float limit = p_.tune_time_s +
-            ((static_cast<int>(p_.cal_mask) & CAL_SPEED) ? 60.0f : 0.0f);
-        if (tp >= limit || cal_.allDone() || p_.cal_mask < 0.5f)
-          missionTimeUp_ = true;
+            ((static_cast<int>(p_.cal_mask) & CAL_SPEED) ? (airspeedHealthy_ ? 60.0f : 200.0f) : 0.0f);
+        if (tp >= limit || cal_.allDone() || p_.cal_mask < 0.5f) missionTimeUp_ = true;
+        if (missionTimeUp_ && cal_.dropSpeed()) emit(EV_CAL_SPEED_NA);   // out of time
       }
       // Finished: join the landing circuit when heading downwind.
 #if FC_NAV
@@ -3899,7 +3985,9 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
   // also slewed toward the phase's base value here: the two slews would
   // cancel each other and freeze the throttle.
   const bool loopThrottle = (powerForSink_ && useVz_) || lowEnergy_ || precise_ ||
-                            (useSpeed_ && airspeedHealthy_);
+                            ecoUsed_ || (useSpeed_ && airspeedHealthy_);
+  // Circling at a fixed throttle: only as much more as the bank needs.
+  if (bankThr_ && !ecoUsed_) thrTarget_ += EcoSpeed::bankThrottle(maxf(absf(att_.roll()), absf(rollSp_)));
   if (!armed_ || thrTarget_ <= 0.0f) {
     thrCur_ = 0.0f;
   } else if (!loopThrottle) {
@@ -3937,7 +4025,10 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
   // airspeed lost, no rangefinder): nearly level, the wheels may touch any time.
   const bool rough = (faults_ & FC_FAULT_BARO_BACKUP) && !airspeedHealthy_ && !aglFromRange_ && airborne_ &&
                      (phase_ == FC_PHASE_FLARE || phase_ == FC_PHASE_EMERGENCY_LAND) && alt_.altitude() < 3.0f;
-  const float rollLim = (rough ? 5.0f : lowEnergy_ ? 10.0f : p_.roll_max_deg) * kDegToRad;
+  float rollLim = (rough ? 5.0f : lowEnergy_ ? 10.0f : p_.roll_max_deg) * kDegToRad;
+#if FC_NAV
+  if (ecoUsed_ && eco_.low()) rollLim = minf(rollLim, 20.0f * kDegToRad);
+#endif
   rollSp_ = clampf(rollSp_, -rollLim, rollLim);
   const bool ease = easeSetpoints();
   rollCmd_ = ease && easing_ ? slew(rollCmd_, rollSp_, kEaseRollRate * dt) : rollSp_;
@@ -4149,6 +4240,10 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
     const float t = thrTarget_ + spdPid_.update(sg, speedSp_ - landAirspeed(), 0.0f, dt) +
                     0.5f * landLow_ + 0.4f * maxf(0.0f, vzSp_ - vz - (agl_ < 1.0f ? 0.3f : 0.4f));
     thrCur_ = slew(thrCur_, clampf(t, 0.0f, p_.thr_climb), p_.thr_slew_per_s * dt);
+  } else if (ecoUsed_) {
+    // The tuned speed: the throttle that drag, bank and climb need there.
+    spdPid_.reset();
+    thrCur_ = slew(thrCur_, eco_.throttle(), (eco_.low() ? 2.0f : 1.0f) * p_.thr_slew_per_s * dt);
 #endif
   } else if (useSpeed_ && airspeedHealthy_) {
     const PidGains sg = {p_.spd_kp, p_.spd_ki, 0.0f, 0.3f, -0.5f, 0.5f};
@@ -4320,6 +4415,56 @@ float FlightController::smgrGyroOffset(int i) const {
 #if FC_NAV
 bool FlightController::vioHeightUsable() const {
   return p_.vio_use_alt > 0.5f && p_.vio_enable > 0.5f && nav_.out().heightOk;
+}
+
+// The speed that goes farthest on the battery: learns all flight long, flies
+// it in the phases that ask for it (ecoWant_).
+void FlightController::runEco(float dt) {
+  const NavOutput& no = nav_.out();
+  EcoInputs in;
+  in.nowMs = nowMs_;
+  in.dt = dt;
+  in.airborne = airborne_ && armed_;
+  in.active = ecoWant_ && p_.eco > 0.5f && !manual_ && !lowEnergy_ && !(faults_ & FC_FAULT_MOTOR) && !glideForced_ &&
+              avoidKind_ == 0;
+  in.pitotOk = airspeedHealthy_ && airspeed_ > 0.0f;
+  in.pitot = airspeed_;
+  in.navOk = no.mode == NAV_VIO || no.mode == NAV_DEADRECKON;
+  in.navVio = no.mode == NAV_VIO;
+  in.navVa = no.va;
+  in.navSd = no.vaSd;
+  // Wind along the way flown: on a heading only (round a circle it cancels).
+  in.tail = 0.0f;
+  if (useHeading_ && in.navOk && absf(wrapPi(hdgSp_ - att_.yaw())) < 0.35f)
+    in.tail = no.wN * cosf(att_.yaw()) + no.wE * sinf(att_.yaw());
+  in.pitch = att_.pitch();
+  in.roll = att_.roll();
+  in.rollSp = rollSp_;
+  in.vz = climbRateForControl();
+  in.vzSp = useAlt_ ? vzSp_ : 0.0f;
+  in.nz = -accel_[2] / kGravity;
+  in.power = batteryA_ >= 0.0f && batteryV_ > 0.0f ? batteryV_ * batteryA_ : -1.0f;
+  in.rho = airDensity();
+  in.mass = p_.mass_kg;
+  in.wingArea = p_.wing_area_m2;
+  in.wingSpan = p_.wing_span_m;
+  in.thrust0 = p_.air_thrust_n > 0.0f ? p_.air_thrust_n : p_.static_thrust_n;
+  in.propSpeed = p_.air_prop_speed_mps > 0.0f ? p_.air_prop_speed_mps : p_.prop_speed_mps;
+  in.thrRef = p_.thr_climb;
+  in.cd0 = no.cdAir > 0.0f ? no.cdAir : p_.cd0_air;
+  in.vs = tk_.speeds.vs;
+  in.margin = p_.eco_margin;
+  in.thrMax = p_.thr_climb;
+  in.endurance = p_.cruise_obj > 0.5f;
+  in.slowest = ecoSlow_;
+  in.force = phase_ == FC_PHASE_TUNE ? cal_.speedTarget() : 0.0f;
+  eco_.step(in);
+  const bool use = in.active && eco_.ok();
+  if (use != ecoUsed_ && ecoWant_) emit(use ? EV_ECO_ON : EV_ECO_OFF, use ? maxf(eco_.best(), eco_.floorSpeed()) : 0.0f);
+  ecoUsed_ = use;
+  const bool low = use && eco_.low();
+  if (low && !ecoLowPrev_) emit(EV_ECO_LOW, eco_.speed());
+  ecoLowPrev_ = low;
 }
 
 void FlightController::runNav(float dt) {

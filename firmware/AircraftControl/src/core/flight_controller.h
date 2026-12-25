@@ -18,6 +18,7 @@
 #include "plan_path.h"
 #include "no_fly.h"
 #include "gyro_cal.h"
+#include "eco_speed.h"
 #include "glide_plan.h"
 #include "inflight_cal.h"
 #include "mixer.h"
@@ -195,6 +196,23 @@ class FlightController {
   NoFlyInfo noFlyInfo() const;
   const NavOutput& nav() const { return nav_.out(); }
   const NavFilter& navFilter() const { return nav_; }
+  // The speed that goes farthest on the battery (eco_speed.h).
+  const EcoSpeed& eco() const { return eco_; }
+  bool ecoFlying() const { return ecoUsed_; }
+  void loadEco(const EcoLearned& l) { eco_.load(l); }
+  void ecoSaved() { eco_.clearChanged(); }
+  bool forgetEco() {   // refused while armed
+    if (armed_) return false;
+    eco_.forget();
+    return true;
+  }
+  // 0 off, 1 finding out how fast it flies, 2 knows it, 3 flying the tuned
+  // speed, 4 too slow for this bank: climb power.
+  uint8_t ecoState() const {
+    if (p_.eco < 0.5f) return 0;
+    if (ecoUsed_) return eco_.low() ? 4 : 3;
+    return eco_.ok() ? 2 : 1;
+  }
   // Simulator baseline only ("the dongle is at the take-off point", the old
   // assumption): start this flight with the dongle given.
   void navSetDongleForTest(float n, float e, float sd) { nav_.setDongleForTest(n, e, sd); }
@@ -522,12 +540,16 @@ class FlightController {
   bool tuneTurning_;
   bool lowEnergy_;          // stall protection active
   uint32_t stillSinceMs_;   // crash detection: motionless near the ground since
+  bool bankThr_ = false;    // circling: more throttle in a bank
+  bool ecoUsed_ = false;    // the tuned speed sets the throttle
   int avoidKind_;           // 0 none, 1 climb, 2 left, 3 right
   uint32_t avoidUntilMs_;
   float avoidHdg_;
   float avoidAlt_;
   uint32_t lowEnergySinceMs_, lowEnergyOkSinceMs_;
   float tuneHdg_;
+  bool tuneLane_;            // ... on two lanes over the ground (position known)
+  float tuneN0_, tuneE0_;    // start of the first lane
   uint32_t tuneLegMs_;
 
   // --- visual-inertial navigation ---
@@ -543,6 +565,9 @@ class FlightController {
   bool noBaroVioAlt_ = false; // flying on VIO height (no barometer)
 #if FC_NAV
   NavFilter nav_;
+  EcoSpeed eco_;
+  void runEco(float dt);
+  bool ecoWant_ = false, ecoSlow_ = false, ecoLowPrev_ = false;
   uint32_t navStepMs_ = 0;
   uint8_t navModePrev_ = NAV_OFF;
   void runNav(float dt);

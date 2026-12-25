@@ -7,6 +7,7 @@
 
 #include "core/altitude_estimator.h"
 #include "core/attitude_estimator.h"
+#include "core/eco_speed.h"
 #include "core/events.h"
 #include "core/fc_math.h"
 #include "core/inflight_cal.h"
@@ -813,7 +814,7 @@ static void testInflightCal() {
   float rate = 0.0f, roll = 0.0f;
   for (int i = 0; i < 200 * 120 && !cal.allDone(); ++i) {
     Efforts e = {0.08f - 2.0f * roll - 0.2f * rate + p.trim_roll * 0.0f, 0.0f, 0.0f, 0.5f, 0.0f};
-    CalInput in = {true, 20.0f, roll, 0.03f, rate, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false, false, -1.0f, 0.0f, false, dt};
+    CalInput in = {true, 20.0f, roll, 0.03f, rate, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false, false, -1.0f, 0.0f, false, dt, false, false, 0.0f, 0.0f};
     cal.update(in, p, e, rollPid, pitchPid);
     rate += (K * (e.roll - 0.08f + p.trim_roll * 0.0f) - rate) / tau * dt;
     roll += rate * dt;
@@ -831,10 +832,209 @@ static void testInflightCal() {
   c2.reset(CAL_TRIM, p2);
   for (int i = 0; i < 4000; ++i) {
     Efforts e = {0.2f, 0.0f, 0.0f, 0.5f, 0.0f};
-    CalInput in = {false, 20.0f, 0, 0, 0, 0, 0, 0, 0, 0, false, false, -1.0f, 0.0f, false, dt};
+    CalInput in = {false, 20.0f, 0, 0, 0, 0, 0, 0, 0, 0, false, false, -1.0f, 0.0f, false, dt, false, false, 0.0f, 0.0f};
     c2.update(in, p2, e, rollPid, pitchPid);
   }
   CHECK(!c2.allDone() && p2.trim_roll == 0.0f);
+}
+
+// A plane in steady, level flight as the tuner sees it: the speed follows the
+// throttle, the nose angle follows the lift, the power follows its own curve.
+struct EcoPlane {
+  float v = 14.0f, thr = 0.5f, roll = 0.0f;
+  float a0 = -3.2f * 0.0174533f, slope = 0.21f;
+  float navErr = 0.0f, angErr = 0.0f;
+  bool vio = true, pitot = false;
+  uint32_t ms = 1000;
+  float power(float n) const { return 6.0f + 0.016f * v * v * v + 45.0f * n * n / v; }
+};
+
+static EcoInputs ecoStep(EcoSpeed& e, EcoPlane& p, bool active) {
+  EcoInputs in;
+  memset(&in, 0, sizeof(in));
+  const float dt = 0.02f, n = 1.0f / cosf(p.roll);
+  p.ms += 20;
+  in.nowMs = p.ms;
+  in.dt = dt;
+  in.airborne = true;
+  in.active = active;
+  in.pitotOk = p.pitot;
+  in.pitot = p.v;
+  in.navOk = true;
+  in.navVio = p.vio;
+  in.navVa = p.v + p.navErr;
+  in.navSd = 0.5f;
+  in.mass = 1.1f; in.wingArea = 0.29f; in.wingSpan = 1.5f; in.rho = 1.225f;
+  const float cl = 2.0f * in.mass * kGravity * n / (in.rho * in.wingArea * p.v * p.v);
+  in.pitch = (p.a0 + p.slope * cl + p.angErr) * cosf(p.roll);
+  in.roll = in.rollSp = p.roll;
+  in.nz = n;
+  in.power = p.power(n);
+  in.thrust0 = 9.2f; in.propSpeed = 50.0f; in.thrRef = 0.85f; in.cd0 = 0.045f;
+  in.vs = 7.45f; in.margin = 1.3f; in.thrMax = 0.85f;
+  e.step(in);
+  // Speed settles within a few seconds where the throttle holds it.
+  if (active && e.ok()) p.thr += (e.throttle() - p.thr) * 0.05f;
+  const float vEq = 4.0f + 20.0f * p.thr;
+  p.v += (vEq - p.v) * dt / 3.0f;
+  return in;
+}
+
+static void testEcoSpeed() {
+  printf("Best range speed: learning, floor, bank, protection\n");
+  // The extra throttle in a turn: none level, 0.05 at 30 deg, never less in a
+  // steeper bank, never more than 0.08, the same left and right.
+  CHECK_NEAR(EcoSpeed::bankThrottle(0.0f), 0.0f, 1e-6f);
+  CHECK_NEAR(EcoSpeed::bankThrottle(30.0f * kDegToRad), 0.05f, 0.001f);
+  CHECK_NEAR(EcoSpeed::bankThrottle(-30.0f * kDegToRad), 0.05f, 0.001f);
+  float last = 0.0f;
+  for (int d = 0; d <= 80; d += 5) {
+    const float b = EcoSpeed::bankThrottle(d * kDegToRad);
+    CHECK(b >= last && b <= 0.0801f);
+    last = b;
+  }
+
+  // A first flight: not trusted at once, then flies its own speed; learns the
+  // angle and the power curve; never aims below the floor.
+  EcoSpeed e;
+  EcoPlane p;
+  int firstOk = -1;
+  float least = 99.0f;
+  bool below = false;
+  for (int i = 0; i < 50 * 240; ++i) {
+    p.roll = (i / 1500) % 2 ? 0.45f : 0.0f;
+    ecoStep(e, p, true);
+    if (e.ok() && firstOk < 0) firstOk = i;
+    if (e.ok() && e.target() < e.floorSpeed() - 0.01f) below = true;
+    if (i > 50 * 60) least = fminf(least, p.v / (7.45f / sqrtf(cosf(p.roll))));
+  }
+  printf("  trusted after %.0f s, speed %.1f (true %.1f), floor %.1f, best %.1f, a0 %.1f, least %.2f x stall\n",
+         firstOk / 50.0, static_cast<double>(e.speed()), static_cast<double>(p.v), static_cast<double>(e.floorSpeed()),
+         static_cast<double>(e.best()), static_cast<double>(e.learned().a0 * kRadToDeg), static_cast<double>(least));
+  CHECK(firstOk > 50 * 8 && firstOk < 50 * 60);
+  CHECK(fabsf(e.speed() - p.v) < 0.6f);
+  CHECK(least > 1.22f && !below);
+  CHECK(e.learned().aKnown && e.learned().pKnown && e.changed());
+  CHECK(fabsf(e.learned().a0 - p.a0) < 1.0f * kDegToRad);
+  for (float v = 9.5f; v < 13.0f; v += 0.5f) {   // the curve, where it flew
+    EcoPlane q;
+    q.v = v;
+    CHECK(fabsf(e.powerAt(v, 1.0f) - q.power(1.0f)) < 0.12f * q.power(1.0f));
+  }
+
+  // A steeper bank raises the floor at once.
+  p.roll = 0.0f;
+  for (int i = 0; i < 1000; ++i) ecoStep(e, p, true);
+  const float level = e.floorSpeed();
+  p.roll = 0.7f;
+  ecoStep(e, p, true);
+  CHECK(e.floorSpeed() > level * 1.12f);
+  p.roll = 0.0f;
+
+  // Too slow (a gust from behind): climb power at once; over when fast again.
+  for (int i = 0; i < 500; ++i) ecoStep(e, p, true);
+  CHECK(!e.low());
+  int lowAt = -1;
+  for (int i = 0; i < 150; ++i) {
+    p.v = 7.6f;
+    ecoStep(e, p, true);
+    if (e.low() && lowAt < 0) lowAt = i;
+  }
+  CHECK(lowAt >= 0 && lowAt < 125);
+  CHECK_NEAR(e.throttle(), 0.85f, 0.001f);
+  for (int i = 0; i < 300; ++i) { p.v = 13.0f; ecoStep(e, p, true); }
+  CHECK(!e.low());
+
+  // Camera gone and no pitot: not trusted after about 5 s; back with it.
+  p.vio = false;
+  for (int i = 0; i < 50 * 4; ++i) ecoStep(e, p, true);
+  CHECK(e.ok());
+  for (int i = 0; i < 50 * 6; ++i) ecoStep(e, p, true);
+  CHECK(!e.ok());
+  p.vio = true;
+  for (int i = 0; i < 50 * 10; ++i) ecoStep(e, p, true);
+  CHECK(e.ok());
+
+  // The next flight starts from what this one learned; nonsense is not taken.
+  EcoSpeed f;
+  f.load(e.learned());
+  EcoPlane p2;
+  firstOk = -1;
+  for (int i = 0; i < 50 * 30 && firstOk < 0; ++i) {
+    ecoStep(f, p2, true);
+    if (f.ok()) firstOk = i;
+  }
+  CHECK(firstOk >= 0 && firstOk < 50 * 14);
+  EcoLearned bad = e.learned();
+  bad.a0 = 1.0f;
+  bad.p[1] = NAN;
+  EcoSpeed g;
+  g.load(bad);
+  CHECK(!g.learned().aKnown && !g.learned().pKnown);
+  f.forget();
+  CHECK(!f.learned().aKnown && !f.learned().pKnown && !f.changed());
+}
+
+static void testSpeedSweepWithoutPitot() {
+  printf("In-flight calibration: speed sweep on the estimated airspeed\n");
+  Params p;
+  loadDefaultParams(p);
+  const float cruise = p.cruise_speed_mps;
+  InflightCal cal;
+  cal.reset(CAL_SPEED, p);
+  Pid a, b;
+  Efforts e = {0.0f, 0.0f, 0.0f, 0.5f, 0.0f};
+  CalInput in;
+  memset(&in, 0, sizeof(in));
+  in.straight = in.sweepOk = in.speedEst = in.powerMeasured = true;
+  in.agl = 20.0f;
+  in.power = 30.0f;
+  in.dt = 0.02f;
+  in.airspeed = 13.0f;
+  in.speedFloor = 9.8f;
+  in.speedBest = 8.4f;
+  for (int i = 0; i < 1000; ++i) cal.update(in, p, e, a, b);
+  CHECK(cal.speedTarget() == 0.0f && !cal.allDone());   // waits until the speed is known
+  in.speedEstOk = true;
+  float lo = 99.0f;
+  for (int i = 0; i < 5000 && !cal.allDone(); ++i) {
+    if (cal.speedTarget() > 0.0f) {
+      in.airspeed = cal.speedTarget();
+      lo = fminf(lo, cal.speedTarget());
+    }
+    cal.update(in, p, e, a, b);
+  }
+  CHECK(cal.allDone() && cal.status().speed_n == 3);
+  CHECK(lo >= 9.8f);
+  CHECK_NEAR(cal.status().speed_best, 9.8f, 0.01f);     // the floor counts
+  CHECK(p.cruise_speed_mps == cruise);                  // left alone without a pitot
+  cal.reset(CAL_SPEED, p);
+  CHECK(cal.dropSpeed() && !cal.dropSpeed());
+  cal.reset(CAL_SPEED, p);
+  in.speedEst = false;                                  // eco 0 and no pitot: skipped
+  for (int i = 0; i < 100; ++i) cal.update(in, p, e, a, b);
+  CHECK(cal.allDone() && cal.status().speed_best == 0.0f);
+}
+
+static void testAccelHint() {
+  printf("Attitude: a gust in the estimated airspeed is not a pitch angle\n");
+  float worst[2] = {0.0f, 0.0f};
+  for (int k = 0; k < 2; ++k) {
+    AttitudeEstimator est;
+    float acc[3];
+    staticAccel(0.0f, 0.0f, acc);
+    est.initFromAccel(acc);
+    const float g0[3] = {0, 0, 0};
+    for (int i = 0; i < 200 * 8; ++i) {
+      const float t = i * 0.005f;
+      const float v = 12.0f + (t < 2.0f ? 0.0f : fminf((t - 2.0f) * 2.0f, 5.0f));  // estimate climbs 5 m/s
+      est.setAccelHint(0.0f, k ? 0.8f : -1.0f);
+      est.update(g0, acc, v, 0.005f);
+      worst[k] = fmaxf(worst[k], fabsf(est.pitch()) * kRadToDeg);
+    }
+  }
+  CHECK(worst[1] < 0.6f * worst[0]);
+  CHECK(worst[1] < 5.0f);
 }
 
 static void testBestCruiseSpeed() {
@@ -1690,8 +1890,10 @@ static void testDongleColdStart() {
            static_cast<double>(th * 57.3f), o.dlState == DL_LOCKED ? "located" : "NOT located",
            static_cast<double>(aErr), static_cast<double>(o.dlR0), static_cast<double>(r.finalErr));
     CHECK(o.dlState == DL_LOCKED);
-    CHECK(aErr < 6.0f);
-    CHECK(r.finalErr < 6.0f);
+    // (Under 3 m before Dec 25: the camera's speeds now count for less, which
+    // flights in gusts need and this calm model does not.)
+    CHECK(aErr < 8.0f);
+    CHECK(r.finalErr < 8.0f);
   }
   {
     // One long straight leg: the same ranges fit a dongle on either side,
@@ -2210,14 +2412,14 @@ static void testRadioLink() {
     c.horiz = 80.0f;
     // Many invalid frames: 64 frames when the budget allows it.
     c.airtimePct = 8.0f;
-    for (int i = 0; i < 6; ++i) f.report(1000, true, 32, 12, 1600, 2.0f);
+    for (int i = 0; i < 6; ++i) f.report(1000, true, 32, 12, 1600, 2.0f, 0);
     f.next(c);
     b = f.next(c);
     CHECK(b.frames == 64 && b.reason == FTM_R_QUALITY);
     // Three failures in a row: back off 5 s.
-    f.report(2000, false, 64, 0, 0, NAN);
-    f.report(2100, false, 64, 0, 0, NAN);
-    f.report(2200, false, 64, 0, 0, NAN);
+    f.report(2000, false, 64, 0, 0, NAN, 0);
+    f.report(2100, false, 64, 0, 0, NAN, 0);
+    f.report(2200, false, 64, 0, 0, NAN, 0);
     c.nowMs = 3000;
     CHECK(f.next(c).reason == FTM_R_BACKOFF);
     c.nowMs = 7300;
@@ -2234,7 +2436,7 @@ static void testRadioLink() {
     c.mode = 1;
     c.airtimePct = 3.0f;
     g.next(c);
-    for (int i = 0; i < 20; ++i) g.report(100, true, 32, 28, 800, 1.5f);
+    for (int i = 0; i < 20; ++i) g.report(100, true, 32, 28, 800, 1.5f, 0);
     CHECK(g.sessionMs(32, 2) < 1000 && g.sessionMs(32, 2) > 700);
     const FtmRange r = ftmToRange(1000, 2600, 8450.0f, 25, 2.0f);
     CHECK(r.tMidMs == 1800 && fabsf(r.range - 84.5f) < 1e-3f && fabsf(r.sd - 0.4f) < 1e-3f);
@@ -2398,6 +2600,14 @@ static void testRadioLink() {
     // FTM worse at 40 MHz than at 20 (mode 1): back to 20 and held there.
     BandwidthController q;
     FtmController f2;
+    {
+      // A failed session counts against the width it was flown at only.
+      FtmController fw;
+      for (int i = 0; i < 6; ++i) fw.report(100, true, 32, 28, 1600, 1.0f, 0);
+      const float before = fw.validFracBw(0);
+      for (int i = 0; i < 6; ++i) fw.report(200, false, 32, 0, 0, NAN, 1);
+      CHECK(fw.validFracBw(0) == before && fw.validFracBw(1) < 0.5f);
+    }
     for (int i = 0; i < 4; ++i) f2.report(100, true, 32, 28, 1600, 1.0f, 0);
     for (int i = 0; i < 4; ++i) f2.report(100, true, 32, 28, 1600, 2.0f, 1);
     for (uint32_t t = 0; t < 20000; t += 500) {
@@ -2857,6 +3067,9 @@ int main() {
   testTelemetryFrames();
   testTelemetryCommands();
   testBestCruiseSpeed();
+  testEcoSpeed();
+  testSpeedSweepWithoutPitot();
+  testAccelHint();
   testGcsLinkRules();
   testTelemetryScheduler();
   testTelemetryEncoders();

@@ -60,6 +60,8 @@
   X(spd_kp, 0.08f, 0.0f, 1.0f, "throttle per m/s airspeed error")             \
   X(spd_ki, 0.03f, 0.0f, 1.0f, "airspeed integral gain")                      \
   X(thr_cruise, 0.50f, 0.1f, 1.0f, "cruise throttle (no pitot)")              \
+  X(eco, 1.0f, 0.0f, 1.0f, "find and fly the best-range speed by itself (search, orbit, waiting for the link, flight plans): 0 = fixed throttle") \
+  X(eco_margin, 1.3f, 1.15f, 2.0f, "slowest the tuned speed may be, x the stall speed in the bank flown (more in gusts)") \
   X(thr_climb, 0.85f, 0.2f, 1.0f, "climb throttle")                           \
   X(thr_approach, 0.25f, 0.0f, 0.8f, "approach throttle")                     \
   X(thr_taxi, 0.18f, 0.0f, 0.5f, "taxi throttle")                             \
@@ -205,7 +207,7 @@
   X(vio_quality, 0.0f, 0.0f, 2.0f, "VIO settings: 0 light (least power), 1 medium, 2 auto (medium only when features are few)") \
   X(vio_min_features, 15.0f, 4.0f, 200.0f, "VIO frames with fewer tracked features are not used") \
   X(vio_timeout_ms, 500.0f, 100.0f, 5000.0f, "no usable VIO for this long = VIO lost") \
-  X(vio_max_pos_sd_m, 30.0f, 2.0f, 500.0f, "navigation position uncertainty above this = position lost") \
+  X(vio_max_pos_sd_m, 45.0f, 2.0f, 500.0f, "navigation position uncertainty above this = position lost") \
   X(vio_use_alt, 1.0f, 0.0f, 1.0f, "1 = fly on VIO height when no barometer is working") \
   X(mag_blend_tau_s, 120.0f, 1.0f, 3600.0f, "time constant of the compass pull on the VIO heading") \
   X(pi_baud, 460800.0f, 115200.0f, 921600.0f, "Pi link UART speed (restart to apply)") \

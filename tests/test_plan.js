@@ -21,12 +21,13 @@ const check = (c, what) => { if (!c) { fails++; console.log("  FAIL", what); } e
 const P = FlightPlan, near = (a, b, e = 0.01) => Math.abs(a - b) < e;
 const plan = (pts, laps = 1, to = false, near = 0) => ({ to, laps, near, pts: pts.map(([d, a, h, x]) => ({ ...P.point(d, a, h), ...x })) });
 
+const airspeed = (ac) => { const w = ac.windNED(); return Math.hypot(ac.vel[0] - w[0], ac.vel[1] - w[1], ac.vel[2] - w[2]); };
 async function start(seed, o = {}) {
   seedRandom(seed); page.last = {}; W.prev = {}; const r = { crash: null, evts: [], lines: [], alerts: {}, track: [] };
   r.sim = await BrowserSim.create((l) => { if (l[0] !== "$") { r.lines.push(l.trim()); return; } const [t, d] = Protocol.parseLine(l); page.last[t] = d; if (t === "EVT") r.evts.push(d.text); }, (e) => { r.crash = e.text; });
   r.sim.setOptions({ obstacles: "none", wind: 1.5, windDir: seed * 47, turbulence: 0.3, ...o });
   let k = 0; r.run = (s, stop) => { for (let i = 0; i < s * 20 && !r.crash; i++) { r.sim.advance(0.05); page.t = r.sim.t; if (k++ % 10 === 0) r.sim.rx(Protocol.heartbeat(k));
-    const sy = page.last.SYS; if (sy && k % 4 === 0) { for (const a of collectAlerts()) if (a.level !== "info") r.alerts[`${sy.phase} ${a.level} ${a.id}`] = 1; if (sy.phase === "PLAN") r.track.push([r.sim.ac.pos[0] - r.sim.opts.dongleN, r.sim.ac.pos[1] - r.sim.opts.dongleE, r.sim.ac.agl(), Math.hypot(...r.sim.ac.vel)]); }
+    const sy = page.last.SYS; if (sy && k % 4 === 0) { for (const a of collectAlerts()) if (a.level !== "info") r.alerts[`${sy.phase} ${a.level} ${a.id}`] = 1; if (sy.phase === "PLAN") r.track.push([r.sim.ac.pos[0] - r.sim.opts.dongleN, r.sim.ac.pos[1] - r.sim.opts.dongleE, r.sim.ac.agl(), airspeed(r.sim.ac)]); }
     if (stop && stop()) return true; } return false; };
   r.send = (p) => { const c = P.commands(p); for (const t of [c.first, ...c.points, c.last]) { r.sim.rx(t + "\n"); r.run(0.1); } };
   r.run(4); return r;
@@ -78,7 +79,7 @@ const passes = (r) => r.plan.pts.map((p) => { const c = P.xy(r.plan, p); let b =
     if (process.env.VERBOSE) console.log(`  ${name} ${s}:`, d.map((x) => `${x[0].toFixed(0)} m, height ${x[1] >= 0 ? "+" : ""}${x[1].toFixed(0)}`).join("; "), `slowest ${v.toFixed(1)} m/s`);
     check(!r.crash && !page.last.SYS.armed && r.evts.some((e) => /touchdown/i.test(e)) && r.evts.some((e) => /plan complete/.test(e)), `${name}, flight ${s}: flown and landed ${r.crash || ""}`);
     check(d.every((x) => x[0] < 12 && Math.abs(x[1]) < 4) && d.reduce((s, x) => s + x[0], 0) / d.length < 6, `${name}, flight ${s}: passed every point ${JSON.stringify(d.map((x) => x.map(Math.round)))}`);
-    check(v > 8, `${name}, flight ${s}: never slow (${v.toFixed(1)} m/s)`);
+    check(v > 8.4, `${name}, flight ${s}: never slow through the air (${v.toFixed(1)} m/s, stall 7.5)`);
     const early = Object.keys(r.alerts).filter((k) => /^(DISARM|WAITRDY|ARMING|TOROLL|CLIMB) /.test(k)); check(early.length === 0, `${name}, flight ${s}: no caution before or during take-off: ${early}`);
   }
 

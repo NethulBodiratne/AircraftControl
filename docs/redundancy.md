@@ -168,7 +168,7 @@ of the old one; otherwise event "airspeed re-zero at arming skipped".
 |---|---|---|
 | `as_src` | 0 (set to 1 automatically at boot when a BMP280 is found and no MS4525) | airspeed source |
 | `as_zero_pa` | 0 | pitot − static barometer at zero airspeed |
-| `motor_fail_a` | 1.0 | current below which high throttle means a failed motor (0 = off) |
+| `motor_fail_a` | 1.0 | current below which high throttle (or 0.33 and more, slow enough for the propeller to pull) means a failed motor (0 = off) |
 | `batt_r_ohm` | 0.05 | pack + wiring resistance for the sag-compensated battery voltage |
 | `mag_use` | 1 | use the compass once calibrated |
 | `mag_field` | 0 | calibrated field strength (0 = not calibrated: compass not used) |

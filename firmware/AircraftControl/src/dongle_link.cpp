@@ -247,7 +247,7 @@ tlm::Profile service(uint32_t nowMs, fc::FlightController& fc, tlm::Profile base
   }
   if (gSess.expired(nowMs)) {  // no result: a failure; stop it in the driver
     esp_wifi_ftm_end_session();
-    gFtm.report(nowMs, false, gSessFrames, 0, 0, NAN);
+    gFtm.report(nowMs, false, gSessFrames, 0, 0, NAN, gSessBw);
   }
   if (gSess.canStart(nowMs)) {
     radio::FtmContext c;
@@ -262,7 +262,7 @@ tlm::Profile service(uint32_t nowMs, fc::FlightController& fc, tlm::Profile base
       gSess.start(nowMs, gFtm.timeoutMs());
       if (!WiFi.initiateFTM(gChoice.frames, gChoice.period100ms)) {
         gSess.finish();
-        gFtm.report(nowMs, false, gChoice.frames, 0, 0, NAN);
+        gFtm.report(nowMs, false, gChoice.frames, 0, 0, NAN, gSessBw);
       }
     }
   }

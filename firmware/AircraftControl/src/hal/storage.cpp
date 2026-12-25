@@ -70,6 +70,34 @@ void eraseParams() {
   }
 }
 
+// A length and a version of its own: a changed structure is not read.
+const uint8_t kEcoVersion = 1;
+
+bool loadEco(fc::EcoLearned& l) {
+  Preferences prefs;
+  if (!prefs.begin("eco", true)) return false;
+  const bool ok = prefs.getUChar("ver", 0) == kEcoVersion && prefs.getBytesLength("l") == sizeof(l) &&
+                  prefs.getBytes("l", &l, sizeof(l)) == sizeof(l);
+  prefs.end();
+  return ok;   // (EcoSpeed::load checks the values)
+}
+
+bool saveEco(const fc::EcoLearned& l) {
+  Preferences prefs;
+  if (!prefs.begin("eco", false)) return false;
+  const bool ok = prefs.putBytes("l", &l, sizeof(l)) == sizeof(l) && prefs.putUChar("ver", kEcoVersion) == 1;
+  prefs.end();
+  return ok;
+}
+
+void eraseEco() {
+  Preferences prefs;
+  if (prefs.begin("eco", false)) {
+    prefs.clear();
+    prefs.end();
+  }
+}
+
 uint8_t loadMission(uint8_t fallback) {
   Preferences prefs;
   if (!prefs.begin("fc", true)) return fallback;
@@ -109,6 +137,9 @@ void saveWifi(const char*, const char*) {}
 bool loadParams(fc::Params&) { return false; }
 bool saveParams(const fc::Params&) { return false; }
 void eraseParams() {}
+bool loadEco(fc::EcoLearned&) { return false; }
+bool saveEco(const fc::EcoLearned&) { return false; }
+void eraseEco() {}
 uint8_t loadMission(uint8_t fallback) { return fallback; }
 void saveMission(uint8_t) {}
 #endif

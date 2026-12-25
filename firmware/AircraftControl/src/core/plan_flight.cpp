@@ -252,7 +252,7 @@ void FlightController::runPlan() {
     endPlan(PLAN_END_DONGLE_LOST);
     return;
   }
-  const bool posOk = (no.mode == NAV_VIO || no.mode == NAV_DEADRECKON) && no.posSd < 25.0f;
+  const bool posOk = (no.mode == NAV_VIO || no.mode == NAV_DEADRECKON) && no.posSd < 35.0f;
   if (posOk) pf_.posMs = nowMs_;
   else if (pf_.posMs == 0) pf_.posMs = nowMs_;
   if (nowMs_ - pf_.posMs > kPlanBadMs) {
@@ -353,6 +353,9 @@ void FlightController::runPlan() {
   altSp_ = alt > pf_.sAlt ? alt : pf_.sAlt + (alt - pf_.sAlt) * minf(1.4f * frac, 1.0f);
   if (altSp_ > alt_.altitude() + 2.0f) thr = maxf(thr, p_.thr_cruise + 0.2f);   // climbing costs speed
   thrTarget_ = clampf(thr, 0.3f, 0.95f);
+  // Normal legs at the tuned speed, slow ones at the slowest it allows.
+  ecoWant_ = w.speed != PLAN_FAST;
+  ecoSlow_ = w.speed == PLAN_SLOW;
 }
 
 FlightController::PlanInfo FlightController::planInfo() const {
@@ -416,7 +419,7 @@ void FlightController::runNoFly() {
     noFly_.place(no.dlN, no.dlE, p_.mag_decl_deg * kDegToRad);
     nfPlaced_ = true;
   }
-  const bool seen = nfPlaced_ && (no.mode == NAV_VIO || no.mode == NAV_DEADRECKON) && no.posSd < 25.0f;
+  const bool seen = nfPlaced_ && (no.mode == NAV_VIO || no.mode == NAV_DEADRECKON) && no.posSd < 35.0f;
   if (seen || nfSeenMs_ == 0) nfSeenMs_ = nowMs_;
   if (!seen) {
     nfAct_ = NOFLY_BLIND;

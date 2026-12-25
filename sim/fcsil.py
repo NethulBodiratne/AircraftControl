@@ -214,6 +214,8 @@ class FlightCore:
         lib.fc_nav_fit.argtypes = [ctypes.c_void_p, f3]
         lib.fc_radio_config.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_float, ctypes.c_float,
                                          ctypes.c_float, ctypes.c_int, ctypes.c_int]
+        lib.fc_eco.argtypes = [ctypes.c_void_p, f3]
+        lib.fc_eco_load.argtypes = [ctypes.c_void_p, f3]
         self._lib = lib
 
         sizes = [ctypes.c_int() for _ in range(3)]
@@ -354,6 +356,19 @@ class FlightCore:
         self._lib.fc_nav(self._h, buf)
         return dict(zip(self.NAV_FIELDS, list(buf)))
 
+    ECO_FIELDS = ("eco_on", "eco_ok", "eco_low", "eco_v", "eco_sd", "eco_vlift", "eco_target", "eco_floor", "eco_best",
+                  "eco_a0", "eco_slope", "eco_p0", "eco_p1", "eco_p2")
+
+    def eco(self):
+        """The self-tuned speed (core/eco_speed.h)."""
+        buf = (ctypes.c_float * 14)()
+        self._lib.fc_eco(self._h, buf)
+        return dict(zip(self.ECO_FIELDS, list(buf)))
+
+    def eco_load(self, a0_deg, slope, p0, p1, p2):
+        """What an earlier flight learned."""
+        self._lib.fc_eco_load(self._h, (ctypes.c_float * 5)(a0_deg, slope, p0, p1, p2))
+
     # ---- simulated radio link to the ground dongle (sil.py --radio) ----
     def radio_enable(self, ftm_max_range_m=150.0, seed=1):
         self._lib.fc_radio_enable(self._h, float(ftm_max_range_m), int(seed))
@@ -390,6 +405,10 @@ class FlightCore:
         """Baseline only: the dongle given (the old 'it is at the take-off point' assumption)."""
         self._lib.fc_nav_dongle_known(self._h, float(n), float(e), float(sd))
 
+    def nav_cd(self):
+        """Drag coefficient the navigation has learned."""
+        return self.radio_info()["cd_air"]
+
     def radio_info(self):
         buf = (ctypes.c_float * 31)()
         self._lib.fc_radio_info(self._h, buf)
@@ -404,7 +423,7 @@ class FlightCore:
 
 # --- Ground-station link (same C++ encoder/parser as the firmware) ----------
 TLM_MSGS = ["SYS", "ATT", "ALT", "OUT", "IMU", "RC", "SEN", "CAL", "SPD", "RED", "TKO", "NAV",
-            "PI", "LNK", "DLC", "RNG", "DFT", "RDY", "RWY", "GLD", "GLP", "FPL", "NFZ"]
+            "PI", "LNK", "DLC", "RNG", "DFT", "RDY", "RWY", "GLD", "GLP", "FPL", "NFZ", "ECO"]
 GCS_KINDS = {1: "HB", 2: "MAN", 3: "CMD"}
 
 

@@ -14,14 +14,18 @@
 //   CAL_PITCH_GAIN  measure how fast the aircraft responds (rad/s per unit of
 //                   effort). The attitude gains are then scaled so the loop
 //                   behaves like the reference model they were tuned on.
-//   CAL_SPEED       best cruise speed (needs airspeed): level flight at five
+//   CAL_SPEED       best cruise speed: level flight at five
 //                   airspeeds from cal_spd_lo to cal_spd_hi x cruise speed,
 //                   averaging the power drawn at each (battery V x A when a
 //                   current sensor is fitted, otherwise a throttle-based
 //                   estimate). A parabola through power(speed) gives the speed
 //                   of least power per distance (cruise_obj 0, range) or of
 //                   least power (cruise_obj 1, endurance); it becomes
-//                   cruise_speed_mps.
+//                   cruise_speed_mps. Without a pitot the speeds are the
+//                   tuner's estimate (eco_speed.h): the sweep waits until that
+//                   is trusted, starts at the slowest speed it allows, and the
+//                   result stays with the tuner (cruise_speed_mps, which the
+//                   landing plan uses too, is left alone).
 //
 // Learning only happens in steady, straight flight (the flight controller
 // decides when that is), high enough above the ground, and each test is
@@ -77,6 +81,11 @@ struct CalInput {
   float power;        // W drawn from the battery, or an estimate
   bool powerMeasured; // power comes from a current sensor
   float dt;
+  // No pitot: airspeed estimated by the speed tuner.
+  bool speedEst;      // the tuner runs: wait for it
+  bool speedEstOk;    // ... and its airspeed is trusted (then in `airspeed`)
+  float speedFloor;   // m/s, slowest it allows
+  float speedBest;    // m/s, best range speed it has found
 };
 
 class InflightCal {
@@ -93,6 +102,13 @@ class InflightCal {
   bool testRunning() const { return test_ != TEST_NONE; }
   // Airspeed the controller should hold for the cruise-speed sweep (0 = none).
   float speedTarget() const { return speedTarget_; }
+  // The flight ends before the sweep did: give it up (true if it was pending).
+  bool dropSpeed() {
+    if (!(st_.mask & ~st_.done & CAL_SPEED)) return false;
+    st_.done |= CAL_SPEED;
+    speedTarget_ = 0.0f;
+    return true;
+  }
   // Best speed from a measured sweep: fits power = a + b v + c v^2.
   static float bestSpeed(const float* v, const float* pw, int n, bool endurance);
 

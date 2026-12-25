@@ -14,9 +14,15 @@ namespace {
 const float kDeg = 0.017453292f;
 // Process noise (per square-root second).
 const float kQVa = 0.35f;      // airspeed changes, m/s
-const float kQWind = 0.08f;    // wind changes, m/s
+const float kQWind = 0.16f;    // wind changes, m/s (gusts last for seconds)
 const float kQAngle = 0.0006f; // VIO heading drift, rad (about 2 deg/min)
 const float kQScale = 0.0015f; // VIO scale drift
+// VIO speeds come 20 times a second and their errors (and the gusts the
+// airspeed model knows nothing of) last for seconds, so one is worth far less
+// than its own figure: with that the filter was sure to 0.013 of a scale it
+// had wrong by 0.2, and the airspeed with it by 2-5 m/s in wind.
+const float kVioCorr = 3.0f;
+const float kDragTauS = 30.0f; // learning the drag (15 s: drag and airspeed chased each other)
 const float kQPos = 0.3f;      // sideslip, heading error, m/s
 // Smallest variance each state may have (keeps P positive definite in
 // float over a long flight): 1 cm, 1 cm/s, 1 cm/s, 0.01 deg, 1e-5 scale.
@@ -227,7 +233,7 @@ void NavFilter::learnDrag(const NavInputs& in, float dt) {
   // thrust - drag = m dV/dt + m g climb / V
   const float cd = clampf((thrust - climbF - in.massKg * dv - k * lift * lift / qS) / qS, 0.01f, 0.25f);
   if (cdLearned_ <= 0.0f) cdLearned_ = in.cd0Air > 0.0f ? in.cd0Air : cd;
-  cdLearned_ += (cd - cdLearned_) * clampf(dt / 15.0f, 0.0f, 1.0f);
+  cdLearned_ += (cd - cdLearned_) * clampf(dt / kDragTauS, 0.0f, 1.0f);
 }
 
 void NavFilter::addVio(const pilink::Vio& m) {
@@ -274,13 +280,15 @@ void NavFilter::startAir(const NavInputs& in) {
   x_[WN] = x_[WE] = 0.0f;
   P_[WN][WN] = P_[WE][WE] = sqf(4.0f);
   P_[A][A] = aInit_ ? sqf(5.0f * kDeg) : sqf(3.0f);
-  P_[S][S] = sqf(0.15f);
+  P_[S][S] = sqf(0.10f);
 }
 
 void NavFilter::predict(const NavInputs& in, float dt) {
   // Airspeed model: thrust - drag - gravity (no-op without its parameters).
   float dAdV = 0.0f;
   const float acc = airAccel(in, x_[VA], &dAdV);
+  out_.vaDot = acc;
+  out_.vaDotOk = acc != 0.0f || dAdV != 0.0f;
   if (acc != 0.0f || dAdV != 0.0f) {
     x_[VA] += acc * dt;
     // Never below ~80% of the stall speed while flying.
@@ -537,9 +545,13 @@ void NavFilter::processVio(const pilink::Vio& v, const NavInputs& in) {
   H[1][S] = -sa * vN + ca * vE;
   float sd = maxf(v.vel_sd, 0.2f);
   if (v.status == pilink::VIO_ST_DEGRADED) sd *= 2.0f;
+  sd *= kVioCorr;
   const float R[2] = {sd * sd, sd * sd};
   const float z[2] = {v.vel[0], v.vel[1]};
-  if (update(2, z, hx, H, R, 16.0f)) {
+  // The scale is counted as uncertain here but not moved: the camera's speed
+  // against a thrust and drag model that is itself being learned says nothing
+  // about it. Climbs (barometer) and ranges to the dongle do.
+  if (update(2, z, hx, H, R, 16.0f, -1, static_cast<uint16_t>(0xFFFFu & ~(1u << S)))) {
     lastVioMs_ = in.nowUs / 1000u;
     consecRejects_ = 0;
   } else {
@@ -1378,6 +1390,7 @@ void NavFilter::fillOut(const NavInputs& in) {
   out_.wN = x_[WN];
   out_.wE = x_[WE];
   out_.va = x_[VA];
+  out_.vaSd = sqrtf(maxf(P_[VA][VA], 0.0f));
   out_.a = x_[A];
   out_.s = x_[S];
   out_.posSd = (air_ || flown_) ? sqrtf(P_[PN][PN] + P_[PE][PE]) : 0.0f;

@@ -237,6 +237,8 @@ size_t encodeRwy(char* buf, size_t cap, const FcStatus& s, const fc::FlightContr
 // The flight plan on the plane and how far it has got (core/flight_plan.h).
 size_t encodeFpl(char* buf, size_t cap, const FcStatus& s, const fc::FlightController::PlanInfo& p);
 size_t encodeNfz(char* buf, size_t cap, const FcStatus& s, const fc::FlightController::NoFlyInfo& z);
+// The self-tuned speed (core/eco_speed.h).
+size_t encodeEco(char* buf, size_t cap, const FcStatus& s, const fc::FlightController& f);
 // The "runway" command: "here", or "DN DE HDG [ok]" (m from the dongle, deg).
 bool runwayCommand(fc::FlightController& f, const char* a, const char* b, const char* c, const char* d);
 #endif
@@ -247,7 +249,7 @@ size_t encodeAck(char* buf, size_t cap, const char* cmd, bool ok, const char* te
 // Telemetry messages in priority order (the scheduler favours earlier ones
 // when several are due at once).
 enum MsgId { MSG_SYS = 0, MSG_ATT, MSG_ALT, MSG_OUT, MSG_IMU, MSG_RC, MSG_SEN, MSG_CAL, MSG_SPD, MSG_RED, MSG_TKO,
-             MSG_NAV, MSG_PI, MSG_LNK, MSG_DLC, MSG_RNG, MSG_DFT, MSG_RDY, MSG_RWY, MSG_GLD, MSG_GLP, MSG_FPL, MSG_NFZ, MSG_COUNT };
+             MSG_NAV, MSG_PI, MSG_LNK, MSG_DLC, MSG_RNG, MSG_DFT, MSG_RDY, MSG_RWY, MSG_GLD, MSG_GLP, MSG_FPL, MSG_NFZ, MSG_ECO, MSG_COUNT };
 
 // Rate profiles: a 57600-baud telemetry radio carries ~5.7 kB/s, USB much
 // more. "Radio" uses about 2 kB/s so commands and events always fit.

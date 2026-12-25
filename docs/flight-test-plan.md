@@ -125,17 +125,23 @@ the ground station's Manual panel over Wi-Fi.
    staying close (inside the Wi-Fi range). Download the log (`logs`,
    `dump N`) and compare the attitude estimate with what you saw.
 3. At a safe height, press **Glide down** and watch it land itself.
+   Until step 5 is done: `eco 0`, so that nothing flies slower than the fixed throttle.
 4. In-flight calibration (mission 5), then autonomous orbits at height over
    a large field. Increase `target_alt_m` gradually; tune with the logs and
    the simulator, not by guessing in the field.
-5. Only then a full autonomous **circuit** (mission 3), over a large field:
+5. **Stall speed**, by hand, 40 m up or more, into the wind: throttle back slowly,
+   holding height, until a wing or the nose drops; recover with power. From the log take the
+   slowest steady speed and set `cl_max` = 2·m·g / (1.225 · wing area · speed²). Then the best
+   range speed ([best-range-speed.md](best-range-speed.md)): `eco 1`, `eco_margin 1.5`, mission 5
+   with `cal_mask 16` at 20 m; then orbits; 1.3 only when those look calm.
+6. Only then a full autonomous **circuit** (mission 3), over a large field:
    it aims for the take-off point and touches down in the first 2 m past the edge in the simulator (takeoff-landing.md).
-6. **Original runway**: set *Camera picture delay* on the ground first (wave a
+7. **Original runway**: set *Camera picture delay* on the ground first (wave a
    hand past the lens, or tilt the plane and compare the picture with the
    horizon display). Fly twice from the same spot with the landing place left at
    "this flight's take-off point" and only watch what the ground station finds;
    choose the original runway, with the question on, once that is right.
-7. Every flight records the camera and IMU on the Pi. Replay the recordings
+8. Every flight records the camera and IMU on the Pi. Replay the recordings
    (`aircraft-replay`, [vio-calibration.md](vio-calibration.md)), and compare the `$NAV` track with what you saw,
    before the guidance is allowed to steer by it (phases 5–6 of the VIO plan).
 

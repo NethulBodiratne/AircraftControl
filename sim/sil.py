@@ -56,6 +56,7 @@ AIRCRAFT = {
         "empty_kg": 1.0,
         "default_mass": 1.1,
         "static_thrust_full_n": 8.4,
+        "motor": (1400.0, 0.065),   # jsbsim/engine/bldc_2212_1400kv.xml: rpm per volt, ohm
         "params": {
             "tail_dragger": 1, "wing_area_m2": 0.29, "cl_max": 1.1,
             # 8x6 on the 1400 Kv motor: ~6.2 N static at the 0.85 climb throttle
@@ -75,6 +76,7 @@ AIRCRAFT = {
         "empty_kg": None,
         "default_mass": 0.85,
         "static_thrust_full_n": 9.0,
+        "motor": (1000.0, 0.09),
         "params": {
             "tail_dragger": 0, "wing_area_m2": 0.18, "cl_max": 1.12,
             "static_thrust_n": 9.0, "prop_speed_mps": 28.0,
@@ -93,18 +95,31 @@ def contact_list(name):
     return [(c.get("name"), c.get("type")) for c in gr]
 
 
+MOTOR_VOLTS = 10.8   # loaded pack, as in jsbsim/engine
+AVIONICS_W = 4.5
+
+
 class Battery:
     """Very simple 3S LiPo: open-circuit voltage vs. charge + IR drop."""
 
-    def __init__(self, capacity_mah=1000.0, cells=3, internal_ohm=0.06):
+    def __init__(self, capacity_mah=1000.0, cells=3, internal_ohm=0.06, motor=(1400.0, 0.065)):
         self.capacity_as = capacity_mah * 3.6
         self.used_as = 0.0
         self.cells = cells
         self.r = internal_ohm
+        self.motor = motor
+        self.volts, self.current = 4.2 * cells, 0.0
 
-    def update(self, throttle, dt):
-        # forward or reverse, the motor draws current either way
-        current = 0.4 + 18.0 * abs(throttle) ** 1.6   # A
+    def update(self, throttle, dt, rpm=None):
+        # What the motor takes at the speed it turns (the same brushless model
+        # as JSBSim's engine and the browser simulator), plus the electronics.
+        # Without the speed (reverse thrust, motor stopped): a throttle curve.
+        volts, (kv, ohm) = self.volts, self.motor
+        if rpm is not None and throttle > 0.01:
+            amps = min(max((throttle * MOTOR_VOLTS - rpm / kv) / ohm, 0.0), 60.0)
+            current = AVIONICS_W / volts + throttle * amps * MOTOR_VOLTS / volts
+        else:
+            current = AVIONICS_W / volts + 18.0 * abs(throttle) ** 1.6   # A
         self.current = current
         self.used_as += current * dt
         soc = max(0.0, 1.0 - self.used_as / self.capacity_as)
@@ -113,7 +128,8 @@ class Battery:
             cell = 3.7 + (soc - 0.5) * 1.0
         else:
             cell = 3.3 + soc * 2.0
-        return max(cell * self.cells - current * self.r, 0.0)
+        self.volts = max(cell * self.cells - current * self.r, 1.0)
+        return self.volts
 
 
 class Sensors:
@@ -339,6 +355,19 @@ class RandomPilot:
         frame.rc_us[3] = int(1500 + 500 * self.yaw)
 
 
+def eco_summary(rows, mass, ac):
+    """Circling and searching: energy per metre through the air, and how close
+    to the stall speed of the bank flown the tuned speed (eco_speed.h) came."""
+    rows = [r for r in rows if r["phase"] in ("SEARCH", "ORBIT", "TUNE")]
+    on = [r for r in rows if r.get("eco_on")]
+    way = sum(r["tas"] for r in rows)
+    vs = math.sqrt(2 * mass * 9.80665 / (1.225 * ac["params"]["wing_area_m2"] * ac["params"]["cl_max"]))
+    return {"circling_j_per_m": sum(r["power_w"] for r in rows) / way if way > 0 else None,
+            "eco_share": len(on) / len(rows) if rows else 0.0,
+            "eco_least_stall_ratio": min((r["tas"] / vs * math.sqrt(math.cos(math.radians(r["roll_true"])))
+                                          for r in on), default=None)}
+
+
 def parse_failures(items):
     out = {}
     for item in items or []:
@@ -451,6 +480,9 @@ def run(args):
         k, _, v = item.partition("=")
         core.set_param(k.strip(), float(v))
 
+    if getattr(args, "eco_learned", None):
+        core.eco_load(*(float(x) for x in args.eco_learned.split(",")))
+
     bridge = None
     if args.gcs:
         from gcs_bridge import GcsBridge
@@ -486,7 +518,7 @@ def run(args):
     radio_heard, radio_lr = False, False
     radio_rows = {"lr_s": 0.0, "lost_s": 0.0, "min_home_after_loss": None, "max_dist": 0.0,
                   "lock_t": None, "liftoff_t": None, "baseline_set": False}
-    battery = Battery(args.battery_mah)
+    battery = Battery(args.battery_mah, motor=ac["motor"])
     failures = parse_failures(args.fail)
     frame = SensorFrame()
     frame.gear_fb = 0xFFFF  # no gear position feedback (fixed gear)
@@ -550,7 +582,8 @@ def run(args):
                     *frame.gyro2, *frame.accel2)) + "\n")
             motor_dead = failures.get("motor", 1e9) <= t
             frame.battery_v = battery.update(0.0 if motor_dead else throttle,
-                                             dt_fdm * steps_per_ctrl)
+                                             dt_fdm * steps_per_ctrl,
+                                             fdm["propulsion/engine/propeller-rpm"] if throttle > 0 else None)
             frame.current_ok = 1   # INA226
             frame.battery_a = battery.current
             # Retractable gear: the servo's own potentiometer (gear cal'd at
@@ -721,11 +754,13 @@ def run(args):
                     "north_m": n_m, "east_m": e_m,
                     "throttle": out.throttle, "elev_deg": out.elevator_deg,
                     "thrust_n": fdm["propulsion/engine/thrust-lbs"] * 4.44822,
+                    "tas": fdm["velocities/vtrue-fps"] * FT, "power_w": battery.current * battery.volts,
                     "ail_l_deg": out.aileron_left_deg,
                     "rud_deg": out.rudder_deg,
                     "battery_v": frame.battery_v,
                     "faults": "|".join(fault_names(st.faults)),
                 })
+                rows[-1].update(core.eco())
                 if args.radio:
                     ri = core.radio_info()
                     rows[-1].update({k: ri[k] for k in ("dl_state", "dl_n", "dl_e", "dl_sd", "dl_r0", "dl_cands",
@@ -741,7 +776,7 @@ def run(args):
                 if pi or args.radio:
                     nv = core.nav()
                     rows[-1].update({"nav_mode": int(nv["mode"]), "nav_n": nv["pn"], "nav_e": nv["pe"],
-                                     "nav_sd": nv["pos_sd"], "nav_va": nv["va"], "nav_wn": nv["wn"], "nav_we": nv["we"],
+                                     "nav_sd": nv["pos_sd"], "nav_s": nv["s"], "nav_cd": core.nav_cd(), "nav_va": nv["va"], "nav_wn": nv["wn"], "nav_we": nv["we"],
                                      "nav_h": nv["height"] if nv["height_ok"] else float("nan"),
                                      "nav_features": int(nv["features"])})
                     rows[-1]["airborne"] = int(st.airborne)
@@ -842,6 +877,7 @@ def run(args):
         "max_pitch_est_err_deg": worst("pitch_true", "pitch_est"),
         "max_alt_est_err_m": worst("alt_true", "alt_est"),
         "faults_at_end": rows[-1]["faults"] if rows else "",
+        **eco_summary(rows, args.mass, ac),
     }
     # Where it landed in the runway's frame: m along the take-off heading from
     # the take-off point, and m to the right of the centre line.
@@ -1134,6 +1170,9 @@ def build_parser():
     ap.add_argument("--fail", action="append", metavar="SENSOR@T",
                     help="imu|baro|range|rangefreeze|rangestuck|airspeed|pitot|rc|"
                          "motor|gearstuck @ seconds")
+    ap.add_argument("--eco-learned", default=None, metavar="A0,SLOPE,P0,P1,P2",
+                    help="what earlier flights taught the plane about its best speed "
+                         "(nose angle at zero lift deg, rad per lift coefficient, power curve)")
     ap.add_argument("--set", action="append", metavar="PARAM=VALUE",
                     help="override a flight parameter")
     ap.add_argument("--max-sink", type=float, default=2.0,

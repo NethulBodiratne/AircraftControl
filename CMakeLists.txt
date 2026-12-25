@@ -10,7 +10,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 set(FW_SRC ${CMAKE_SOURCE_DIR}/firmware/AircraftControl/src)
-file(GLOB CORE_SOURCES ${FW_SRC}/core/*.cpp ${FW_SRC}/link/*.cpp)
+file(GLOB CORE_SOURCES CONFIGURE_DEPENDS ${FW_SRC}/core/*.cpp ${FW_SRC}/link/*.cpp)
 
 if(MSVC)
   set(WARN /W4)

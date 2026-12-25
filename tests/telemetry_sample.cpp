@@ -114,6 +114,9 @@ int main() {
   fc::FlightController gfc;
   gfc.begin();
   tlm::encodeGld(buf, sizeof(buf), st, gfc); fputs(buf, stdout);
+  const fc::EcoLearned el = {-0.0593f, 0.197f, {6.7f, 16.4f, 4.56f}, 1, 1, 0, 1.1f};
+  gfc.loadEco(el);
+  tlm::encodeEco(buf, sizeof(buf), st, gfc); fputs(buf, stdout);
   tlm::RngInfo rg;
   memset(&rg, 0, sizeof(rg));
   rg.n = 2; rg.seq[0] = 65535; rg.code[0] = 10; rg.cN[0] = -120.4f; rg.cE[0] = 230.6f; rg.r[0] = 148.25f; rg.lo[0] = 146.6f; rg.hi[0] = 149.9f;

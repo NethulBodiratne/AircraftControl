@@ -110,7 +110,7 @@ minutes of a 15-minute flight.
 | `vio_quality` | 0 | 0 light (least power), 1 medium, 2 auto |
 | `vio_min_features` | 15 | frames with fewer tracked features are not used |
 | `vio_timeout_ms` | 500 | no usable VIO for this long = VIO lost (dead reckoning on air speed and the wind estimate) |
-| `vio_max_pos_sd_m` | 30 | position uncertainty above this = position lost |
+| `vio_max_pos_sd_m` | 45 | position uncertainty above this = position lost |
 | `vio_use_alt` | 1 | fly on VIO height when no barometer works |
 | `mag_blend_tau_s` | 120 | how slowly the compass pulls the VIO heading (VIO is smooth, the compass is absolute) |
 | `pi_baud` | 460800 | link speed; must match `baud` in the Pi's config (restart to apply) |

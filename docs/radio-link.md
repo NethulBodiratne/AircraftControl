@@ -335,7 +335,12 @@ with thrust `T = air_thrust_n · r² · (1 − Va / (air_prop_speed_mps · r))`
 these are 0), drag from `cd0_air`, the wing span and the bank angle, and the
 climb term from the barometer. The model never goes below 80 % of the stall
 speed while flying. While VIO is tracking in steady flight, `cd0_air` is
-learned (15 s time constant) and kept for the rest of the flight.
+learned (30 s time constant) and kept until the power goes off.
+
+VIO's speeds are given three times their own error, and do not move the VIO
+scale: only climbs (against the barometer) and ranges to the dongle do. Taken
+at their word, 20 a second, gusts pushed the scale up to 50 % off and the
+airspeed 1–3 m/s low (found Dec 25, [best-range-speed.md](best-range-speed.md)).
 
 The simulator's thrust curve (JSBSim, 8×6 propeller) fits 9.2 N falling to 0
 at 50 m/s between 12 and 22 m/s; the take-off values (6.2 N, 28 m/s) are far

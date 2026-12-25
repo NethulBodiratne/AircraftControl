@@ -80,7 +80,8 @@ void AttitudeEstimator::update(const float gyro[3], const float accel[3],
     accelX_ = clampf((airspeed - speed_) / tau, -6.0f, 6.0f);
     speed_ += accelX_ * tau * k;
     alongX_ += (fx - gx0 - alongX_) * k;
-    fx = gx0 + alongX_ - accelX_;
+    const float ax = hintTol_ >= 0.0f ? clampf(accelX_, hint_ - hintTol_, hint_ + hintTol_) : accelX_;
+    fx = gx0 + alongX_ - ax;
   } else {
     speed_ = -1.0f;
   }

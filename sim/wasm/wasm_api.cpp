@@ -236,6 +236,8 @@ void command(char* line) {
     Str r;
     r.s(bad ? "plan refused: " : "plan ok").s(bad ? bad : "");
     reply(r.b);
+  } else if (eq(cmd, "eco") && argv[1] && eq(argv[1], "reset")) {
+    reply(gFc.forgetEco() ? "forgotten: the next flight learns it afresh" : "refused while armed");
   } else if (eq(cmd, "runway")) {
     reply(tlm::runwayCommand(gFc, argv[1], argv[2], argv[3], argv[4]) ? "runway ok" : "use: runway here | runway DN DE HDG [ok]");
   } else if (eq(cmd, "aszero")) {
@@ -457,6 +459,7 @@ EXPORT int fc_tlm(int msg, float cpuPct) {
       return z.state ? static_cast<int>(tlm::encodeNfz(gIo, c, st, z)) : 0;
     }
     case tlm::MSG_RWY: return gOut.armed ? static_cast<int>(tlm::encodeRwy(gIo, c, st, gFc.runwayInfo())) : 0;
+    case tlm::MSG_ECO: return gFc.inFlight() ? static_cast<int>(tlm::encodeEco(gIo, c, st, gFc)) : 0;
     case tlm::MSG_GLD: return gFc.inFlight() ? static_cast<int>(tlm::encodeGld(gIo, c, st, gFc)) : 0;
     case tlm::MSG_GLP: return gFc.inFlight() ? static_cast<int>(tlm::encodeGlp(gIo, c, st, gFc)) : 0;
     default: return 0;

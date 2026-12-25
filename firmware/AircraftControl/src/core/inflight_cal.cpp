@@ -254,14 +254,26 @@ uint8_t InflightCal::update(const CalInput& in, Params& p, Efforts& e,
   const bool trimWaiting = (st_.mask & CAL_TRIM) && !(st_.done & CAL_TRIM);
   if ((st_.mask & CAL_SPEED) && !(st_.done & CAL_SPEED) && !gainsPending &&
       !trimWaiting) {
-    if (!in.speedLoop) {
+    const bool throttleWaiting = (st_.mask & CAL_THROTTLE) && !(st_.done & CAL_THROTTLE);
+    if (!in.speedLoop && !in.speedEst) {
       // No airspeed: the sweep is impossible; cruise throttle (item 2) is
       // what can be learned instead.
       st_.done |= CAL_SPEED;
       st_.progress[4] = 100;
       speedTarget_ = 0.0f;
+    } else if (!in.speedLoop && (throttleWaiting || !in.speedEstOk)) {
+      speedTarget_ = 0.0f;   // fixed throttle until the airspeed is known
+      spdT_ = spdSumV_ = spdSumP_ = spdSettleS_ = 0.0f;
     } else if (in.sweepOk) {
-      speedTarget_ = spdLo_ + (spdHi_ - spdLo_) * spdIdx_ / (kSpdPts - 1);
+      if (!in.speedLoop && spdIdx_ == 0 && speedTarget_ <= 0.0f) {
+        const float width = maxf(spdHi_ - spdLo_, 3.0f);
+        spdLo_ = maxf(spdLo_, in.speedFloor + 0.2f);
+        spdHi_ = spdLo_ + minf(width, 5.0f);
+      }
+      // Three speeds without a pitot: the tuner learns the curve from every
+      // second of it, and finding the airspeed took the first minute.
+      const int pts = in.speedLoop ? kSpdPts : 3;
+      speedTarget_ = spdLo_ + (spdHi_ - spdLo_) * spdIdx_ / (pts - 1);
       spdSettleS_ += dt;
       if (spdSettleS_ >= kSpdSettleS && absf(in.airspeed - speedTarget_) < 1.5f) {
         spdT_ += dt;
@@ -274,20 +286,24 @@ uint8_t InflightCal::update(const CalInput& in, Params& p, Efforts& e,
           ++spdIdx_;
           st_.speed_n = spdIdx_;
           spdT_ = spdSumV_ = spdSumP_ = spdSettleS_ = 0.0f;
-          if (spdIdx_ >= kSpdPts) {
-            const float vs = bestSpeed(st_.spd_v, st_.spd_p, kSpdPts, p.cruise_obj > 0.5f);
+          if (spdIdx_ >= pts) {
+            const float vs = bestSpeed(st_.spd_v, st_.spd_p, pts, p.cruise_obj > 0.5f);
             // Never cruise closer to the stall than 1.2 x the rotate speed:
             // when the best point is the slowest one tested, the true
             // optimum may be slower still, but the margin matters more.
-            p.cruise_speed_mps = clampf(maxf(vs, p.rotate_speed_mps * 1.2f), 5.0f, 30.0f);
-            st_.speed_best = p.cruise_speed_mps;
+            if (in.speedLoop) {
+              p.cruise_speed_mps = clampf(maxf(vs, p.rotate_speed_mps * 1.2f), 5.0f, 30.0f);
+              st_.speed_best = p.cruise_speed_mps;
+            } else {
+              st_.speed_best = maxf(in.speedBest, in.speedFloor);
+            }
             st_.done |= CAL_SPEED;
             speedTarget_ = 0.0f;
           }
         }
       }
       st_.progress[4] = static_cast<uint8_t>(clampf(
-          100.0f * (spdIdx_ + spdT_ / kSpdAvgS) / kSpdPts, 0.0f, 100.0f));
+          100.0f * (spdIdx_ + spdT_ / kSpdAvgS) / pts, 0.0f, 100.0f));
       if (st_.done & CAL_SPEED) st_.progress[4] = 100;
     }
   }

@@ -167,9 +167,10 @@ SCENARIOS = [
     # Radio-range geofence (FTM to the dongle, no position needed).
     ("fence_radio_range", "--mission orbit --radio --no-pitot --rssi-p0 -30 --arm-at 30 "
      "--manual 46-140 --pilot random --set fence_range_m=120 --duration 320",
-     # 6 of 8 must finish: without a position the orbit can drift out of the
+     # 12 of 16 must finish: without a position the orbit can drift out of the
      # fence and be brought back until time runs out (docs/deferred.md).
-     {"event": "GEOFENCE", "seeds": 8, "unfinished": 2}),
+     # (Dec 25: 120 other seeds, 105-110 finish; eight flights were too few.)
+     {"event": "GEOFENCE", "seeds": 16, "unfinished": 4}),
     # Auto circuit with the radio but no VIO or pitot: nothing to break.
     ("radio_circuit_no_pitot", "--mission circuit --radio --no-pitot --arm-at 30 --wind 3", {}),
     # VIO required (vio_enable 2) but no Pi answering: never arms.
@@ -179,6 +180,9 @@ SCENARIOS = [
 
 # Flown last, after the random ones: a scenario's seed is its place in the list,
 # and these must not shift the others'.
+ECO = ("--mission orbit --radio --vio --no-pitot --rssi-p0 -30 --arm-at 30 --duration 330 --dongle=20,-25 "
+       "--set orbit_time_s=100 ")
+ECO_KNOWN = "--eco-learned=-3.4,0.197,6.7,16.4,4.56 "
 READY_SCENARIOS = [
     # The Pi has no power until the arm request (core/readiness.h): the
     # take-off waits for it, then flies with VIO from the roll on.
@@ -195,7 +199,7 @@ READY_SCENARIOS = [
     ("land_orbit", "--mission orbit --vio --radio --no-pitot --arm-at 25 --wind 2 --wind-dir -50 --dongle=-25,30 --duration 330",
      {"land_off": 20.0, "land_along": 30.0, "orbit_right": 15.0, "seeds": 9, "strays": 1}),
     ("land_wind_turned", "--mission orbit --vio --radio --no-pitot --arm-at 25 --wind 3 --wind-dir 10 --wind-shift 60:190 --dongle=20,20 --duration 330",
-     {"land_off": 22.0, "land_along": 45.0, "land_at": 25.0, "seeds": 18, "strays": 2}),
+     {"land_off": 22.0, "land_along": 45.0, "land_at": 25.0, "seeds": 18, "strays": 3}),   # 120 other seeds: 4 stray, before and after Dec 25
     ("ready_override", "--mission circuit --vio --pi-boot 999 --override-at 12",
      {"event": "OVERRIDE"}),
     # No-fly areas (docs/no-fly.md): on the leg between two points, across the
@@ -213,6 +217,20 @@ READY_SCENARIOS = [
      "--set orbit_time_s=300 --set max_flight_s=900 --return-at 100", {"event": "return accepted", "home_within": 40.0}),
     # The main IMU fails with the camera navigation on: VIO goes on with the backup.
     ("imu_fails_in_flight_vio", "--mission circuit --vio --fail imu@35 --wind 3 --wind-dir 60", {}),
+    # The self-tuned speed (docs/best-range-speed.md). The fixed throttle takes
+    # 3.5 J/m; these fly at 2.6-3.0 and least 1.15-1.28 x the stall speed.
+    # (No strays: each flight must hold the margin. Gusty landings are judged
+    # elsewhere: a firm one, or the propeller touching in the roll-out - a known
+    # fault, as often without the tuner - is let through here.)
+    ("eco_first_flight", ECO + "--wind 3 --wind-dir 60 --turbulence 1", {"eco": (0.7, 1.10, 3.05), "max_sink": 1.4, "strike_ok": True, "seeds": 3}),
+    ("eco_known_calm", ECO + ECO_KNOWN, {"eco": (0.85, 1.20, 2.75), "max_sink": 1.4, "strike_ok": True, "seeds": 3}),
+    ("eco_heavier_than_told", ECO + ECO_KNOWN + "--mass 1.25 --set mass_kg=1.1 --wind 4 --wind-dir 60 --turbulence 1",
+     {"eco": (0.7, 1.08, 3.2), "max_sink": 1.4, "strike_ok": True, "seeds": 3}),
+    ("eco_camera_lost", ECO + ECO_KNOWN + "--wind 3 --wind-dir 60 --turbulence 1 --fail pi@90",
+     {"eco": (0.3, 1.10, 3.5), "max_sink": 1.4, "strike_ok": True, "seeds": 3, "event": "airspeed not known well enough: fixed cruise throttle"}),
+    ("eco_calibration_flight", "--mission tune --radio --vio --no-pitot --rssi-p0 -30 --arm-at 30 --duration 330 "
+     "--dongle=20,-25 --wind 4 --wind-dir 310 --turbulence 1 --set cal_mask=16",
+     {"event": "best cruise speed m/s", "max_dist": 400.0, "max_sink": 1.4, "strike_ok": True, "seeds": 3}),
 ]
 
 
@@ -231,6 +249,7 @@ def _run_one(job):
     if need_complete and not result["completed"]:
         problems.append("mission did not complete")
     if result["crashed"] and not crit.get("allow_crash") and not (
+            crit.get("strike_ok") and "propeller strike" in result["crashed"]) and not (
             "hard landing" in result["crashed"] and not need_complete):
         problems.append(result["crashed"])
     sink = result["touchdown_sink_mps"]
@@ -263,6 +282,17 @@ def _run_one(job):
             problems.append(f"distance-from-home error {e:.0f} m beyond 25% of the distance > {crit['radial']}")
     if "event" in crit and not any(crit["event"] in ev[2] for ev in events):
         problems.append(f"no '{crit['event']}' event")
+    # The tuned speed: flown for this share of the circling, never slower than
+    # this many times the stall speed in the bank, for at most this energy.
+    if "eco" in crit:
+        share, least, energy = crit["eco"]
+        got = result["eco_least_stall_ratio"]
+        if result["eco_share"] < share:
+            problems.append(f"tuned speed flown for {100 * result['eco_share']:.0f} % of the circling (< {100 * share:.0f})")
+        if got is not None and got < least:
+            problems.append(f"tuned speed down to {got:.2f} x the stall speed (< {least})")
+        if result["circling_j_per_m"] is None or result["circling_j_per_m"] > energy:
+            problems.append(f"circling took {result['circling_j_per_m'] or 0:.2f} J/m (> {energy})")
     if "max_dist" in crit and (result.get("max_dist_m") or 0.0) > crit["max_dist"]:
         problems.append(f"flew {result.get('max_dist_m'):.0f} m from the take-off point (> {crit['max_dist']})")
     if "phase" in crit and crit["phase"] not in result.get("phases_seen", []):

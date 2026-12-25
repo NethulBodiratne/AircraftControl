@@ -921,6 +921,9 @@ void pollTelemetry() {
       if (z.state) n = tlm::encodeNfz(buf, sizeof(buf), s, z);
       break;
     }
+    case tlm::MSG_ECO:
+      if (gFc.inFlight()) n = tlm::encodeEco(buf, sizeof(buf), s, gFc);
+      break;
     case tlm::MSG_GLD:
       if (gFc.inFlight()) n = tlm::encodeGld(buf, sizeof(buf), s, gFc);
       break;
@@ -1046,6 +1049,7 @@ void printHelp() {
   Serial.println(F("  tlm on|off|auto | tlm usb|radio   ground-station link"));
   Serial.println(F("  aszero           re-zero the airspeed sensor (no wind on it)"));
   Serial.println(F("  avoid climb|left|right|off   obstacle avoidance (in flight)"));
+  Serial.println(F("  eco | eco reset              best range speed: what it has learned, forget it"));
   Serial.println(F("  glide                        motor off, circle down and land"));
   Serial.println(F("  gear up|down                 retractable gear (manual flying)"));
   Serial.println(F("  gear cal                     calibrate the gear servo feedback (bench)"));
@@ -1151,6 +1155,24 @@ void handleCommand(char* line) {
     const char* bad = gFc.noFlyCommand(a1, a2);
     Serial.print(bad ? F("nofly refused: ") : F("nofly ok"));
     Serial.println(bad ? bad : "");
+  } else if (!strcmp(cmd, "eco")) {   // the self-tuned speed: show, or forget
+    if (a1 && !strcmp(a1, "reset")) {
+      if (gFc.forgetEco()) {
+        hal::eraseEco();
+        Serial.println(F("forgotten: the next flight learns it afresh"));
+      } else {
+        Serial.println(F("refused while armed"));
+      }
+    } else {
+      const fc::EcoLearned& l = gFc.eco().learned();
+      Serial.print(F("nose angle at no lift ")); Serial.print(l.a0 * fc::kRadToDeg, 1);
+      Serial.print(F(" deg, ")); Serial.print(l.slope * fc::kRadToDeg, 1);
+      Serial.println(l.aKnown ? F(" deg per lift coefficient (learned)") : F(" deg per lift coefficient (assumed)"));
+      Serial.print(F("power W = ")); Serial.print(l.p[0], 1);
+      Serial.print(F(" + ")); Serial.print(l.p[1], 1);
+      Serial.print(F(" v^3/1000 + ")); Serial.print(l.p[2], 2);
+      Serial.println(l.pKnown ? F(" 10/v (learned)") : F(" 10/v (assumed)"));
+    }
   } else if (!strcmp(cmd, "runway")) {
     char* a3 = strtok(nullptr, " ");
     char* a4 = strtok(nullptr, " ");
@@ -1520,6 +1542,12 @@ void setup() {
     gFc.applyParams();
     Serial.println(F("parameters loaded from flash"));
   }
+#if FC_NAV
+  {
+    fc::EcoLearned learned;
+    if (hal::loadEco(learned)) gFc.loadEco(learned);
+  }
+#endif
 #if HAS_PI_LINK
   piUart(true);
 #endif
@@ -1774,7 +1802,13 @@ void loop() {
     gLog.startFlight();
     gLog.line(kTelemetryHeader);
   }
-  if (!gOut.armed && gWasArmed) gLog.endFlight();
+  if (!gOut.armed && gWasArmed) {
+    gLog.endFlight();
+#if FC_NAV
+    // What the flight taught the plane about its best speed belongs to it.
+    if (gFc.eco().changed() && hal::saveEco(gFc.eco().learned())) gFc.ecoSaved();
+#endif
+  }
   gWasArmed = gOut.armed != 0;
 
   const uint32_t div25 = CONTROL_RATE_HZ / 25;

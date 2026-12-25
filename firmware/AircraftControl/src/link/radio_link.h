@@ -184,7 +184,7 @@ class FtmController {
   // and the spread of its per-frame distances (m, NaN if unknown).
   // bw: 0 = 20 MHz, 1 = 40 MHz (statistics are kept per channel width).
   void report(uint32_t nowMs, bool ok, uint8_t requested, uint8_t valid, uint32_t durationMs, float scatterM,
-              uint8_t bw = 0);
+              uint8_t bw);  // (no default: a failure left without its width once counted against 20 MHz)
   float validFrac() const { return validFrac_; }
   float scatter() const { return scatter_; }
   // Per channel width: smoothed valid fraction, spread (NaN = unknown) and

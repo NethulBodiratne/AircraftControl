@@ -6,6 +6,7 @@
 
 #include <Arduino.h>
 
+#include "../core/eco_speed.h"
 #include "../core/params.h"
 
 namespace hal {
@@ -14,6 +15,11 @@ namespace hal {
 bool loadParams(fc::Params& p);         // false if nothing (valid) stored
 bool saveParams(const fc::Params& p);
 void eraseParams();
+// What flights taught the plane about its best range speed (core/eco_speed.h).
+// Not a setting: "defaults" and new settings leave it alone.
+bool loadEco(fc::EcoLearned& l);
+bool saveEco(const fc::EcoLearned& l);
+void eraseEco();
 uint8_t loadMission(uint8_t fallback);  // for boards without DIP switches
 void saveMission(uint8_t mission);
 // Wi-Fi network for TELEM_UART 2 (empty SSID = the plane is the access point).

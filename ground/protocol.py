@@ -46,6 +46,7 @@ AIRCRAFT_MESSAGES = {
     "RDY": ["t_ms", "stage", "unmet", "skipped", "left_s", "pi_pwr", "pi_hold_s"],
     "FPL": ["t_ms", "st", "n", "laps", "crc", "cur", "lap", "stage", "togo", "tn", "te", "alt", "left", "why"],
     "NFZ": ["t_ms", "st", "n", "crc", "act", "which", "near"],
+    "ECO": ["t_ms", "st", "v", "sd", "target", "floor", "best", "known", "a0", "slope", "p0", "p1", "p2"],
     "RWY": ["t_ms", "src", "known", "ok", "wait", "stage", "n", "e", "hdg", "off", "togo"],
     "GLD": ["t_ms", "src", "active", "have", "need", "ld", "len", "n", "e", "hdg", "v"],
     "EVT": ["t_ms", "level", "text"],

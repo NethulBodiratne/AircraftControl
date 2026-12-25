@@ -31,6 +31,7 @@
     FPL: ["t_ms", "st", "n", "laps", "crc", "cur", "lap", "stage", "togo", "tn", "te", "alt", "left", "why"],
     NFZ: ["t_ms", "st", "n", "crc", "act", "which", "near"],
     RWY: ["t_ms", "src", "known", "ok", "wait", "stage", "n", "e", "hdg", "off", "togo"],
+    ECO: ["t_ms", "st", "v", "sd", "target", "floor", "best", "known", "a0", "slope", "p0", "p1", "p2"],
     GLD: ["t_ms", "src", "active", "have", "need", "ld", "len", "n", "e", "hdg", "v"],
     EVT: ["t_ms", "level", "text"],
     ACK: ["cmd", "ok", "text"],

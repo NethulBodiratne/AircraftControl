@@ -115,8 +115,9 @@ to be found.
 * **40 MHz parked (Dec 19)**: `radio_bw` now defaults to 0 (20 MHz only). The
   code stays (set `radio_bw` 1 or 2 to try it). Before turning it back on, fix
   the issues in the power and radio-link audit: the `$BW` request lost in
-  batched UDP, the FTM spread that includes the plane's motion, per-width
-  statistics that never reset, and the dongle's untracked fall-back to 20 MHz;
+  batched UDP, per-width statistics that never reset, and the dongle's
+  untracked fall-back to 20 MHz (the FTM spread no longer includes the plane's
+  motion, and failed sessions count against the right width, Dec 25);
   then run the bench switching and 40 MHz jitter tests.
 
 ## Roll gain and the navigation (Dec 25)
@@ -128,3 +129,9 @@ Why is not known. Set it on the real plane with the in-flight calibration.
 
 A plan flight that comes out of the search right beside a no-fly area can still clip it
 (browser simulator: 1 of 45 flights, 4 m; the same flight did before the new path).
+
+## Navigation in turned wind (Dec 25)
+
+After the wind turns round in flight, 1 landing in 30 still ends more than 22 m beside or 45 m
+along from where it should (120 flights; the same before the filter was corrected). In one of
+them the position was up to 165 m off during the flight. Not looked into yet.

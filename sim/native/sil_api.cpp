@@ -194,6 +194,7 @@ FC_EXPORT int fc_tlm_frame(void* h, int msg, const FcSensorFrame* f,
       return z.state ? static_cast<int>(tlm::encodeNfz(buf, c, st, z)) : 0;
     }
     case tlm::MSG_RWY: return o->armed ? static_cast<int>(tlm::encodeRwy(buf, c, st, s->fc.runwayInfo())) : 0;
+    case tlm::MSG_ECO: return s->fc.inFlight() ? static_cast<int>(tlm::encodeEco(buf, c, st, s->fc)) : 0;
     case tlm::MSG_GLD: return s->fc.inFlight() ? static_cast<int>(tlm::encodeGld(buf, c, st, s->fc)) : 0;
     case tlm::MSG_GLP: return s->fc.inFlight() ? static_cast<int>(tlm::encodeGlp(buf, c, st, s->fc)) : 0;
     default: return 0;
@@ -347,6 +348,23 @@ FC_EXPORT void fc_nav(void* h, float* o) {
                        n.posSd, n.height, n.heightOk ? 1.0f : 0.0f, static_cast<float>(n.features),
                        static_cast<float>(n.vioStatus), static_cast<float>(n.rejects)};
   for (int i = 0; i < 16; ++i) o[i] = v[i];
+}
+
+// The self-tuned speed (core/eco_speed.h).
+FC_EXPORT void fc_eco(void* h, float* o) {
+  const Sim* s = static_cast<Sim*>(h);
+  const fc::EcoSpeed& e = s->fc.eco();
+  const float v[14] = {s->fc.ecoFlying() ? 1.0f : 0.0f, e.ok() ? 1.0f : 0.0f, e.low() ? 1.0f : 0.0f, e.speed(),
+                       e.speedSd(), e.liftSpeed(), e.target(), e.floorSpeed(), e.best(), e.learned().a0 * 57.29578f,
+                       e.learned().slope, e.learned().p[0], e.learned().p[1], e.learned().p[2]};
+  for (int i = 0; i < 14; ++i) o[i] = v[i];
+}
+FC_EXPORT void fc_eco_load(void* h, const float* v) {
+  fc::EcoLearned l;
+  l.a0 = v[0] / 57.29578f; l.slope = v[1];
+  for (int i = 0; i < 3; ++i) l.p[i] = v[2 + i];
+  l.aKnown = v[1] > 0.0f; l.pKnown = v[3] > 0.0f;
+  static_cast<Sim*>(h)->fc.loadEco(l);
 }
 
 // ---------------------------------------------------------------------------

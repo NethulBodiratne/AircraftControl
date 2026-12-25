@@ -205,7 +205,7 @@ function renderNavTab() {
     tileHtml("rng", "Range to dongle", st.rng) +
     tileHtml("aspd", "Airspeed source", st.aspd));
   drawNavMap($("#nav-map"), false);
-  drawFtmTimeline($("#nav-ftm")); renderGlide();
+  drawFtmTimeline($("#nav-ftm")); renderGlide(); renderEco();
   const n = fresh("NAV", 3) ? msg("NAV") : null;
   setText("nav-kv", n ? kv([
     ["Mode", NAV_MODES[n.mode] || "?"], ["Position N / E", `${fmt(n.pn, 1)} / ${fmt(n.pe, 1)} m`], ["Uncertainty", `±${fmt(n.pos_sd, 1)} m`],
