@@ -76,7 +76,9 @@ units and 30 s live charts:
   (the dongle is found again every flight: "measuring ring" on the ground,
   "finding bearing" with a bar towards the 97 % lock, "MIRROR: TURN" when a
   straight leg leaves two places, "located" with its distance from the
-  take-off point and ± uncertainty, and how often it was re-checked), FTM ranging (the frame count and burst period chosen for the
+  take-off point and ± uncertainty, how often
+  it was checked, and beside it "checking" while a second search checks the
+  lock, or "out of range" beyond FTM's reach), FTM ranging (the frame count and burst period chosen for the
   session, why, a progress bar through the running session, the last
   session's valid frames and spread), the range to the dongle (FTM, signal
   strength or "at least", with its age), and the airspeed source (pitot or

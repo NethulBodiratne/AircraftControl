@@ -144,6 +144,12 @@ void NavFilter::reset() {
   nisEw_ = 1.0f;
   sinceStage_ = 0;
   rechecks_ = 0;
+  checking_ = false;
+  dlMovedNow_ = false;
+  checkMs_ = 0;
+  fitRun_ = 0;
+  offN_ = offE_ = 0.0f;
+  chkNN_ = chkNE_ = chkEE_ = 0.0f;
   dzLast_ = 0.0f;
   flown_m_ = 0.0f;
   besideLock_ = false;
@@ -728,7 +734,11 @@ uint8_t NavFilter::processRange(const RangeMeas& r, const NavInputs& in, float* 
     // nothing about the wind or the airspeed. Letting it move the wind once
     // turned a wrong bearing into a 15 m/s "wind" that froze the estimate
     // while the plane flew away from home.
-    if (update(1, z, hx, H, Rv, 0.0f, -1, (1u << PN) | (1u << PE) | (1u << AN) | (1u << AE))) {
+    const float wasN = x_[PN], wasE = x_[PE];
+    const bool took = update(1, z, hx, H, Rv, 0.0f, -1, (1u << PN) | (1u << PE) | (1u << AN) | (1u << AE));
+    offN_ += x_[PN] - wasN;
+    offE_ += x_[PE] - wasE;
+    if (took) {
       lastRangeMs_ = in.nowUs / 1000u;
       out_.range = atLeast;
       out_.rangeSrc = 3;
@@ -737,15 +747,21 @@ uint8_t NavFilter::processRange(const RangeMeas& r, const NavInputs& in, float* 
     return REC_REJECTED;
   }
   if (r.kind == 1) {
+    dlMovedNow_ = false;
+    if (checking_) checkRange(r, in, pN - offN_, pE - offE_, dz, dzVar);
+    if (dlMovedNow_) {
+      // The check just moved the dongle: this range has been used.
+      lastRangeMs_ = lastFtmMs_ = in.nowUs / 1000u;
+      return REC_USED;
+    }
     // The re-check fit (VIO only: without VIO the path itself is what drifts).
-    {
+    if (!checking_) {
       const uint32_t nowMs = in.nowUs / 1000u;
       if (in.dlFit >= 1 && !besideLock_ && lastVioMs_ != kNever && nowMs - lastVioMs_ < 2000u) {
         const float pathVar = sqf(0.015f * sqrtf(pN * pN + pE * pE));
         ringFitStep(in, r.t_us * 1e-6f, pN, pE, dz, r.range,
                     sqrtf(sqf(ftmSd(r, dz)) + 0.5f * (P_[PN][PN] + P_[PE][PE]) + pathVar),
                     sqrtf(maxf(sqf(r.range) - dz * dz, 0.0f)));
-        if (dlState_ != DL_LOCKED) return REC_USED;  // the re-check re-opened the lock
       }
     }
     z[0] = r.range;
@@ -785,7 +801,11 @@ uint8_t NavFilter::processRange(const RangeMeas& r, const NavInputs& in, float* 
       for (int j = 0; j < N; ++j) S += H[0][i] * P_[i][j] * H[0][j];
     nis = S > 1e-9f ? sqf(z[0] - hx[0]) / S : 0.0f;
   }
-  if (update(1, z, hx, H, Rv, 9.0f)) {
+  const float wasN = x_[PN], wasE = x_[PE];
+  const bool took = update(1, z, hx, H, Rv, 9.0f);
+  offN_ += x_[PN] - wasN;
+  offE_ += x_[PE] - wasE;
+  if (took) {
     rangeRejectRun_[r.kind == 1 ? 0 : 1] = 0;
     if (r.kind == 1) {
       // Ranges accepted but fitting badly for a while: the same re-check
@@ -794,19 +814,19 @@ uint8_t NavFilter::processRange(const RangeMeas& r, const NavInputs& in, float* 
       // badly mean the lock is wrong. Without VIO loose fits are normal
       // dead reckoning, handled by the rejections below.)
       nisEw_ += (minf(nis, 25.0f) - nisEw_) * 0.2f;
+      if (fitRun_ < 255) ++fitRun_;
       if (sinceStage_ < 255) ++sinceStage_;
       const uint32_t nowMs = in.nowUs / 1000u;
       const bool vioGood = lastVioMs_ != kNever && nowMs - lastVioMs_ < 2000u;
       if (vioGood && sinceStage_ >= 10 && nisEw_ > 6.0f) {
         nisEw_ = 1.0f;
         sinceStage_ = 0;
-        // Located from a ring beside the take-off point: the dongle was
-        // measured, so it is the plane's own path that has drifted.
         // (Located from a ring beside the take-off point: the dongle was
         // measured; the rejections below handle the plane's own drift.)
-        if (!besideLock_) {
-          reopenDongle(pN, pE, sqrtf(maxf(sqf(r.range) - dz * dz, 0.0f)), nowMs);
-          return REC_USED;
+        if (!besideLock_ && !checking_) {
+          startCheck(pN, pE, sqrtf(maxf(sqf(r.range) - dz * dz, 0.0f)));
+          offN_ = x_[PN] - wasN;  // (this range has already moved the plane)
+          offE_ = x_[PE] - wasE;
         }
       }
     }
@@ -817,6 +837,7 @@ uint8_t NavFilter::processRange(const RangeMeas& r, const NavInputs& in, float* 
     return REC_USED;
   }
   ++out_.rangeRejects;
+  if (r.kind == 1) fitRun_ = 0;
   // Several in a row: the estimate has drifted further than it believes
   // (long dead reckoning). Widen the position uncertainty to the size of
   // the disagreement and take the measurement.
@@ -824,18 +845,17 @@ uint8_t NavFilter::processRange(const RangeMeas& r, const NavInputs& in, float* 
   if (++run >= (r.kind == 1 ? 4 : 8)) {
     run = 0;
     const float y = (r.kind == 1) ? (z[0] - hx[0]) : (z[0] - hx[0]) / maxf(fabsf(H[0][PN]) + fabsf(H[0][PE]), 1e-3f);
-    // Re-check, stage 1: the plane's own estimate has drifted further than
-    // it believes (dead reckoning, VIO scale or heading, wind): widen those
-    // and take the range. Stage 2, if that happens again within a minute:
-    // the dongle's lock itself is doubted and the candidates re-open.
+    // Either the plane's own estimate has drifted further than it believes
+    // (dead reckoning, VIO scale or heading, wind) or the lock is wrong.
+    // The plane is corrected (widened below, and the range taken) and the
+    // lock kept; a second search behind it says which it was. Without VIO
+    // that search starts the second time within a minute: loose fits are
+    // normal dead reckoning.
     if (r.kind == 1) {
       const uint32_t nowMs = in.nowUs / 1000u;
       const bool vioGood = lastVioMs_ != kNever && nowMs - lastVioMs_ < 2000u;
-      const bool measuredBeside = besideLock_;
-      if (!measuredBeside && (vioGood || (stage1Ms_ != 0 && nowMs - stage1Ms_ < 60000u))) {
-        reopenDongle(pN, pE, sqrtf(maxf(sqf(r.range) - dz * dz, 0.0f)), nowMs);
-        return REC_REJECTED;
-      }
+      if (!besideLock_ && (vioGood || (stage1Ms_ != 0 && nowMs - stage1Ms_ < 60000u)))
+        startCheck(pN, pE, sqrtf(maxf(sqf(r.range) - dz * dz, 0.0f)));
       stage1Ms_ = nowMs ? nowMs : 1;
       sinceStage_ = 0;
     }
@@ -851,7 +871,10 @@ uint8_t NavFilter::processRange(const RangeMeas& r, const NavInputs& in, float* 
       P_[PE][PN] = P_[PN][PE];
     }
     conditionP();
-    if (update(1, z, hx, H, Rv, 0.0f)) {
+    const bool took2 = update(1, z, hx, H, Rv, 0.0f);
+    offN_ += x_[PN] - wasN;
+    offE_ += x_[PE] - wasE;
+    if (took2) {
       lastRangeMs_ = in.nowUs / 1000u;
       if (r.kind == 1) lastFtmMs_ = lastRangeMs_;
       out_.range = r.kind == 1 ? r.range : powf(10.0f, (in.rssiP0 - r.rssi) / (10.0f * n));
@@ -872,22 +895,22 @@ uint8_t NavFilter::processRange(const RangeMeas& r, const NavInputs& in, float* 
 // After the lock (with VIO) the fit goes on with fresh rings, starting
 // from the located dongle: a re-check. A fit that passes the same tests but
 // lies more than its 3 sigma + 10 m from the located dongle for 10 s in a
-// row (dl_fit 2) re-opens the lock.
+// row (dl_fit 2) starts a check of the lock (startCheck).
 // The solve is split over two control cycles (~1 ms each on the ESP32-S3
 // with 40 rings): begin() here, finish() at the start of the next step().
 void NavFilter::ringFitStep(const NavInputs& in, float tS, float pN, float pE, float dz, float range, float sd,
                             float horiz) {
   if (fit_.pending()) {
     // Two FTM ranges in one cycle (rare): finish the first now.
-    const uint8_t st = dlState_;
+    const bool was = searching();
     ringFitFinish(in);
-    if (dlState_ != st) return;
+    if (searching() != was) return;
   }
   fit_.add(tS, pN, pE, dz, range, sd);
   fitPN_ = pN;
   fitPE_ = pE;
   fitHoriz_ = horiz;
-  if (dlState_ == DL_LOCKED) {
+  if (!searching()) {
     fit_.begin(x_[AN], x_[AE]);
   } else {
     const DongleLocator::Summary s = loc_.summary();
@@ -899,7 +922,7 @@ void NavFilter::ringFitFinish(const NavInputs& in) {
   const RingFit::Result f = fit_.finish();
   const uint32_t nowMs = in.nowUs / 1000u;
   const bool vioNow = lastVioMs_ != kNever && nowMs - lastVioMs_ < 2000u;
-  const bool locked = dlState_ == DL_LOCKED;
+  const bool locked = !searching();
   if (!f.ok) {
     if (locked) {
       out_.fitCheck = 0;
@@ -938,7 +961,7 @@ void NavFilter::ringFitFinish(const NavInputs& in) {
     if (in.dlFit >= 2 && !besideLock_ && nowMs - fitDisMs_ >= 10000u) {
       if (fitReopens_ < 255) ++fitReopens_;
       out_.fitReopens = fitReopens_;
-      reopenDongle(fitPN_, fitPE_, fitHoriz_, nowMs);
+      startCheck(fitPN_, fitPE_, fitHoriz_);
     }
     return;
   }
@@ -948,8 +971,9 @@ void NavFilter::ringFitFinish(const NavInputs& in) {
   if (sqrtf(sqf(s.mN - f.aN) + sqf(s.mE - f.aE)) > 3.0f * f.sdMax + 5.0f) return;
   float m[4], C[4][4];
   loc_.clusterMoment(m, C);
-  lockDongle(m, C, in.nowUs * 1e-6f - loc_.seedT());
-  out_.fitLocked = 1;
+  const bool first = !checking_;
+  settle(m, C, in.nowUs * 1e-6f - loc_.seedT());
+  if (first) out_.fitLocked = 1;
   fit_.reset();
 }
 
@@ -1095,32 +1119,115 @@ void NavFilter::lockDongle(const float m[4], const float C[4][4], float tau) {
   conditionP();
 }
 
-// The lock is doubted: candidates again, round the plane at the measured
-// distance, the old lock among them (favoured x3), checked against the
-// ground ring.
-void NavFilter::reopenDongle(float pN, float pE, float horiz, uint32_t nowMs) {
+// The lock is doubted: a second search behind it, on candidates round the
+// plane at the measured distance, the old lock among them, weighed against
+// the ground ring. The lock stays in use meanwhile and goes on correcting
+// the plane. The search must not see those corrections (with a wrong lock
+// they bend the path it relies on), so it works on the path without them:
+// (pN, pE) is the plane's estimate less what the ranges have moved it since
+// (offN_, offE_).
+void NavFilter::startCheck(float pN, float pE, float horiz) {
+  if (checking_) return;
+  checking_ = true;
+  checkMs_ = lastUs_ / 1000u;
+  fitRun_ = 0;
+  offN_ = offE_ = 0.0f;
+  chkNN_ = P_[PN][PN];
+  chkNE_ = P_[PN][PE];
+  chkEE_ = P_[PE][PE];
   fit_.reset();
-  out_.fitLocked = 0;
   out_.fitOk = 0;
   out_.fitCheck = 0;
   fitDisMs_ = 0;
-  (void)nowMs;
-  const float oN = x_[AN], oE = x_[AE];
-  const float oSd = sqrtf(P_[AN][AN] + P_[AE][AE]);
-  loc_.seedRing(pN, pE, horiz, 3.0f + sqrtf(P_[PN][PN] + P_[PE][PE]), sqrtf(maxf(P_[WN][WN], P_[WE][WE])),
-                lastUs_ * 1e-6f);
+  loc_.seedRing(pN, pE, horiz, 3.0f + sqrtf(chkNN_ + chkEE_), sqrtf(maxf(P_[WN][WN], P_[WE][WE])), lastUs_ * 1e-6f);
   flown_m_ = 0.0f;
-  // Without VIO the old lock stays the favourite (x3: the plane's own
-  // estimate is as likely to be wrong); with VIO it is just one candidate.
+  // Without VIO the lock stays the favourite (x3: the plane's own estimate
+  // is as likely to be wrong); with VIO it is just one candidate.
   const bool vioGood = lastVioMs_ != kNever && lastUs_ / 1000u - lastVioMs_ < 2000u;
-  loc_.addCandidate(oN, oE, maxf(oSd, 3.0f), vioGood ? 0.0f : 1.1f);
-  loc_.ringPrior(r0_, sqrtf(sqf(sd0_) + P_[PN][PN] + P_[PE][PE]));
-  for (int i = 0; i < N; ++i) P_[AN][i] = P_[i][AN] = P_[AE][i] = P_[i][AE] = 0.0f;
-  P_[AN][AN] = P_[AE][AE] = kPFloor[AN];
-  dlState_ = DL_ACQUIRE;
+  loc_.addCandidate(x_[AN], x_[AE], maxf(sqrtf(P_[AN][AN] + P_[AE][AE]), 3.0f), vioGood ? 0.0f : 1.1f);
+  loc_.ringPrior(r0_, sqrtf(sqf(sd0_) + chkNN_ + chkEE_));
   if (rechecks_ < 255) ++rechecks_;
-  stage1Ms_ = 0;
-  conditionP();
+}
+
+void NavFilter::endCheck() {
+  checking_ = false;
+  offN_ = offE_ = 0.0f;
+  loc_.reset();
+  fit_.reset();
+  out_.fitOk = 0;
+  out_.fitCheck = 0;
+  fitDisMs_ = 0;
+  nisEw_ = 1.0f;
+  sinceStage_ = 0;
+}
+
+// One FTM range for the search behind the lock, the plane at (pN, pE) on
+// the path without the lock's corrections.
+void NavFilter::checkRange(const RangeMeas& r, const NavInputs& in, float pN, float pE, float dz, float dzVar) {
+  const uint32_t nowMs = in.nowUs / 1000u;
+  const float tS = r.t_us * 1e-6f;
+  const bool vioNow = lastVioMs_ != kNever && nowMs - lastVioMs_ < 2000u;
+  const float pmax = maxf(chkNN_, chkEE_);
+  const float f = (!vioNow && pmax > 9.0f) ? 9.0f / pmax : 1.0f;
+  const float pathVar = sqf(0.015f * sqrtf(pN * pN + pE * pE));
+  const float sdr = ftmSd(r, dz);
+  const float horiz = sqrtf(maxf(sqf(r.range) - dz * dz, 0.0f));
+  if (vioNow) loc_.windHint(0.5f);
+  loc_.ftm(tS, pN, pE, f * chkNN_ + pathVar, f * chkNE_, f * chkEE_ + pathVar, dz, dzVar, r.range, sdr,
+           vioNow ? 0.98f : 1.0f);
+  if (loc_.allInconsistent()) {
+    loc_.seedRing(pN, pE, horiz, maxf(sdr, 3.0f), sqrtf(maxf(P_[WN][WN], P_[WE][WE])), tS);
+    fit_.reset();
+    loc_.ringPrior(r0_, sqrtf(sqf(sd0_) + chkNN_ + chkEE_));
+  }
+  if (nowMs - checkMs_ >= kCheckMs && fitRun_ >= kCheckRun && nisEw_ < 2.0f) {
+    // Not settled (as a rule no turn to tell the two sides apart), but the
+    // corrected plane and the lock have agreed with every range for a while.
+    const DongleLocator::Summary s = loc_.summary();
+    const float rel = sqrtf(sqf((s.mN - (x_[PN] - offN_)) - (x_[AN] - x_[PN])) + sqf((s.mE - (x_[PE] - offE_)) - (x_[AE] - x_[PE])));
+    if (s.leadW < 0.6f || rel <= 2.0f * kCheckRelM) {
+      endCheck();
+      return;
+    }
+  }
+  float m[4], C[4][4];
+  if (loc_.lockable(horiz, m, C) && !fitVetoes(m, in.nowUs * 1e-6f - loc_.seedT(), pN, pE, vioNow)) {
+    settle(m, C, in.nowUs * 1e-6f - loc_.seedT());
+    return;
+  }
+  if (in.dlFit >= 1)
+    ringFitStep(in, tS, pN, pE, dz, r.range, sqrtf(sqf(sdr) + 0.5f * f * (chkNN_ + chkEE_) + pathVar), horiz);
+}
+
+// The search has settled. Before the first lock: that is the lock. Behind a
+// lock: compare where each puts the dongle as seen from the plane (what
+// flying to it and the no-fly areas depend on), and where on the ground.
+// Close enough: the plane had drifted and has been corrected; the lock is
+// kept. Clearly different: the lock was wrong; its corrections to the plane
+// are taken back and the dongle moves.
+void NavFilter::settle(const float m[4], const float C[4][4], float tau) {
+  if (!checking_) {
+    lockDongle(m, C, tau);
+    return;
+  }
+  const bool vioGood = lastVioMs_ != kNever && lastUs_ / 1000u - lastVioMs_ < 2000u;
+  const float t = vioGood ? 0.0f : maxf(tau, 0.0f);
+  const float sN = x_[PN] - offN_ + m[2] * t, sE = x_[PE] - offE_ + m[3] * t;
+  const float rel = sqrtf(sqf((m[0] - sN) - (x_[AN] - x_[PN])) + sqf((m[1] - sE) - (x_[AE] - x_[PE])));
+  const float apart = sqrtf(sqf(m[0] - x_[AN]) + sqf(m[1] - x_[AE]));
+  if (rel <= kCheckRelM && apart <= kCheckApartM) {
+    endCheck();
+    return;
+  }
+  x_[PN] -= offN_;
+  x_[PE] -= offE_;
+  P_[PN][PN] = maxf(P_[PN][PN], chkNN_);
+  P_[PE][PE] = maxf(P_[PE][PE], chkEE_);
+  endCheck();
+  lockDongle(m, C, tau);
+  dlMovedNow_ = true;
+  if (out_.dlMoves < 255) ++out_.dlMoves;
+  out_.dlMovedM = apart;
 }
 
 namespace {
@@ -1412,6 +1519,7 @@ void NavFilter::fillOut(const NavInputs& in) {
   // Ground dongle
   out_.dlState = dlState_;
   out_.dlRechecks = rechecks_;
+  out_.dlCheck = checking_ ? 1 : 0;
   out_.dlR0 = r0_;
   out_.dlCands = static_cast<uint8_t>(loc_.count());
   out_.dlClusters = 0;

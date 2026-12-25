@@ -1600,6 +1600,7 @@ struct AirSim {
   float t = 0, pN = 0, pE = 0, hdg = 0.3f, h = 10.0f, va = 12.0f;
   float wN = 3.0f, wE = -2.0f, roll = 0.0f, thr = 0.5f, climb = 0.0f;
   float cdTrue = 0.045f;
+  float slipAt = 1e9f, slipN = 0.0f, slipE = 0.0f;  // the plane's estimate falls behind by this much at once
   uint32_t seed = 777;
   float noise() {
     float acc = 0;
@@ -1679,6 +1680,7 @@ AirRun runAir(AirSim& sim, NavFilter& nf, float seconds, int opts, float vioUnti
     const float vN = hv * cosf(sim.hdg) + sim.wN, vE = hv * sinf(sim.hdg) + sim.wE;
     sim.pN += vN * dt;
     sim.pE += vE * dt;
+    if (sim.t >= sim.slipAt) { sim.pN += sim.slipN; sim.pE += sim.slipE; sim.slipAt = 1e9f; }
     sim.h += sim.climb * dt;
     sim.t += dt;
     P& p = past[k % 512];
@@ -1979,7 +1981,33 @@ static void testDongleColdStart() {
     printf("  started with a wrong lock 100 m off: %d re-check(s), now %s, dongle error %.1f m\n",
            nf.out().dlRechecks, nf.out().dlState == DL_LOCKED ? "located" : "acquiring", static_cast<double>(aErr));
     CHECK(nf.out().dlRechecks >= 1);
+    CHECK(nf.out().dlMoves >= 1);
     CHECK(nf.out().dlState == DL_LOCKED && aErr < 8.0f);
+  }
+  {
+    // The lock is right and the plane's own path slips by 20 m (VIO does not
+    // see it): the lock is checked, kept, and the plane is corrected.
+    gDlN = 80.0f;
+    gDlE = 40.0f;
+    int checks = 0;
+    for (int c = 0; c < 4; ++c) {
+      AirSim sim;
+      sim.seed = 777 + 31 * c;
+      sim.slipAt = 100.0f + 7.0f * c;
+      sim.slipN = (c & 1) ? 14.0f : -14.0f;
+      sim.slipE = (c & 2) ? 14.0f : -14.0f;
+      NavFilter nf;
+      const AirRun res = runAir(sim, nf, 220.0f, 1 | 2 | 4, 1e9f);
+      (void)res;
+      const NavOutput& o = nf.out();
+      const float rel = sqrtf(sqf((o.pN - o.dlN) - (sim.pN - gDlN)) + sqf((o.pE - o.dlE) - (sim.pE - gDlE)));
+      printf("  plane's path slipped 20 m: %d check(s), %d move(s), %s, %.1f m off as seen from the dongle\n", o.dlRechecks,
+             o.dlMoves, o.dlCheck ? "still checking" : "done", static_cast<double>(rel));
+      checks += o.dlRechecks;
+      CHECK(o.dlState == DL_LOCKED && o.dlMoves == 0 && !o.dlCheck);
+      CHECK(rel < 10.0f);
+    }
+    CHECK(checks >= 1);  // (a slip along the line to the dongle is taken up by the ranges alone)
   }
   {
     // Ground ring: ranges taken while the plane is carried are dropped, and
@@ -2366,6 +2394,7 @@ static void testRadioLink() {
     li.rangeAgeMs = 99999; li.bw = 40; li.bwReason = 12; li.bwSwitching = 1; li.dlState = 3; li.dlN = -1234.5f;
     li.dlE = -1234.5f; li.dlSd = 123.4f; li.dlR0 = 150.5f; li.dlCands = 24; li.dlClusters = 12; li.dlLeadPct = 100.0f;
     li.dlRechecks = 12; li.reach = 1000.0f; li.reachRange = 1234.0f; li.reachState = 3;
+    li.dlCheck = 1;
     CHECK(tlm::encodeLnk(buf, sizeof(buf), st, li) > 0);
   }
   {

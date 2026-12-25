@@ -115,14 +115,16 @@
   X(EV_LINK_GIVE_UP, 2, "link not back: failsafe landing") \
   X(EV_HOME_DOUBT, 1, "flying home but the radio range grows: position doubtful, holding here") \
   X(EV_DONGLE_LOCK, 0, "ground dongle located, m from the take-off point") \
-  X(EV_DONGLE_RECHECK, 1, "ground dongle position doubted: finding it again") \
+  X(EV_DONGLE_RECHECK, 1, "ranges disagree with the plane: correcting it, checking the dongle's position") \
+  X(EV_DONGLE_KEPT, 0, "dongle position checked and kept, sd m") \
+  X(EV_DONGLE_MOVED, 1, "dongle position was wrong: corrected, m moved") \
   X(EV_FENCE, 2, "GEOFENCE: outside the boundary - flying back (pilot: release manual, then take it again), m") \
   X(EV_FENCE_BACK, 0, "back inside the geofence: hand-off orbit, take control again") \
   X(EV_SEARCH, 0, "searching for the ground station: circle radius, m (0 = holding a range band)") \
   X(EV_SEARCH_DONE, 0, "search over, mission next: 1 = ground station located, 0 = time up") \
   X(EV_REACH_BACK, 1, "near the edge of FTM ranging: turning back, m") \
   X(EV_REACH_SHORT, 1, "FTM ranging reaches less far than set: reach now, m") \
-  X(EV_DONGLE_FIT_DOUBT, 1, "FTM rings cross away from the located dongle for 10 s: finding it again, m apart") \
+  X(EV_DONGLE_FIT_DOUBT, 1, "FTM rings cross away from the located dongle for 10 s: checking it, m apart") \
   X(EV_READY_WAIT, 0, "waiting until everything is ready, motor off - missing bits") \
   X(EV_READY_COUNTDOWN, 0, "TAKE-OFF COUNTDOWN - keep clear of the propeller, s") \
   X(EV_CANCEL_RELEASED, 1, "take-off cancelled: disarmed") \

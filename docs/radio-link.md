@@ -219,17 +219,32 @@ away made every range pull the position the wrong way, flight after flight.
    plain RSSI before the lock only nudge the weights: at most 2 nats each and
    at most every 2 s. A link that drops out cannot collapse the candidates
    onto a wrong place, and these never lock them (FTM only).
-7. **Re-check.** After the lock, ranges that keep disagreeing (4 rejected in
-   a row, or accepted but fitting badly over 10) mean something is wrong:
-   * with VIO tracking, the path is good, so the lock is doubted at once;
-   * without VIO, first the plane's own estimate is widened (position,
-     heading link, scale, wind); if the ranges still disagree within a
-     minute, the lock is doubted.
+7. **Check behind the lock.** After the lock, ranges that keep disagreeing (4
+   rejected in a row, or accepted but fitting badly over 10 with VIO) mean
+   the plane's own estimate has drifted or the lock is wrong. In the
+   simulator it is the plane nearly every time, so **the lock is kept**: the
+   plane is corrected (its position widened along the line of sight and the
+   range taken) and a second search runs behind the lock (without VIO only
+   when it happens twice within a minute).
 
-   Doubting the lock re-opens the candidates round the plane at the measured
-   distance, with the old lock among them (favoured only without VIO), checked
-   against the ground ring. Event `EV_DONGLE_RECHECK`; the ground station
-   counts re-checks.
+   That search starts like a new one: candidates round the plane at the
+   measured distance, the lock among them (favoured only without VIO),
+   weighed against the ground ring. It works on the plane's path *without*
+   the lock's corrections since the check began, because a wrong lock bends
+   the corrected path. When it settles (the usual rule or the ring fit):
+   * it puts the dongle, seen from the plane, within 15 m of where the lock
+     does, and within 30 m on the ground: the lock stays
+     (`EV_DONGLE_KEPT`);
+   * otherwise the lock was wrong: its corrections to the plane are taken
+     back and the dongle moves (`EV_DONGLE_MOVED`, m).
+
+   A search that has not settled after 45 s (as a rule there was no turn)
+   ends with the lock kept if the last 20 ranges all agreed with it and it
+   is not pointing clearly elsewhere.
+
+   The state stays "located" throughout; `LNK.reach_st` bit 2 says a check
+   runs, `dl_rechecks` counts them (`EV_DONGLE_RECHECK`). FTM ranges at the
+   acquire rate meanwhile.
 
 While the bearing is unresolved nothing that keeps the plane safe depends on
 it: homing and the home radius use the take-off point; LNKWAIT is unchanged;
@@ -237,7 +252,7 @@ the "range grows while homing" check compares the range with what is
 possible (distance from home + ring + margin, twice in a row) rather than
 expecting it to shrink, because the dongle need not be at home.
 
-**FTM "acquire" mode.** From the start of the take-off roll (or a re-check)
+**FTM "acquire" mode.** From the start of the take-off roll (or a check)
 until the dongle is located, FTM runs its fastest: 16-frame sessions
 `ftm_acq_period_ms` (300 ms) apart, for at most `ftm_acquire_s` (120 s).
 Starting on the take-off roll rather than at lift-off, and at 300 ms rather
@@ -379,7 +394,7 @@ restores the immediate landing.
 | `ftm_reach_m` | 150 | FTM reach (slant): autonomous flight turns back at 80 %; shortened in flight when sessions fail closer |
 | `search_rmin_m`, `search_rmax_frac` | 30, 0.6 | the search's range band: turn away below, turn back above this fraction of the reach |
 | `ftm_acq_period_ms` | 300 | FTM session spacing while searching (from the take-off roll until located) |
-| `dl_fit` | 2 | FTM ring fit: 0 off, 1 shown, 2 also locks early when the geometry is good and re-opens a lock it clearly disagrees with (VIO only) |
+| `dl_fit` | 2 | FTM ring fit: 0 off, 1 shown, 2 also locks early when the geometry is good and starts a check of a lock it clearly disagrees with (VIO only) |
 | `dl_fit_sd_m`, `dl_fit_frac`, `dl_fit_mirror` | 5, 0.05, 25 | the fit lock's limits: error (m, or fraction of the range), mirror Δχ² |
 | `orbit_r_m` | 50 | orbit radius beside the located dongle (or the take-off point), on the circuit side |
 | `search_alt_m` | 0 | lowest height for the search and the orbit's circles (0 = `target_alt_m`); set above the trees where there are some |
@@ -672,10 +687,10 @@ locks on its own as before. `dl_fit 1` shows the fit only, `0` turns it off.
 **The re-check after the lock** (with VIO): the fit goes on with fresh rings,
 starting from the located dongle. When a fit passes the same tests (error,
 mirror, χ²) but lies more than its 3 σ + 10 m from the located dongle for
-10 s in a row, the lock re-opens through the usual re-check path (`dl_fit 2`
+10 s in a row, a check behind the lock starts (`dl_fit 2`
 only; with `dl_fit 1` it is just shown). Event `EV_DONGLE_FIT_DOUBT` with the
 distance apart. Not for a lock measured beside the take-off point (that one
-never re-opens), nor without VIO, where the path itself is what drifts.
+is never checked), nor without VIO, where the path itself is what drifts.
 Note: the rings' centres come from the navigation, which the locked dongle
 has already corrected, so a wrong lock pulls the fit part of the way with
 it; the re-check catches gross errors, not small ones.

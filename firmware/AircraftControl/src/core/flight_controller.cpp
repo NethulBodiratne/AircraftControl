@@ -4591,6 +4591,11 @@ void FlightController::runNav(float dt) {
   fitReopensPrev_ = o.fitReopens;
   if (o.dlState == DL_LOCKED) fitApart_ = sqrtf(sqf(o.fitN - o.dlN) + sqf(o.fitE - o.dlE));
   dlStatePrev_ = o.dlState;
+  // How the check ended.
+  if (o.dlMoves > dlMovesPrev_) emit(EV_DONGLE_MOVED, o.dlMovedM);
+  else if (dlCheckPrev_ && !o.dlCheck && armed_) emit(EV_DONGLE_KEPT, o.dlSd);
+  dlMovesPrev_ = o.dlMoves;
+  dlCheckPrev_ = o.dlCheck;
   dlRechecksPrev_ = o.dlRechecks;
 }
 #endif

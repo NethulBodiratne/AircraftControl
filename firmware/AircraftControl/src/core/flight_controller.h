@@ -482,7 +482,7 @@ class FlightController {
   float gyro_[3];       // bias-corrected
   float accel_[3];
   uint32_t navQuietSinceMs_ = 0;  // gyro and accelerometer quiet since (0 = moving)
-  uint8_t dlStatePrev_ = 0, dlRechecksPrev_ = 0, fitReopensPrev_ = 0;
+  uint8_t dlStatePrev_ = 0, dlRechecksPrev_ = 0, fitReopensPrev_ = 0, dlMovesPrev_ = 0, dlCheckPrev_ = 0;
   float fitApart_ = 0.0f;  // m between the re-check fit and the located dongle (for the event)
   float airspeed_;      // m/s, < 0 if unavailable
   float agl_;           // m

@@ -156,6 +156,7 @@ struct LnkInfo {
   uint8_t dlCands, dlClusters;
   float dlLeadPct;     // weight of the leading cluster, %
   uint8_t dlRechecks;
+  uint8_t dlCheck;     // 1 = located, the lock being checked (sent as bit 2 of reachState)
   // Staying within FTM's reach (ftm_reach.h)
   float reach;         // m, FTM reach now
   float reachRange;    // m, the range judged against it (0 = none)
@@ -173,6 +174,7 @@ inline void fillDongle(LnkInfo& li, const Nav& n) {
   li.dlClusters = n.dlClusters;
   li.dlLeadPct = n.dlLeadW * 100.0f;
   li.dlRechecks = n.dlRechecks;
+  li.dlCheck = n.dlCheck;
 }
 // Copies the flight controller's FTM-reach fields into an LnkInfo.
 template <class Fc>

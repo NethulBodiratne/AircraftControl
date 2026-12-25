@@ -545,7 +545,7 @@ EXPORT int fc_pi_state(int what) {
 // Navigation output for the simulator's own checks: 0 mode, 1 pN, 2 pE,
 // 3 posSd, 4 va, 5 wN, 6 wE, 7 range, 8 rangeSrc, 9 cdAir, 10 dongle state,
 // 11 dongle N, 12 dongle E, 13 dongle sd, 14 ring r0, 15 candidates,
-// 16 clusters, 17 leading weight, 18 re-checks.
+// 16 clusters, 17 leading weight, 18 re-checks, 33 lock being checked, 34 locks moved.
 EXPORT float fc_nav_at(int i) {
   const fc::NavOutput& n = gFc.nav();
   switch (i) {
@@ -571,6 +571,8 @@ EXPORT float fc_nav_at(int i) {
     case 31: return n.dlAltN;
     case 32: return n.dlAltE;
     case 18: return static_cast<float>(n.dlRechecks);
+    case 33: return static_cast<float>(n.dlCheck);
+    case 34: return static_cast<float>(n.dlMoves);
     default: return 0.0f;
   }
 }

@@ -1304,7 +1304,7 @@ function renderRadio() {
     ["Channel width", `<b>${l.bw || 20} MHz</b>${l.bw_sw ? " (changing)" : ""} — ${esc(BW_REASONS[l.bw_reason] || "?")}`],
     ["Dongle position", `${esc(DONGLE_STATES[l.dl_st] || "?")}` + (l.dl_st === 3 ? ` — ${fmt(Math.hypot(l.dl_n, l.dl_e), 0)} m from the take-off point, ±${fmt(l.dl_sd, 1)} m`
       : l.dl_st === 2 ? ` — ${l.dl_cands} candidates in ${l.dl_clusters} group(s), leading ${fmt(l.dl_lead, 0)} %` : l.dl_r0 > 0 ? ` — ring ${fmt(l.dl_r0, 0)} m` : "")
-      + (l.dl_rechecks ? ` · re-checked ${l.dl_rechecks}×` : "")],
+      + (l.dl_rechecks ? ` · checked ${l.dl_rechecks}×${(l.reach_st | 0) & 4 ? " (checking now)" : ""}` : "")],
   ]));
 }
 

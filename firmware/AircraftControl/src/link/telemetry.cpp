@@ -523,7 +523,7 @@ size_t encodeLnk(char* buf, size_t cap, const FcStatus& s, const LnkInfo& l) {
   w.addUInt(l.dlRechecks);
   w.addFloat(l.reach, 0);
   w.addFloat(l.reachRange, 0);
-  w.addUInt(l.reachState);
+  w.addUInt(l.reachState | (l.dlCheck ? 4u : 0u));  // (one field: the widest line has no room for another)
   return w.finish();
 }
 

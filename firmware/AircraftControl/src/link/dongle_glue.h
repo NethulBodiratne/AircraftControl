@@ -53,7 +53,7 @@ inline void fillFtmContext(FtmContext& c, fc::FlightController& fc, uint32_t now
   c.height = st.altitude_m - p.anchor_up_m;
   // From the take-off roll on (not only once airborne): the first seconds,
   // close to the ground station, are the best for ranges.
-  c.acquire = acq.on(nowMs, (st.airborne || st.phase == FC_PHASE_TAKEOFF_ROLL) && n.dlState == fc::DL_ACQUIRE,
+  c.acquire = acq.on(nowMs, (st.airborne || st.phase == FC_PHASE_TAKEOFF_ROLL) && (n.dlState == fc::DL_ACQUIRE || n.dlCheck),
                      p.ftm_acquire_s);
   c.acqPeriod100ms = static_cast<uint8_t>(p.ftm_acq_period_ms / 100.0f + 0.5f);
   c.bwPause = bwPause;

@@ -137,6 +137,17 @@ function testAlerts() {
 function ws(k) { const v = S.settings[k]; return v == null ? WARN_DEFAULTS[k] : +v; }
 function phaseIn(p, list) { return list.includes(p); }
 
+// The located dongle: what is going on beside "located" (shown next to it).
+// check = a second search is checking the lock (reach_st bit 2); far = the
+// plane is out of FTM's range, so nothing measures the distance.
+function dongleNote(l, n, airborne) {
+  if (!l || (l.dl_st | 0) !== 3 || !airborne) return null;
+  if ((l.reach_st | 0) & 4) return { k: "check", v: "CHECKING", s: "readings disagreed with the plane's position: checking" };
+  if (!n || !(l.reach > 0) || (l.range_src === 1 && l.range_age_ms < 4000)) return null;
+  if (Math.hypot(n.pn - l.dl_n, n.pe - l.dl_e) < 0.8 * l.reach) return null;
+  return { k: "far", v: "OUT OF RANGE", s: `out of distance range, using ${(n.mode | 0) === 1 ? "the camera" : "speed and heading"}` };
+}
+
 function collectAlerts() {
   const a = [];
   const add = (id, level, text, opt = {}) => a.push({ id, level, text, ...opt });
@@ -257,8 +268,8 @@ function collectAlerts() {
     else if (rr > 0.8 * lk.reach)
       add("reachnear", "caution", `Near the edge of FTM ranging: ${rr.toFixed(0)} m of ${lk.reach.toFixed(0)} m`, { say: "Near ranging edge", every: 45 });
   }
-  if (lk && airborne && lk.dl_rechecks && (lk.dl_st | 0) === 2)
-    add("dlcheck", "info", "Ground station position doubted — finding it again (homing uses the take-off point)", { every: 120 });
+  const note = lk && airborne ? dongleNote(lk, fresh("NAV", 3) ? msg("NAV") : null, true) : null;
+  if (note) add(note.k === "check" ? "dlcheck" : "dlfar", "info", `Ground station located — ${note.s}`, { every: 120 });
   // ---- navigation ----
   const nav = fresh("NAV", 3) ? msg("NAV") : null;
   if (nav && airborne) {

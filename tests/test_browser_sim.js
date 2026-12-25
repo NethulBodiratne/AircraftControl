@@ -652,6 +652,18 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
     run(200);
     check(sim.drState() === "ended" && sim.dr.hist.every((x) => x.now), "lines kept after landing: " + sim.drState() + " " + (sys && sys.phase));
   }
+  {
+    // What the page says beside "located".
+    const src = fs.readFileSync(path.join(ROOT, "ground/web/static/warnings.js"), "utf8");
+    const at = src.indexOf("function dongleNote");
+    const note = vm.runInThisContext("(" + src.slice(at, src.indexOf("\n}\n", at) + 2) + ")");
+    const l = { dl_st: 3, dl_n: 0, dl_e: 0, reach: 150, reach_st: 0, range_src: 1, range_age_ms: 500 }, n = { pn: 160, pe: 0, mode: 1 };
+    check(note(l, n, true) === null, "located: nothing beside it while ranges come in");
+    check(note({ ...l, reach_st: 5 }, n, true).k === "check", "located: checking");
+    check(note({ ...l, range_src: 2 }, n, true).s === "out of distance range, using the camera", "located: out of range");
+    check(note({ ...l, range_src: 2 }, { ...n, pn: 60 }, true) === null, "a gap in the ranges close in is not out of range");
+    check(note({ ...l, dl_st: 2, reach_st: 4 }, n, true) === null && note({ ...l, reach_st: 4 }, n, false) === null, "only when located and flying");
+  }
   console.log("browser simulator:", fails ? `${fails} failures` : "OK");
   process.exit(fails ? 1 : 0);
 })();

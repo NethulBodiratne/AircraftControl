@@ -161,10 +161,13 @@ struct NavOutput {
   uint8_t dlClusters; // separate groups (2 = a mirror image not yet resolved)
   float dlLeadW;      // weight of the leading cluster, 0..1
   float dlAltW, dlAltN, dlAltE;  // the second place it could be (weight 0 = none)
-  uint8_t dlRechecks; // times the lock was doubted and re-opened this flight
+  uint8_t dlRechecks; // times the lock was doubted and checked this flight
+  uint8_t dlCheck;    // 1 = located, and a second search is checking the lock
+  uint8_t dlMoves;    // checks that ended with the dongle somewhere else
+  float dlMovedM;     // m, how far the last of those moved it
   // FTM ring fit (ring_fit.h): while the dongle is being found, and after
   // the lock as a re-check (VIO only)
-  uint8_t fitOk;      // 1 = a current fit (cleared when the lock re-opens)
+  uint8_t fitOk;      // 1 = a current fit (cleared when a check of the lock starts)
   float fitN, fitE;   // m from the take-off point
   float fitCNN, fitCNE, fitCEE;  // its position covariance, m^2
   float fitSd;        // m, error ellipse semi-major axis
@@ -174,7 +177,7 @@ struct NavOutput {
   uint8_t fitUsed;    // rings used
   uint8_t fitLocked;  // 1 = the lock came from the fit
   uint8_t fitCheck;   // after the lock: 0 = no verdict, 1 = the fit agrees, 2 = it disagrees
-  uint8_t fitReopens; // times the re-check re-opened the lock this flight
+  uint8_t fitReopens; // times the fit started a check of the lock this flight
   float dlHoriz;      // m, horizontal distance to the dongle (-1 = unknown)
 };
 
@@ -244,6 +247,14 @@ class NavFilter {
 
   enum { N = 9, PN = 0, PE = 1, VA = 2, WN = 3, WE = 4, A = 5, S = 6, AN = 7, AE = 8 };
   static constexpr float kWindCapNoVio = 10.0f;  // m/s
+  // The search behind the lock agrees with it within: seen from the plane,
+  // and on the ground (the plane's own drift may be that large).
+  static constexpr float kCheckRelM = 15.0f;
+  static constexpr float kCheckApartM = 30.0f;
+  // A search that has not settled after this long ends, the lock kept, if the
+  // last ranges in a row have all agreed with the lock.
+  static constexpr uint32_t kCheckMs = 45000u;
+  static constexpr int kCheckRun = 20;
 
  private:
   struct Hist {
@@ -280,7 +291,11 @@ class NavFilter {
   bool fitVetoes(const float m[4], float tau, float pN, float pE, bool vioNow) const;
   void bankRange(const RangeMeas& r, const NavInputs& in, float pN, float pE, float h);
   void lockDongle(const float m[4], const float C[4][4], float tau);
-  void reopenDongle(float pN, float pE, float horiz, uint32_t nowMs);
+  void startCheck(float pN, float pE, float horiz);
+  void endCheck();
+  void checkRange(const RangeMeas& r, const NavInputs& in, float pN, float pE, float dz, float dzVar);
+  void settle(const float m[4], const float C[4][4], float tau);
+  bool searching() const { return dlState_ != DL_LOCKED || checking_; }
 
   float x_[N];
   float P_[N][N];
@@ -333,13 +348,21 @@ class NavFilter {
   bool moveSeen_;
   float r0_, sd0_;             // ground ring of this flight (0 = none)
   uint32_t softMs_;            // last weight-only update of the candidates
-  uint32_t stage1Ms_;          // last re-check stage 1 (inflate) after a lock
+  uint32_t stage1Ms_;          // when ranges last made the plane's position wider, after a lock
   float nisEw_;                // smoothed FTM residual after the lock
   uint8_t sinceStage_;
   uint8_t rechecks_;
+  // The check behind the lock (startCheck): loc_ searches again while the
+  // lock stays in use.
+  bool checking_;
+  bool dlMovedNow_;            // the check moved the dongle with the range in hand
+  uint32_t checkMs_;           // when it started
+  uint8_t fitRun_;             // FTM ranges in a row that agreed with the lock
+  float offN_, offE_;          // how far ranges have moved the plane's estimate since
+  float chkNN_, chkNE_, chkEE_;  // the position's covariance at the start
   float dzLast_;
-  float flown_m_;
-  bool besideLock_;            // located from a ring beside the take-off point (never re-opened)              // distance flown since the candidates were seeded
+  float flown_m_;              // distance flown since the candidates were seeded
+  bool besideLock_;            // located from a ring beside the take-off point (never checked)
 
   static const int kRec = 16;
   RangeRec rec_[kRec];

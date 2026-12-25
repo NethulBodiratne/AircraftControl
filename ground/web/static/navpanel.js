@@ -140,8 +140,9 @@ function navStatus() {
   if (!l) out.dl = { cls: "", v: "—", s: "" };
   else {
     const stt = l.dl_st | 0, airS = NAVM.airSince === null ? 0 : now() - NAVM.airSince;
-    const re = l.dl_rechecks ? ` · re-checked ${l.dl_rechecks}×` : "";
-    if (stt === 3) out.dl = { cls: "ok", v: "LOCATED", s: `${fmt(Math.hypot(l.dl_n, l.dl_e), 0)} m from the take-off point, ±${fmt(l.dl_sd, 1)} m${l.dl_r0 > 0 ? ` · ring ${fmt(l.dl_r0, 0)} m` : ""}${re}` };
+    const re = l.dl_rechecks ? ` · checked ${l.dl_rechecks}×` : "";
+    const note = dongleNote(l, n, !!(sys && sys.airborne));
+    if (stt === 3) out.dl = { cls: "ok", v: "LOCATED" + (note ? ` · ${note.v}` : ""), s: `${note ? note.s + " · " : ""}${fmt(Math.hypot(l.dl_n, l.dl_e), 0)} m from the take-off point, ±${fmt(l.dl_sd, 1)} m${l.dl_r0 > 0 ? ` · ring ${fmt(l.dl_r0, 0)} m` : ""}${re}` };
     else if (stt === 2) out.dl = { cls: airS > 90 ? "warn" : "", v: l.dl_clusters >= 2 ? "MIRROR: TURN" : "FINDING BEARING",
       prog: clamp((l.dl_lead || 0) / 97, 0, 1),
       s: `${l.dl_cands} candidates, ${l.dl_clusters} group${l.dl_clusters === 1 ? "" : "s"}, leading ${fmt(l.dl_lead, 0)} % (97 % to lock)` +
@@ -216,7 +217,7 @@ function renderNavTab() {
       ["Dongle", `${DONGLE_STATES[l.dl_st] || "?"}${l.dl_st >= 2 ? ` — N ${fmt(l.dl_n, 1)} / E ${fmt(l.dl_e, 1)} m, ±${fmt(l.dl_sd, 1)} m` : ""}`],
       ["Bearing to the dongle", bearingText(navBearing(n, l, fresh("DFT", 5) ? msg("DFT") : null))],
       ["Ground ring", l.dl_r0 > 0 ? `${fmt(l.dl_r0, 1)} m` : "none"], ["Candidates", `${l.dl_cands} in ${l.dl_clusters} group(s), leading ${fmt(l.dl_lead, 0)} %`],
-      ["Re-checks this flight", l.dl_rechecks], ["Channel width", `${l.bw || 20} MHz — ${BW_REASONS[l.bw_reason] || "?"}`]]; })() : []),
+      ["Position checks this flight", l.dl_rechecks], ["Channel width", `${l.bw || 20} MHz — ${BW_REASONS[l.bw_reason] || "?"}`]]; })() : []),
   ]) : `<span class="muted">No NAV telemetry yet.</span>`);
   return navWorst(st);
 }
