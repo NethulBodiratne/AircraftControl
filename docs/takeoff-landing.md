@@ -194,8 +194,10 @@ position's uncertainty further in, up to a third of the runway. The final approa
 is one curve (`landHeight`): a straight glide path, bent over its last
 `land_round_s` (2 s) to the touchdown sink `land_sink_mps` (0.5 m/s). That is firm
 on purpose: at 8.5 m/s a plane that skims in at 0.1 m/s lands 0.8 m further on
-for every centimetre of height it is off, at 0.5 m/s only 0.17 m. (The legs take
-0.9 m/s.) The glide path is as steep as the plane sinks by itself at the
+for every centimetre of height it is off, at 0.5 m/s only 0.17 m. (The planned
+3 mm carbon legs reach their design stress at 0.62 m/s at 0.81 kg and 0.53 m/s at
+1.1 kg; the worst simulated touchdown is 0.8. A plane near 1.1 kg or more should get the
+4 mm glass rods.) The glide path is as steep as the plane sinks by itself at the
 approach speed (from the drag learned in this flight, its weight and span), at
 most `land_slope` (0.08). The speed comes down from `land_vapp` (1.2 VS) to
 `land_vtd` (1.06 VS) on the way. With the edge still ahead the plane never sinks faster than
