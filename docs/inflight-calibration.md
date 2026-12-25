@@ -8,7 +8,7 @@ controller learns in the air. In the ground station: **Developer → Calibration
 
 | Item | How | Console |
 |---|---|---|
-| Level & gyro | Keep the plane still and level for ~3 s (also done at every power-up). | `calib` |
+| Level & gyro | Keep the plane still and level for ~3 s (also done at every power-up; a slow steady turn is noticed and refused, [vio-calibration.md](vio-calibration.md)). | `calib` |
 | Airspeed zero | Shade the pitot from wind, motor off. | `aszero` |
 | Battery voltage | Measure the pack with a multimeter and type the value in; the ground station computes the divider correction. | `set batt_scale X` |
 | Servo directions | Each surface moves for 1.5 s; answer "did it move this way?"; a "no" reverses that servo. | `servotest`, `set srv_rev_* 1` |

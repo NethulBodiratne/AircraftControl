@@ -378,6 +378,29 @@ void wakePi() {
   if (PIN_PI_POWER >= 0 && gFc.params().vio_enable > 0.5f) gPiPower.wake(millis(), gFc.params().pi_hold_s);
 }
 
+// "pi calib": the Pi records pictures and both IMUs for the camera
+// calibration (docs/vio-calibration.md), until the same command again, after
+// three minutes, or when the plane is armed.
+bool gPiCalib = false;
+uint8_t gPiStateImu = 0;   // the IMU in the last STATE
+uint32_t gPiCalibMs = 0;
+void startPiCalib() {
+  if (gOut.armed || gFrame.arm_request) { Serial.println(F("refused: armed")); return; }
+  if (gFc.params().vio_enable < 0.5f) { Serial.println(F("refused: vio_enable is 0")); return; }
+  wakePi();
+  gPiCalib = true;
+  gPiCalibMs = millis();
+  Serial.println(F("ok: move the plane in front of the grid (docs/vio-calibration.md); pi calib again to end"));
+  if (!gFc.piAlive()) Serial.println(F("the Pi is not answering yet: it starts recording once it has booted"));
+}
+bool piCalibOn() {
+  if (gPiCalib && (gOut.armed || gFrame.arm_request || millis() - gPiCalibMs > 180000)) {
+    gPiCalib = false;
+    Serial.println(F("calibration recording ended"));
+  }
+  return gPiCalib;
+}
+
 void updatePowerSwitches(bool idle) {
   if (PIN_PI_POWER >= 0) {
     const uint32_t ms = millis();
@@ -1026,6 +1049,7 @@ void printHelp() {
   Serial.println(F("  gear up|down                 retractable gear (manual flying)"));
   Serial.println(F("  gear cal                     calibrate the gear servo feedback (bench)"));
   Serial.println(F("  pi on|off                    switch the Pi Zero's 5 V (PIN_PI_POWER)"));
+  Serial.println(F("  pi calib                     record for the camera calibration (again: end)"));
 #if FC_NAV
   Serial.println(F("  runway here | runway DN DE HDG [ok]   where to land with land_at 2 (m from the dongle)"));
 #endif
@@ -1149,7 +1173,8 @@ void handleCommand(char* line) {
     Serial.print(h.temp_c); Serial.print(F(" C  clock ")); Serial.print(h.freq_mhz);
     Serial.print(F(" MHz  lag ")); Serial.print(h.lag_ms); Serial.print(F(" ms  blades "));
     Serial.print(h.blade_pct); Serial.print(F("%  dropped ")); Serial.print(h.dropped);
-    Serial.print(F("  throttled 0x")); Serial.println(h.throttled, HEX);
+    Serial.print(F("  throttled 0x")); Serial.print(h.throttled, HEX);
+    Serial.println(h.recording ? F("  recording") : F(""));
     pilink::State ps;
     gFc.piState(&ps);
     Serial.print(F("vio_req ")); Serial.print(ps.vio_req);
@@ -1170,8 +1195,10 @@ void handleCommand(char* line) {
     Serial.println(F("no VIO on this board"));
 #endif
   } else if (!strcmp(cmd, "pi") && a1) {
-    if (PIN_PI_POWER < 0) Serial.println(F("no Pi power switch (PIN_PI_POWER)"));
+    if (PIN_PI_POWER < 0 && strcmp(a1, "calib") != 0) Serial.println(F("no Pi power switch (PIN_PI_POWER)"));
     else if (!strcmp(a1, "on")) wakePi();
+    else if (!strcmp(a1, "calib") && gPiCalib) { gPiCalib = false; Serial.println(F("recording ended")); }
+    else if (!strcmp(a1, "calib")) startPiCalib();
     else if (!gIdle) Serial.println(F("refused: something is running"));
     else gPiPower.requestOff();
   } else if (!strcmp(cmd, "prepare")) {
@@ -1599,35 +1626,40 @@ void piService() {
   pilink::State st;
   gFc.piState(&st);
   if (stopping) st.vio_req = pilink::VIO_SHUTDOWN;
+  const bool calib = !stopping && piCalibOn();
+  if (calib) st.vio_req = pilink::VIO_CALIB;
   uint8_t buf[pilink::kMaxFrame];
   const uint32_t ms = millis();
-  if (ms - gPiStateMs >= 200) {
+  // At once when it goes over to the other IMU: the Pi needs that one's zero.
+  if (ms - gPiStateMs >= 200 || st.imu != gPiStateImu) {
+    gPiStateImu = st.imu;
     gPiStateMs = ms;
     const size_t n = pilink::encodeState(st, buf, sizeof(buf));
     if (n && gPiSerial.availableForWrite() >= static_cast<int>(n)) gPiSerial.write(buf, n);
   }
-  if (st.vio_req != pilink::VIO_RUN) return;
-  // The IMU VIO uses: the main one, or the backup if the main one failed.
-  pilink::ImuSample im;
-  im.t_us = gImuReadUs;
-  im.flags = 0;
-  bool have = false;
-  if (gFrame.imu_ok && gFrame.imu_new) {
-    for (int i = 0; i < 3; ++i) { im.gyro[i] = gFrame.gyro[i]; im.accel[i] = gFrame.accel[i]; }
-    im.imu_id = 0;
-    have = true;
-  }
+  if (st.vio_req != pilink::VIO_RUN && !calib) return;
+  // The IMU VIO uses: the one the flight computer flies on (a main IMU that
+  // still answers but has frozen is not it).
+  // For the calibration both, one after the other.
 #if FC_REDUNDANCY
-  else if (!gFrame.imu_ok && gFrame.imu2_ok && gFrame.imu2_new) {
-    for (int i = 0; i < 3; ++i) { im.gyro[i] = gFrame.gyro2[i]; im.accel[i] = gFrame.accel2[i]; }
-    im.imu_id = 1;
-    have = true;
-  }
+  const bool backup = gFc.redundancy().imu_active == 2;
+#else
+  const bool backup = false;
 #endif
-  if (!have) return;
-  const size_t n = pilink::encodeImu(im, buf, sizeof(buf));
-  if (n && gPiSerial.availableForWrite() >= static_cast<int>(n)) gPiSerial.write(buf, n);
-  else ++gPiImuDrops;
+  auto stream = [&](uint8_t id, const float* g, const float* a) {
+    pilink::ImuSample im;
+    im.t_us = gImuReadUs;
+    im.flags = 0;
+    im.imu_id = id;
+    for (int i = 0; i < 3; ++i) { im.gyro[i] = g[i]; im.accel[i] = a[i]; }
+    const size_t n = pilink::encodeImu(im, buf, sizeof(buf));
+    if (n && gPiSerial.availableForWrite() >= static_cast<int>(n)) gPiSerial.write(buf, n);
+    else ++gPiImuDrops;
+  };
+  if ((!backup || calib) && gFrame.imu_ok && gFrame.imu_new) stream(0, gFrame.gyro, gFrame.accel);
+#if FC_REDUNDANCY
+  if ((backup || calib) && gFrame.imu2_ok && gFrame.imu2_new) stream(1, gFrame.gyro2, gFrame.accel2);
+#endif
 #endif
 }
 
@@ -1704,7 +1736,7 @@ void loop() {
   }
   // Ground idle: nothing armed, nothing running -> slowest rates until a
   // mission starts (the arm request ends it at once).
-  const bool idle = gFc.idle() && !gFrame.arm_request && !gServoTest;
+  const bool idle = gFc.idle() && !gFrame.arm_request && !gServoTest && !gPiCalib;
   if (idle != gIdle) {
     gIdle = idle;
     gLoopHz = idle ? kIdleHz : CONTROL_RATE_HZ;

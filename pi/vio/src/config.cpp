@@ -64,7 +64,10 @@ bool Config::load(const std::string& path, std::string* err) {
     else if (k == "record_frames") recordFrames = asBool(v);
     else if (k == "record_dir") recordDir = v;
     else if (k == "calib") calib = v;
+    else if (k == "calib_backup") calibBackup = v;
     else if (k == "basalt_config") basaltConfig = v;
+    else if (k == "basalt_set") basaltSet = v;
+    else if (k == "calib_dir") calibDir = v;
     else if (k == "light_grid") lightGrid = i;
     else if (k == "medium_grid") mediumGrid = i;
     else if (k == "threads") threads = i;
@@ -81,7 +84,7 @@ bool Config::load(const std::string& path, std::string* err) {
     else if (k == "runway_hz_far") runwayHzFar = x;
     else if (k == "runway_hz_mid") runwayHzMid = x;
     else if (k == "runway_hz_near") runwayHzNear = x;
-    else if (k == "runway_max_down_deg") runwayMaxDownDeg = x;
+    else if (k == "nose_down_deg" || k == "runway_max_down_deg") noseDownDeg = x;
     else if (k == "tail_edge_m") tailEdgeM = x;
     else if (k == "cam_height_m") camHeightM = x;
     else if (k == "blade_mask") blade.enabled = asBool(v);

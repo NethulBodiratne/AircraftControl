@@ -13,7 +13,6 @@ const uint32_t kBaroTimeoutMs = 500;
 const uint32_t kRangeTimeoutMs = 500;
 const uint32_t kAirspeedTimeoutMs = 500;
 const uint32_t kRcTimeoutMs = 500;
-const uint32_t kCalibDurationMs = 2000;
 const uint32_t kArmingDelayMs = 1500;     // motor-start warning period
 const uint32_t kBattPersistMs = 2000;     // voltage must stay low this long
 const float kStillGyro = 0.08f;           // rad/s  (~4.6 deg/s)
@@ -83,12 +82,11 @@ void FlightController::begin() {
   faults_ = 0;
   calibrated_ = false;
   calibRequested_ = true;
-  calibStartMs_ = 0;
-  calibCount_ = 0;
+  calibMoved_ = false;
   calibPressure_ = 0.0f;
   calibPressureCount_ = 0;
   for (int i = 0; i < 3; ++i) {
-    gyroBias_[i] = calibGyro_[i] = calibAccel_[i] = 0.0f;
+    gyroBias_[i] = 0.0f;
     gyro_[i] = accel_[i] = 0.0f;
   }
   tiltAtCalibDeg_ = 0.0f;
@@ -1075,81 +1073,86 @@ float FlightController::climbRateForControl() const {
 }
 
 // ---------------------------------------------------------------------------
-// Calibration: aircraft must be still for kCalibDurationMs
+// Calibration: the aircraft must stand still for GyroCal::kWindowMs, and be
+// seen to (gyro_cal.h: a slow steady turn must not pass for the gyro's zero)
 // ---------------------------------------------------------------------------
 void FlightController::runCalibration(const FcSensorFrame& s) {
   if (phase_ != FC_PHASE_CALIBRATING) {
     setPhase(FC_PHASE_CALIBRATING);
     emit(EV_CALIB_START);
     if (p_.as_src > 0.5f) requestAirspeedZero();
-    calibStartMs_ = nowMs_;
-    calibCount_ = 0;
+    gyroCal_.reset();
+    calibMoved_ = false;
     calibPressureCount_ = 0;
     calibPressure_ = 0.0f;
-    for (int i = 0; i < 3; ++i) calibGyro_[i] = calibAccel_[i] = 0.0f;
   }
   if (!imuHealthy_) {
-    calibStartMs_ = nowMs_;
-    calibCount_ = 0;
+    gyroCal_.reset();
     return;
   }
-  const float gyroMag =
-      sqrtf(sqf(s.gyro[0] - gyroBias_[0] * (calibrated_ ? 1.0f : 0.0f)) +
-            sqf(s.gyro[1] - gyroBias_[1] * (calibrated_ ? 1.0f : 0.0f)) +
-            sqf(s.gyro[2] - gyroBias_[2] * (calibrated_ ? 1.0f : 0.0f)));
-  const float accMag = sqrtf(sqf(s.accel[0]) + sqf(s.accel[1]) + sqf(s.accel[2]));
-  // Raw gyro bias of cheap IMUs can be a few deg/s, so allow 0.15 rad/s
-  // before calling it movement; real handling motion is far larger.
-  if (gyroMag > 0.15f || absf(accMag - kGravity) > kStillAccel) {
-    if (calibCount_ > 20) emit(EV_CALIB_MOVED);
-    calibStartMs_ = nowMs_;
-    calibCount_ = 0;
+  const GyroCal::Result r = stillWindow(s);
+  if (r == GyroCal::MOVED) {
+    if (!calibMoved_) emit(EV_CALIB_MOVED);  // once, not every window
+    calibMoved_ = true;
     calibPressureCount_ = 0;
     calibPressure_ = 0.0f;
-    for (int i = 0; i < 3; ++i) calibGyro_[i] = calibAccel_[i] = 0.0f;
     return;
   }
-  for (int i = 0; i < 3; ++i) {
-    calibGyro_[i] += s.gyro[i];
-    calibAccel_[i] += s.accel[i];
-  }
-  ++calibCount_;
   if (baroHealthy_ && s.baro_new) {
     calibPressure_ += s.baro_pressure_pa;
     ++calibPressureCount_;
   }
+  if (r != GyroCal::REST) return;
 
-  if (nowMs_ - calibStartMs_ >= kCalibDurationMs && calibCount_ > 50) {
-    float a[3];
-    for (int i = 0; i < 3; ++i) {
-      gyroBias_[i] = calibGyro_[i] / calibCount_;
-      a[i] = calibAccel_[i] / calibCount_;
-    }
-    att_.reset();
-    att_.setGains(p_.att_kp, p_.att_ki);
-    att_.initFromAccel(a);
-    magYawInit_ = false;
-    const float an = sqrtf(sqf(a[0]) + sqf(a[1]) + sqf(a[2]));
-    const float cosTilt = an > 0.1f ? -a[2] / an : 0.0f;
-    tiltAtCalibDeg_ = acosf(clampf(cosTilt, -1.0f, 1.0f)) * kRadToDeg;
-    if (tiltAtCalibDeg_ > kMaxCalibTiltDeg) {
-      faults_ |= FC_FAULT_NOT_LEVEL;
-      emit(EV_CALIB_NOT_LEVEL, tiltAtCalibDeg_);
-    } else {
-      faults_ &= ~static_cast<uint32_t>(FC_FAULT_NOT_LEVEL);
-    }
-    alt_.reset();
-    if (calibPressureCount_ > 0) {
-      pressureLp_ = calibPressure_ / calibPressureCount_;
-      alt_.setGroundReference(pressureLp_);
-    }
-    calibrated_ = true;
-    calibRequested_ = false;
-    const float biasDps = sqrtf(sqf(gyroBias_[0]) + sqf(gyroBias_[1]) +
-                                sqf(gyroBias_[2])) * kRadToDeg;
-    emit(EV_CALIB_DONE, biasDps);
-    setPhase(FC_PHASE_DISARMED);
+  const float* a = gyroCal_.accel();
+  for (int i = 0; i < 3; ++i) gyroBias_[i] = gyroCal_.gyro()[i];
+  att_.reset();
+  att_.setGains(p_.att_kp, p_.att_ki);
+  att_.initFromAccel(a);
+  magYawInit_ = false;
+  const float an = sqrtf(sqf(a[0]) + sqf(a[1]) + sqf(a[2]));
+  const float cosTilt = an > 0.1f ? -a[2] / an : 0.0f;
+  tiltAtCalibDeg_ = acosf(clampf(cosTilt, -1.0f, 1.0f)) * kRadToDeg;
+  if (tiltAtCalibDeg_ > kMaxCalibTiltDeg) {
+    faults_ |= FC_FAULT_NOT_LEVEL;
+    emit(EV_CALIB_NOT_LEVEL, tiltAtCalibDeg_);
+  } else {
+    faults_ &= ~static_cast<uint32_t>(FC_FAULT_NOT_LEVEL);
   }
+  alt_.reset();
+  if (calibPressureCount_ > 0) {
+    pressureLp_ = calibPressure_ / calibPressureCount_;
+    alt_.setGroundReference(pressureLp_);
+  }
+  calibrated_ = true;
+  calibRequested_ = false;
+  const float biasDps = sqrtf(sqf(gyroBias_[0]) + sqf(gyroBias_[1]) +
+                              sqf(gyroBias_[2])) * kRadToDeg;
+  emit(EV_CALIB_DONE, biasDps);
+  setPhase(FC_PHASE_DISARMED);
+  gyroCal_.reset();
+}
+
+GyroCal::Result FlightController::stillWindow(const FcSensorFrame& s) {
+#if FC_REDUNDANCY
+  const bool compass = smgr_.headingValid();
+  const float heading = compass ? smgr_.heading() : 0.0f;
+#else
+  const bool compass = false;
+  const float heading = 0.0f;
+#endif
+  return gyroCal_.add(nowMs_, s.gyro, s.accel, heading, compass, s.imu_new != 0);
+}
+
+// Calibrated and waiting on the ground: the gyro's zero moves while the board
+// warms up (minutes, up to a few tenths of a degree per second). Every quiet
+// window takes it again.
+void FlightController::followGyroZero(const FcSensorFrame& s) {
+  if (!imuHealthy_) {
+    gyroCal_.reset();
+    return;
+  }
+  if (stillWindow(s) == GyroCal::REST) gyroCal_.refine(gyroBias_);
 }
 
 // ---------------------------------------------------------------------------
@@ -2777,6 +2780,7 @@ void FlightController::handleDisarmed(const FcSensorFrame& s, float dt) {
     runCalibration(s);
     return;
   }
+  followGyroZero(s);
   ready_.unmet = readyUnmet(s);
   if (phase_ == FC_PHASE_WAIT_READY) {
     runWaitReady(s);
@@ -4221,6 +4225,40 @@ void FlightController::piState(pilink::State* st) const {
   st->agl_m = aglFromRange_ ? agl_ : -1.0f;
   st->throttle = thrCur_;
   st->yaw_rad = att_.yaw();
+  // The motion, for VIO to start again in the air.
+  st->roll_rad = att_.roll();
+  st->pitch_rad = att_.pitch();
+  st->vel[2] = -climbRateForControl();
+#if FC_NAV
+  const NavOutput& no = nav_.out();
+  if (airborne_ && (no.mode == NAV_VIO || no.mode == NAV_DEADRECKON)) {
+    // Its airspeed and wind go on without VIO: good for this for a minute.
+    st->vel[0] = no.vN;
+    st->vel[1] = no.vE;
+    st->vel_sd = no.mode == NAV_VIO && no.vioAgeMs < 1000 ? 1.0f : 2.0f;
+  } else
+#endif
+  if (airborne_) {
+    const float v = airspeedHealthy_ && airspeed_ > 0.0f ? airspeed_ : p_.cruise_speed_mps;
+    st->vel[0] = v * cosf(att_.yaw());
+    st->vel[1] = v * sinf(att_.yaw());
+    st->vel_sd = 4.0f;  // the wind is not known
+  }
+  for (int i = 0; i < 3; ++i) st->gyro_bias[i] = gyroBias_[i] - att_.bias(i) + smgrGyroOffset(i);
+#if FC_REDUNDANCY
+  st->imu = smgr_.status().imu_active == 2 ? 1 : 0;
+#endif
+  st->moving = airborne_ || (armed_ && phase_ != FC_PHASE_ARMING) ? 1 : 0;
+}
+
+// What was taken off the active IMU's gyro before the estimator saw it.
+float FlightController::smgrGyroOffset(int i) const {
+#if FC_REDUNDANCY
+  return smgr_.status().imu_active == 2 ? smgr_.gyroOffset(i) : 0.0f;
+#else
+  (void)i;
+  return 0.0f;
+#endif
 }
 
 #if FC_NAV
@@ -4309,6 +4347,20 @@ void FlightController::runNav(float dt) {
   if (navTap.step) navTap.step(in);
 #endif
   const NavOutput& o = nav_.out();
+  // Learning the link to VIO anew did not help (over 25 results in a row
+  // rejected for the second time within 20 s): VIO itself is wrong and does not
+  // notice. Ask for a new start, from this side's attitude and speed.
+  const bool relearned = o.relearns > relearnsPrev_;  // (0 again with each flight)
+  relearnsPrev_ = o.relearns;
+  if (relearned) {
+    if (relearnMs_ != 0 && nowMs_ - relearnMs_ < 20000 && (vioResetMs_ == 0 || nowMs_ - vioResetMs_ > 20000)) {
+      ++vioResetSeq_;
+      vioResetMs_ = nowMs_;
+      relearnMs_ = 0;
+    } else {
+      relearnMs_ = nowMs_ ? nowMs_ : 1;
+    }
+  }
   // Auto quality: medium settings (more features, more power) only while
   // the light ones track too few features; back to light with margin.
   if (o.vioStatus == pilink::VIO_ST_OK || o.vioStatus == pilink::VIO_ST_DEGRADED) {

@@ -50,7 +50,7 @@ struct ImuSample {
   uint32_t t_us;      // Nano time when the sample was read
   float gyro[3];      // rad/s
   float accel[3];     // m/s^2 (specific force)
-  uint8_t imu_id;     // 0 = main IMU, 1 = backup
+  uint8_t imu_id;     // 0 = main IMU, 1 = backup (instead of the main one; in VIO_CALIB both)
   uint8_t flags;      // bit0 gyro saturated, bit1 accel saturated (decode only)
 };
 const float kGyroLsb = 1.0f / 4000.0f;
@@ -62,6 +62,7 @@ enum VioRequest : uint8_t {
   VIO_STANDBY = 1,  // program ready, camera off (mission selected, not armed)
   VIO_RUN = 2,      // camera on, VIO running, IMU streaming, recording on
   VIO_SHUTDOWN = 3, // power goes off shortly: stop, unmount, halt (only while disarmed)
+  VIO_CALIB = 4,    // record pictures and both IMUs for the camera calibration (only while disarmed)
 };
 struct State {
   uint32_t t_us;
@@ -76,6 +77,14 @@ struct State {
   float agl_m;            // height above ground (rangefinder when valid), < 0 unknown
   float throttle;         // 0..1, lets the Pi expect prop blades in view
   float yaw_rad;          // heading now, same reference as heading_ref_rad
+  // How the plane moves, for starting VIO again in the air (it cannot find its
+  // speed and scale by itself in straight flight). Packed as int16.
+  float roll_rad, pitch_rad;
+  float vel[3];           // m/s north, east, down (same reference as yaw_rad)
+  float vel_sd;           // m/s, 1-sigma; 0 = the velocity is not known
+  float gyro_bias[3];     // rad/s, of the IMU being streamed, as it is read
+  uint8_t moving;         // 0 = the flight computer is sure the plane stands still
+  uint8_t imu;            // the IMU gyro_bias belongs to: 0 main, 1 backup
 };
 
 // VIO status from the Pi.

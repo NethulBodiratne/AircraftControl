@@ -52,6 +52,12 @@ the ground station's Manual panel over Wi-Fi.
 - [ ] FTM bench test ([radio-link.md](radio-link.md), "Bench test"): session
       lengths, offset, spread and reach; set `ftm_off20_m`, `ftm_sd20_m`,
       `ftm_reach_m`, `rssi_p0_dbm`, `rssi_exp`.
+- [ ] Camera and IMU calibration ([vio-calibration.md](vio-calibration.md)):
+      `calibrate` writes its files without complaints; the camera's place it
+      prints agrees with a ruler. In one of the recorded pictures, find where
+      the nose begins and set `nose_down_deg`.
+- [ ] `calib` while turning the plane slowly by hand (a few °/s): it must not
+      finish until you put it down.
 - [ ] Pi power: note `batt_a` with `pi off`, in standby and armed (propeller
       off); the Pi should add roughly 0.05 A and 0.2 A at 11 V.
 
@@ -120,14 +126,14 @@ the ground station's Manual panel over Wi-Fi.
    a large field. Increase `target_alt_m` gradually; tune with the logs and
    the simulator, not by guessing in the field.
 5. Only then a full autonomous **circuit** (mission 3), over a large field:
-   it aims for the take-off point and touches down in the first 1.5 m past the edge in the simulator (takeoff-landing.md).
+   it aims for the take-off point and touches down in the first 2 m past the edge in the simulator (takeoff-landing.md).
 6. **Original runway**: set *Camera picture delay* on the ground first (wave a
    hand past the lens, or tilt the plane and compare the picture with the
    horizon display). Fly twice from the same spot with the landing place left at
    "this flight's take-off point" and only watch what the ground station finds;
    choose the original runway, with the question on, once that is right.
 7. Every flight records the camera and IMU on the Pi. Replay the recordings
-   through Basalt on a PC, and compare the `$NAV` track with what you saw,
+   (`aircraft-replay`, [vio-calibration.md](vio-calibration.md)), and compare the `$NAV` track with what you saw,
    before the guidance is allowed to steer by it (phases 5–6 of the VIO plan).
 
 ## Field rules

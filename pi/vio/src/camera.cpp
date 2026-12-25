@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <libcamera/libcamera.h>
+#include <libcamera/version.h>
 
 namespace vio {
 
@@ -135,8 +136,16 @@ bool Camera::open(const Config& cfg, std::string* err) {
   s.pixelFormat = formats::YUV420;  // the Y plane is the greyscale image
   s.size = Size(cfg.width, cfg.height);
   s.bufferCount = 6;
+#if LIBCAMERA_VERSION_MAJOR > 0 || LIBCAMERA_VERSION_MINOR >= 2
+  // Left alone, libcamera takes the smallest sensor mode that is large enough:
+  // 1536 x 864, which is only the middle of the picture. Say which one.
+  SensorConfiguration mode;
+  mode.bitDepth = 10;
+  mode.outputSize = Size(cfg.sensorWidth, cfg.sensorHeight);
+  d_->conf->sensorConfig = mode;
+#endif
   if (d_->conf->validate() == CameraConfiguration::Invalid) {
-    if (err) *err = "camera: configuration invalid";
+    if (err) *err = "camera: configuration invalid (sensor mode " + std::to_string(cfg.sensorWidth) + "x" + std::to_string(cfg.sensorHeight) + "?)";
     return false;
   }
   if (d_->cam->configure(d_->conf.get())) {

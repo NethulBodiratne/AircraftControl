@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <poll.h>
 #include <unistd.h>
 
@@ -23,7 +24,7 @@ const float kMaxSpeed = 80.0f;              // m/s: faster than this = VIO diver
 const int kDegradedFeatures = 20;
 }  // namespace
 
-App::App(const Config& cfg) : cfg_(cfg), backend_(makeBackend(cfg)), runway_(cfg_) {
+App::App(const Config& cfg) : cfg_(cfg), backend_(makeBackend(cfg_)), vio_(backend_.get(), static_cast<double>(cfg.camHeightM)), runway_(cfg_) {
   blade_.configure(cfg.blade);
   ae_.configure(cfg.exposure);
 }
@@ -157,17 +158,25 @@ void App::onState(const pilink::State& s) {
     return;
   }
   shutdownAsked_ = 0;
-  if (clock_.valid()) runway_.state(s, clock_.nanoToPi(s.t_us));
-  if (s.vio_req == pilink::VIO_RUN && !running_) {
-    fcResetSeq_ = s.reset_seq;
-    quality_ = s.quality;
-    startRun();
-    return;
-  }
-  if (s.vio_req != pilink::VIO_RUN && running_) {
+  const bool wantCalib = s.vio_req == pilink::VIO_CALIB && !s.armed && !s.airborne;
+  const bool want = s.vio_req == pilink::VIO_RUN || wantCalib;
+  if (running_ && (!want || calib_ != wantCalib)) {
     stopRun();
     return;
   }
+  if (want && !running_) {
+    fcResetSeq_ = s.reset_seq;
+    quality_ = s.quality;
+    calib_ = wantCalib;
+    startRun();
+  }
+  if (running_ && !calib_ && clock_.valid()) {
+    const int64_t t = clock_.nanoToPi(s.t_us);
+    runway_.state(s, t);
+    vio_.state(s, t);
+    if (vio_.wrong()) restartVio("the estimate disagrees with the flight computer");
+  }
+  if (calib_) return;
   // The recording starts with the flight, not with the wait before it.
   if (running_ && s.armed && !prev.armed) {
     startRecording();
@@ -197,8 +206,10 @@ void App::onImu(const pilink::ImuSample& s, int64_t arrivalNs, size_t frameBytes
   clock_.add(s.t_us, arrivalNs, wire);
   if (!running_ || !clock_.valid()) return;
   const int64_t t = clock_.nanoToPi(s.t_us);
-  backend_->imu(t, s.gyro, s.accel);
-  if (rec_.active()) rec_.imu(t, s.gyro, s.accel);
+  if (rec_.active()) rec_.imu(t, s.imu_id, s.gyro, s.accel);
+  if (calib_) return;
+  if (!vio_.imu(t, s.imu_id, s.gyro, s.accel))
+    restartVio(s.imu_id ? "the flight computer went over to its backup IMU" : "the main IMU is back");
 }
 
 bool App::onFrame(const CameraFrame& f) {
@@ -211,6 +222,7 @@ bool App::onFrame(const CameraFrame& f) {
     ++aeSteady_;
   }
   if (rec_.active()) rec_.frame(f.tNs, f.grey, f.width, f.height, f.stride);
+  if (calib_) return false;
   bool held = false;
   // H.264 for the recording and, if chosen, the live video (one encoder,
   // one bitstream for both).
@@ -266,8 +278,16 @@ bool App::onFrame(const CameraFrame& f) {
   work_.resize(static_cast<size_t>(f.width) * f.height);
   const float masked = blade_.apply(f.grey, f.stride, work_.data(), f.width, f.width, f.height);
   bladeMax_ = std::max(bladeMax_, masked);
-  runway_.frame(f.tNs, work_.data());
-  backend_->frame(f.tNs, work_.data(), f.width, f.height, f.width);
+  // On the IMU's clock (the offset the calibration found).
+  const int64_t t = f.tNs + backend_->cameraOffsetNs();
+  runway_.frame(t, work_.data());
+  const bool begun = backend_->begun();
+  vio_.frame(t, work_.data(), f.width, f.height, f.width);
+  if (!begun && backend_->begun()) {
+    const VioStart& v = vio_.lastStart();
+    beganNs_ = monotonicNs();
+    log("VIO started %s: IMU %d, %.1f m/s", vio_.how(), vio_.imuId(), std::hypot(v.vel[0], v.vel[1]));
+  }
   lastFrameFedNs_ = monotonicNs();
   ++framesFed_;
   if (aeSteady_ >= 5 || framesFed_ > 3 * cfg_.fps) aeSettled_ = true;  // once per run: later changes are normal flying
@@ -286,8 +306,9 @@ void App::serviceEncoder() {
 }
 
 void App::pollVio(int64_t now) {
+  if (calib_) return;
   VioResult r;
-  while (backend_->poll(&r)) {
+  while (vio_.poll(&r)) {
     const double speed = std::sqrt(r.vel[0] * r.vel[0] + r.vel[1] * r.vel[1] + r.vel[2] * r.vel[2]);
     if (!std::isfinite(speed) || speed > kMaxSpeed) {
       restartVio("estimate diverged");
@@ -330,6 +351,10 @@ void App::pollVio(int64_t now) {
   // Frames are going in but nothing comes out: tracking lost.
   if (haveResult_ && lastFrameFedNs_ - lastResultNs_ > kLostAfterNs) {
     restartVio("no output");
+    return;
+  }
+  if (!haveResult_ && backend_->begun() && now - beganNs_ > 2 * kLostAfterNs) {
+    restartVio("nothing came out");
     return;
   }
   // Before the first result, tell the flight computer we are starting (5 Hz).
@@ -418,12 +443,12 @@ void App::sendHealth(int64_t now) {
 // after 3 s of adjusting.
 bool App::ready() const {
   const int fps = std::max(1, hot_ ? cfg_.thermalFps : cfg_.fps);
-  if (!running_ || powerOff_ || !(cameraOk_ || testFrames_) || !clock_.valid() || !backend_->running()) return false;
+  if (!running_ || calib_ || powerOff_ || !(cameraOk_ || testFrames_) || !clock_.valid() || !backend_->running()) return false;
   if (framesFed_ < fps / 2 || monotonicNs() - lastFrameFedNs_ > kSec) return false;
   return aeSettled_;
 }
 
-bool App::fault() const { return running_ && (!(cameraOk_ || testFrames_) || !backend_->running()); }
+bool App::fault() const { return running_ && !calib_ && (!(cameraOk_ || testFrames_) || !backend_->running()); }
 
 void App::powerOff() {
   if (powerOff_) return;
@@ -435,12 +460,25 @@ void App::powerOff() {
   if (!cfg_.poweroffCmd.empty() && std::system(cfg_.poweroffCmd.c_str()) != 0) log("poweroff command failed");
 }
 
+// Everything that changes which part of the world falls on which pixel. A
+// calibration is only good for the settings it was made with.
+std::string App::cameraSettings() const {
+  char b[160];
+  std::snprintf(b, sizeof(b), "sensor %dx%d picture %dx%d video %s lens %.2f hdr %d", cfg_.sensorWidth, cfg_.sensorHeight, cfg_.width,
+                cfg_.height, cfg_.video ? (std::to_string(cfg_.videoWidth) + "x" + std::to_string(cfg_.videoHeight)).c_str() : "off",
+                static_cast<double>(cfg_.lensPosition), cfg_.hdr ? 1 : 0);
+  return b;
+}
+
 void App::startRecording() {
-  if (!cfg_.record || recTried_) return;
+  if ((!cfg_.record && !calib_) || recTried_) return;
   recTried_ = true;
   std::string err;
-  if (!rec_.start(cfg_.recordDir, cfg_.recordFrames, &err)) log("recorder: %s", err.c_str());
-  else log("recording to %s", rec_.dir().c_str());
+  if (!rec_.start(calib_ ? cfg_.calibDir : cfg_.recordDir, cfg_.recordFrames || calib_, &err)) log("recorder: %s", err.c_str());
+  else {
+    log("recording to %s", rec_.dir().c_str());
+    rec_.line("camera.txt", cameraSettings() + "\n");
+  }
 }
 
 void App::setHot(bool hot, int tempC) {
@@ -453,7 +491,8 @@ void App::setHot(bool hot, int tempC) {
 }
 
 void App::startRun() {
-  log("RUN: start (quality %s%s)", effectiveQuality() ? "medium" : "light", hot_ ? ", Pi hot" : "");
+  if (calib_) log("recording for the calibration");
+  else log("RUN: start (quality %s%s)", effectiveQuality() ? "medium" : "light", hot_ ? ", Pi hot" : "");
   sys_.setMaxFreqMhz(cfg_.runMaxMhz);
   if (cfg_.wifiOffInFlight) sys_.setWifi(false);
   std::string err;
@@ -467,7 +506,7 @@ void App::startRun() {
   recTried_ = false;
   framesFed_ = aeSteady_ = 0;
   aeSettled_ = false;
-  if (state_.armed) startRecording();  // otherwise when it arms (onState)
+  if (state_.armed || calib_) startRecording();  // otherwise when it arms (onState)
   if (cameraOk_) {
     ae_ = ExposureControl();
     ae_.configure(cfg_.exposure);
@@ -477,7 +516,7 @@ void App::startRun() {
     jencTried_ = false;
     liveCount_ = 0;
     liveEvery_ = std::max(1, cfg_.fps / std::max(1, cfg_.liveFps));
-    if (cfg_.live) {
+    if (cfg_.live && !calib_) {
       if (!cfg_.video) log("live video needs video = 1");
       if (cfg_.wifiOffInFlight) log("live video: wifi_off_in_flight switches Wi-Fi off, nothing will arrive");
       if (!live_.open(cfg_.liveTransport, cfg_.liveHost, cfg_.livePort, &err)) log("live video: %s", err.c_str());
@@ -493,7 +532,17 @@ void App::startRun() {
   haveResult_ = false;
   pathM_ = 0;
   lastFrameFedNs_ = lastResultNs_ = 0;
-  if (!backend_->start(effectiveQuality(), &err)) log("VIO: %s", err.c_str());
+  if (calib_) return;
+  // The calibration was made with these camera settings?
+  std::string made;
+  std::ifstream mf(cfg_.calib + ".camera");
+  std::getline(mf, made);
+  if (!made.empty() && made != cameraSettings()) {
+    log("VIO off: calibrated with \"%s\", the camera now runs \"%s\"", made.c_str(), cameraSettings().c_str());
+    sendVioStatus(runStartNs_, pilink::VIO_ST_INIT);
+    return;
+  }
+  if (!vio_.start(effectiveQuality(), &err)) log("VIO: %s", err.c_str());
   std::vector<float> rays;
   float arm[3] = {0, 0, 0};
   if (cfg_.runway && backend_->cameraRays(cfg_.width, cfg_.height, &rays, arm)) runway_.start(rays, cfg_.width, cfg_.height, arm);
@@ -509,7 +558,7 @@ void App::stopRun() {
     log("runway: %d pictures compared, %d positions sent, %d newer pictures taken instead of older, %d ms at most", looks, sent, skipped, ms);
     runway_.stop();
   }
-  backend_->stop();
+  vio_.stop();
   camera_.stop();
   serviceEncoder();
   enc_.close();  // buffers still with the encoder go back at the next camera start
@@ -523,6 +572,7 @@ void App::stopRun() {
   // idle: get the recording onto the card now.
   sync();
   running_ = false;
+  calib_ = false;
   status_ = pilink::VIO_ST_OFF;
   sendVioStatus(monotonicNs(), pilink::VIO_ST_OFF);
   if (cfg_.wifiOffInFlight) sys_.setWifi(true);
@@ -533,14 +583,13 @@ void App::restartVio(const char* why) {
   log("VIO restart: %s", why);
   sendVioStatus(monotonicNs(), pilink::VIO_ST_LOST);
   runway_.lost();
-  backend_->stop();
   ++seq_;  // new V frame
   haveResult_ = false;
   pathM_ = 0;
   lastFrameFedNs_ = lastResultNs_ = 0;
   blade_.reset();
   std::string err;
-  if (!backend_->start(effectiveQuality(), &err)) log("VIO: %s", err.c_str());
+  if (!vio_.restart(effectiveQuality(), &err)) log("VIO: %s", err.c_str());
 }
 
 }  // namespace vio

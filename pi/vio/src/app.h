@@ -22,6 +22,7 @@
 #include "live.h"
 #include "recorder.h"
 #include "runway_task.h"
+#include "session.h"
 #include "system.h"
 #include "uart.h"
 #include "vio_backend.h"
@@ -41,6 +42,7 @@ class App {
   const ClockSync& clock() const { return clock_; }
   uint8_t sessionSeq() const { return seq_; }
   // What the shutdown command would have run (poweroff_cmd), for the test.
+  int imuId() const { return vio_.imuId(); }
   bool powerOffSent() const { return powerOff_; }
   // n even grey camera frames without a camera, fed by the loop (tests).
   void testFrames(int n) { testFeed_ += n; }
@@ -57,6 +59,7 @@ class App {
   void stopRun();
   void restartVio(const char* why);
   void startRecording();
+  std::string cameraSettings() const;  // what a calibration depends on
   bool ready() const;        // HEALTH_MODE_READY (pilink.h)
   bool fault() const;        // HEALTH_MODE_FAULT
   void powerOff();
@@ -81,6 +84,8 @@ class App {
   bool liveH264() const { return cfg_.live && cfg_.liveCodec == "h264"; }
   bool liveJpeg() const { return cfg_.live && cfg_.liveCodec == "mjpeg"; }
   std::unique_ptr<VioBackend> backend_;
+  VioSession vio_;            // starts it, also in the air
+  int64_t beganNs_ = 0;
   Recorder rec_;
   System sys_;
   ClockSync clock_;
@@ -115,6 +120,8 @@ class App {
   // Shutdown asked by the flight computer (two STATE messages in a row).
   int shutdownAsked_ = 0;
   bool powerOff_ = false;
+  // Recording for the calibration (VIO_CALIB): pictures and both IMUs, no VIO.
+  bool calib_ = false;
 
   // VIO bookkeeping
   int64_t runStartNs_ = 0;

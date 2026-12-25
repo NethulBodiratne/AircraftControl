@@ -23,7 +23,7 @@ bool RunwayTask::start(const std::vector<float>& rays, int w, int h, const float
     map_.reset(new RunwayMap());
     watch_.reset(new RunwayWatch(*map_));
   }
-  if (!map_->setCamera(rays.data(), w, h, cfg_.runwayMaxDownDeg * 0.0174533f)) return false;
+  if (!map_->setCamera(rays.data(), w, h, cfg_.noseDownDeg * 0.0174533f)) return false;
   RunwayWatch::Rates hz;
   hz.far = cfg_.runwayHzFar;
   hz.mid = cfg_.runwayHzMid;

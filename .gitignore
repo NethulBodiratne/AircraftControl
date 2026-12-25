@@ -10,3 +10,7 @@ __pycache__/
 ground/logs/
 ground/media/
 ground/settings.json
+
+# Basalt sources and Pi builds
+pi/vio/ext/
+pi/vio/build*/

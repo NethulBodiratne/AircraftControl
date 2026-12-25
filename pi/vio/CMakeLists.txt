@@ -15,7 +15,7 @@ set(CORE ${CMAKE_CURRENT_SOURCE_DIR}/../../firmware/AircraftControl/src)
 
 add_library(viocore STATIC
   src/app.cpp src/blade_mask.cpp src/camera.cpp src/config.cpp src/encoder.cpp src/live.cpp
-  src/recorder.cpp src/runway_map.cpp src/runway_outline.cpp src/runway_task.cpp src/runway_watch.cpp src/system.cpp src/uart.cpp src/backend_null.cpp src/backend_basalt.cpp
+  src/recorder.cpp src/runway_map.cpp src/runway_outline.cpp src/runway_task.cpp src/runway_watch.cpp src/session.cpp src/system.cpp src/uart.cpp src/backend_null.cpp src/backend_basalt.cpp
   ${CORE}/core/pilink.cpp)
 target_include_directories(viocore PUBLIC src ${CORE})
 target_compile_options(viocore PRIVATE -Wall -Wextra -Wno-unused-parameter)
@@ -30,22 +30,18 @@ if(WITH_LIBCAMERA)
 endif()
 
 if(WITH_BASALT)
-  # Basalt has no installed CMake package: build its core library from a
-  # source checkout (scripts/build-pi-image.sh does this in an arm64
-  # container on a PC; the Pi Zero's 512 MB is too little to compile it).
-  set(BASALT_DIR "" CACHE PATH "Basalt source checkout")
-  if(NOT BASALT_DIR)
-    message(FATAL_ERROR "WITH_BASALT needs -DBASALT_DIR=/path/to/basalt")
-  endif()
-  set(BASALT_BUILD_SHARED_LIB OFF CACHE BOOL "" FORCE)
-  # Only the float estimator is used: skipping the double templates halves
-  # Basalt's compile time and the program size.
-  set(BASALT_INSTANTIATIONS_FLOAT ON CACHE BOOL "" FORCE)
-  set(BASALT_INSTANTIATIONS_DOUBLE OFF CACHE BOOL "" FORCE)
-  add_subdirectory(${BASALT_DIR} basalt EXCLUDE_FROM_ALL)
+  # Basalt from pinned sources, only the parts used (basalt/). Get them with
+  # basalt/fetch.sh. For the Pi: scripts/build-pi.sh or the "pi-binary" job of
+  # the CI (the Pi Zero's 512 MB is too little to compile it).
+  add_subdirectory(basalt)
   target_link_libraries(viocore PUBLIC basalt)
   target_compile_definitions(viocore PUBLIC WITH_BASALT)
+  add_executable(replay tools/replay.cpp)       # a recording through the same code
+  target_link_libraries(replay viocore)
 endif()
+add_executable(synth tools/synth.cpp)           # recordings with a known answer
+target_compile_options(synth PRIVATE -O3 -ffast-math)
+target_link_libraries(synth Threads::Threads)
 
 add_executable(aircraft-vio src/main.cpp)
 target_link_libraries(aircraft-vio viocore)

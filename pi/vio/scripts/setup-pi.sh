@@ -44,20 +44,30 @@ mkdir -p /etc/systemd/journald.conf.d
 printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=16M\n' > /etc/systemd/journald.conf.d/aircraft.conf
 
 echo "== packages =="
-apt-get install -y --no-install-recommends libcamera0.* v4l-utils cpufrequtils >/dev/null || true
+apt-get install -y --no-install-recommends 'libcamera0.*' v4l-utils cpufrequtils \
+  libtbb12 libfmt9 libopencv-core406 libopencv-imgproc406 libopencv-features2d406 libopencv-calib3d406 >/dev/null || true
 
 echo "== aircraft-vio =="
 [ -f /etc/aircraft-vio.conf ] || install -m 644 "$(dirname "$0")/../config/aircraft-vio.conf" /etc/aircraft-vio.conf
-for b in build-arm64 build; do
-  if [ -x "$(dirname "$0")/../$b/aircraft-vio" ]; then
-    install -m 755 "$(dirname "$0")/../$b/aircraft-vio" /usr/local/bin/aircraft-vio
+for b in . build-arm64/pi build; do
+  d="$(dirname "$0")/../$b"
+  if [ -f "$d/aircraft-vio" ]; then
+    install -m 755 "$d/aircraft-vio" /usr/local/bin/aircraft-vio
+    [ -f "$d/calibrate" ] && install -m 755 "$d/calibrate" /usr/local/bin/aircraft-calibrate
+    [ -f "$d/replay" ] && install -m 755 "$d/replay" /usr/local/bin/aircraft-replay
     break
   fi
 done
-[ -x /usr/local/bin/aircraft-vio ] || echo "warning: aircraft-vio not built yet (scripts/build-pi.sh)"
+if [ ! -x /usr/local/bin/aircraft-vio ]; then
+  echo "warning: no aircraft-vio here (take the artifact pi-vio of the CI run, or scripts/build-pi.sh)"
+elif ldd /usr/local/bin/aircraft-vio | grep "not found"; then
+  echo "warning: the libraries above are missing: aircraft-vio will not start."
+  echo "  libcamera: this Pi has another version than the one it was built with; update"
+  echo "  (sudo apt full-upgrade) or build again."
+fi
 install -m 644 "$(dirname "$0")/../systemd/aircraft-vio.service" /etc/systemd/system/
-mkdir -p /home/pi/flights /home/pi/aircraft-vio
-chown -R pi:pi /home/pi/flights /home/pi/aircraft-vio 2>/dev/null || true
+mkdir -p /home/pi/flights /home/pi/aircraft-vio /home/pi/calibration
+chown -R pi:pi /home/pi/flights /home/pi/aircraft-vio /home/pi/calibration 2>/dev/null || true
 systemctl daemon-reload
 systemctl enable aircraft-vio.service
 echo "done: reboot to apply config.txt"

@@ -14,8 +14,10 @@ struct Config {
   // Camera
   int width = 376, height = 240;     // VIO image (ISP-scaled, greyscale)
   int fps = 20;
-  int sensorWidth = 1536, sensorHeight = 864;  // binned mode: short readout
-  float readoutMs = 10.0f;           // row 0 to last row, for the frame time
+  // The whole field of the wide lens (102 degrees across). The 1536 x 864 mode
+  // reads faster but only the middle two thirds of the sensor.
+  int sensorWidth = 2304, sensorHeight = 1296;
+  float readoutMs = 17.0f;           // row 0 to last row, for the frame time
   float lensPosition = 0.0f;         // dioptres: 0 = infinity (focus locked)
   bool hdr = false;
   // Flight video (H.264, hardware encoder). Costs about 0.2 W.
@@ -38,6 +40,13 @@ struct Config {
   std::string recordDir = "/home/pi/flights";
   // VIO (Basalt)
   std::string calib = "/home/pi/aircraft-vio/calib.json";
+  // The backup IMU's own calibration (same camera, other sensor). Without the
+  // file it is taken as mounted exactly like the main one.
+  std::string calibBackup = "/home/pi/aircraft-vio/calib-backup.json";
+  std::string calibDir = "/home/pi/calibration";  // recordings for the calibration (console: pi calib)
+  std::string basaltSet;             // single Basalt settings, "kfs=7,iterations=5" (backend_basalt.cpp)
+  bool vioDouble = false;            // double-precision estimator (only in builds with BASALT_DOUBLE)
+  bool realtime = true;              // false: never drop a picture (replay)
   std::string basaltConfig;          // optional Basalt JSON, overrides the built-in settings
   int lightGrid = 40;                // optical-flow grid: ~50 features at 376x240
   int mediumGrid = 28;               // ~100 features
@@ -65,7 +74,7 @@ struct Config {
   // in, more than 60 m from the edge / 60 to 20 m / closer.
   bool runway = true;
   float runwayHzFar = 2.0f, runwayHzMid = 4.0f, runwayHzNear = 8.0f;
-  float runwayMaxDownDeg = 26.0f;    // further below the nose the fuselage is in the way
+  float noseDownDeg = 26.0f;    // further below the nose the fuselage is in the way
   float tailEdgeM = 0.65f;           // main wheels to the runway's edge at the start (flight computer: tail_edge_m)
   float camHeightM = 0.25f;          // camera above the ground, standing
   // Blade mask and exposure

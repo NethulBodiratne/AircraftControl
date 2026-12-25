@@ -1117,13 +1117,25 @@ static void testPiLink() {
 
   State st;
   memset(&st, 0, sizeof(st));
+  st.roll_rad = -0.5f; st.pitch_rad = 0.2f; st.vel[0] = 12.34f; st.vel[1] = -7.5f; st.vel[2] = 0.31f; st.vel_sd = 1.5f;
+  st.gyro_bias[0] = 0.0123f; st.gyro_bias[2] = -0.031f; st.moving = 1; st.imu = 1;
   st.t_us = 7; st.phase = 5; st.vio_req = VIO_RUN; st.armed = 1; st.agl_m = -1.0f; st.heading_ref_rad = 0.5f; st.yaw_rad = 0.6f;
   n = encodeState(st, buf, sizeof(buf));
   got = false;
   for (size_t i = 0; i < n; ++i) got = ps.feed(buf[i]);
   State sd;
   CHECK(got && decodeState(ps.payload(), ps.length(), &sd));
+  CHECK(n == 6u + 4 + 6 + 20 + 18 + 2);
   CHECK(sd.vio_req == VIO_RUN && sd.phase == 5 && sd.agl_m == -1.0f && sd.heading_ref_rad == 0.5f && sd.yaw_rad == 0.6f);
+
+  CHECK_NEAR(sd.roll_rad, -0.5f, 1e-4f);
+  CHECK_NEAR(sd.pitch_rad, 0.2f, 1e-4f);
+  CHECK_NEAR(sd.vel[0], 12.34f, 0.006f);
+  CHECK_NEAR(sd.vel[1], -7.5f, 0.006f);
+  CHECK_NEAR(sd.vel_sd, 1.5f, 0.006f);
+  CHECK_NEAR(sd.gyro_bias[0], 0.0123f, 1e-5f);
+  CHECK_NEAR(sd.gyro_bias[2], -0.031f, 1e-5f);
+  CHECK(sd.moving == 1 && sd.imu == 1);
 
   Health h = {55, -3, 600, 48, 2, 12, 1, 0, 1, 90, 125, 41};
   n = encodeHealth(h, buf, sizeof(buf));
@@ -2650,7 +2662,116 @@ static void testNoFly() {
   CHECK(inside == 0 && missed == 0 && worst > 4.0f);
 }
 
+// ---------------------------------------------------------------------------
+// Gyro zero: rest is accepted, slow steady turns are not.
+struct GyroBench {
+  fc::GyroCal cal;
+  uint32_t t = 1000;
+  unsigned seed = 7;
+  float noise(float sd) {  // sum of uniforms, close enough to a bell
+    float s = 0.0f;
+    for (int i = 0; i < 6; ++i) {
+      seed = seed * 1103515245u + 12345u;
+      s += static_cast<float>((seed >> 16) & 0x7fff) / 32767.0f - 0.5f;
+    }
+    return s * sd * 1.41f;
+  }
+  // Turning at w (rad/s, body) from the level, zero error b; true if a window passes within secs.
+  bool run(const float b[3], const float w[3], float secs, bool compass, float gyroNoise = 0.003f) {
+    float roll = 0.0f, pitch = 0.0f, yaw = 0.3f;
+    for (int i = 0; i < static_cast<int>(secs * 200.0f); ++i, t += 5) {
+      roll += w[0] * 0.005f; pitch += w[1] * 0.005f; yaw += w[2] * 0.005f;
+      const float g[3] = {w[0] + b[0] + noise(gyroNoise), w[1] + b[1] + noise(gyroNoise), w[2] + b[2] + noise(gyroNoise)};
+      float a[3];
+      staticAccel(roll * kRadToDeg, pitch * kRadToDeg, a);
+      for (float& x : a) x += noise(0.04f);
+      if (cal.add(t, g, a, wrapPi(yaw + noise(0.02f)), compass) == fc::GyroCal::REST) return true;
+    }
+    return false;
+  }
+};
+
+static void testGyroCal() {
+  printf("Gyro zero: rest passes, a slow steady turn does not\n");
+  const float none[3] = {0, 0, 0}, small[3] = {0.012f, -0.008f, 0.005f}, large[3] = {0.05f, -0.03f, 0.02f};
+  { GyroBench b; CHECK(b.run(small, none, 2.1f, true)); for (int i = 0; i < 3; ++i) CHECK_NEAR(b.cal.gyro()[i], small[i], 0.0006f); CHECK(b.cal.strict()); }
+  { GyroBench b; CHECK(b.run(small, none, 2.1f, false)); }          // no compass
+  { GyroBench b; CHECK(b.run(large, none, 2.1f, true)); }           // a poor part, compass says still
+  { GyroBench b; CHECK(!b.run(large, none, 2.1f, false)); CHECK(b.run(large, none, 2.1f, false)); CHECK_NEAR(b.cal.gyro()[0], 0.05f, 0.0006f); }  // no compass: a second look
+  // Turning steadily, slowly enough for the old limit (0.15 rad/s): 1 to 6 deg/s.
+  const float turns[4] = {1.0f, 2.0f, 3.0f, 6.0f};
+  for (float dps : turns) {
+    const float r = dps * kDegToRad;
+    const float wr[3] = {r, 0, 0}, wp[3] = {0, r, 0}, wy[3] = {0, 0, r};
+    { GyroBench b; CHECK(!b.run(small, wr, 6.0f, false)); }
+    { GyroBench b; CHECK(!b.run(small, wp, 6.0f, false)); }
+    if (dps > 1.5f) { GyroBench b; CHECK(!b.run(small, wy, 6.0f, true)); }  // about the vertical only a compass can tell
+  }
+  // A plane rocking in the wind: takes longer, still ends; the zero is close.
+  {
+    GyroBench b;
+    float t = 0.0f, done = 0.0f;
+    for (int i = 0; i < 200 * 60 && done == 0.0f; ++i, b.t += 5) {
+      t += 0.005f;
+      const float ph = 0.02f * sinf(2.0f * t) + 0.012f * sinf(0.9f * t + 1.0f), w = 0.04f * cosf(2.0f * t) + 0.0108f * cosf(0.9f * t + 1.0f);
+      const float g[3] = {small[0] + w, small[1], small[2]};
+      float a[3];
+      staticAccel(ph * kRadToDeg, 0.0f, a);
+      if (b.cal.add(b.t, g, a, 0.3f, true) == fc::GyroCal::REST) done = t;
+    }
+    CHECK(done > 0.0f && done < 45.0f);
+    CHECK_NEAR(b.cal.gyro()[0], small[0], 0.02f);
+    float bias[3] = {0.0f, 0.0f, 0.0f};
+    CHECK(!b.cal.strict() && !b.cal.refine(bias));  // good enough to start with, not to refine with
+  }
+  // Waiting on the ground: the zero follows a warming gyro, not a jump.
+  {
+    GyroBench b;
+    float bias[3] = {0.0f, 0.0f, 0.0f};
+    for (int k = 0; k < 6; ++k) if (b.run(small, none, 2.1f, true)) CHECK(b.cal.refine(bias));
+    CHECK_NEAR(bias[0], small[0], 0.001f);
+    CHECK(b.run(large, none, 2.1f, true) && !b.cal.refine(bias));
+  }
+  // The whole flight controller: carried round slowly it does not calibrate, put down it does.
+  Bench e;
+  e.s.gyro[2] = 0.05f;   // 3 deg/s about the vertical, no compass: needs a second look, and moves then
+  e.run(2.5f);
+  CHECK(e.fc.status().calibrated == 0);
+  e.s.gyro[2] = 0.01f;
+  e.run(6.0f);
+  CHECK(e.fc.status().calibrated == 1);
+}
+
+// What the Pi is told about the motion, for starting VIO again in the air.
+static void testMotionForPi() {
+  printf("STATE: attitude, speed and the gyro bias of the IMU in use\n");
+  Bench b;
+  b.s.gyro[0] = 0.02f;
+  b.run(3.0f);
+  pilink::State st;
+  b.fc.piState(&st);
+  CHECK(b.fc.status().calibrated == 1);
+  CHECK(st.moving == 0 && st.vel_sd == 0.0f);
+  CHECK_NEAR(st.gyro_bias[0], 0.02f, 0.002f);
+  // The backup takes over: the bias is the backup's own.
+  b.s.imu2_ok = 1;
+  for (int i = 0; i < 4000; ++i) {
+    b.s.imu2_new = 1;
+    for (int k = 0; k < 3; ++k) { b.s.gyro2[k] = b.s.gyro[k] + (k == 1 ? 0.03f : 0.0f); b.s.accel2[k] = b.s.accel[k]; }
+    b.run(0.005f);
+  }
+  b.s.imu_ok = b.s.imu_new = 0;
+  for (int i = 0; i < 40; ++i) { b.s.imu2_new = 1; b.run(0.005f); }
+  CHECK(b.fc.redundancy().imu_active == 2);
+  b.fc.piState(&st);
+  CHECK_NEAR(st.gyro_bias[0], 0.02f, 0.003f);
+  CHECK_NEAR(st.gyro_bias[1], 0.03f, 0.003f);
+  CHECK(st.imu == 1);
+}
+
 int main() {
+  testGyroCal();
+  testMotionForPi();
   testFlightPlan();
   testNoFly();
   testGlidePlan();

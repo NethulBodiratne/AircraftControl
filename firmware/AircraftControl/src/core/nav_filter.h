@@ -137,6 +137,7 @@ struct NavOutput {
   uint8_t vioStatus;  // pilink::VioStatus of the last frame
   uint32_t vioAgeMs;  // since the last accepted VIO update (0xFFFFFFFF = never)
   uint16_t rejects;   // VIO updates rejected by the consistency gate (total)
+  uint8_t relearns;   // times over 25 in a row were rejected and the link to VIO was learned anew (total)
   float cdAir;        // drag coefficient learned in flight (0 = not yet)
   float range;        // m, last radio range used (FTM, RSSI-implied or lower bound), 0 = none
   uint32_t rangeAgeMs;// since the last radio range used (0xFFFFFFFF = never)

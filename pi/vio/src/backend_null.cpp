@@ -8,8 +8,10 @@ namespace {
 class NullBackend : public VioBackend {
  public:
   const char* name() const override { return "none (recording only)"; }
-  bool start(int, std::string*) override { run_ = true; return true; }
-  void stop() override { run_ = false; }
+  bool start(int, int, std::string*) override { run_ = true; return true; }
+  void begin(const VioStart&) override { begun_ = true; }
+  bool begun() const override { return begun_; }
+  void stop() override { run_ = begun_ = false; }
   bool running() const override { return run_; }
   void imu(int64_t, const float*, const float*) override {}
   void frame(int64_t, const uint8_t*, int, int, int) override {}
@@ -17,7 +19,7 @@ class NullBackend : public VioBackend {
   int lastFeatures() const override { return 0; }
 
  private:
-  bool run_ = false;
+  bool run_ = false, begun_ = false;
 };
 }  // namespace
 

@@ -33,7 +33,7 @@ what is built and how to use it.
 | Flight controller glue | `core/flight_controller.cpp` (`runNav`, `piState`) | Decides when the Pi runs, uses VIO height when the barometers cannot, arming checks. |
 | Firmware UART | `app.cpp` (`piService`) | Pi on GPIO17 (TX) / GPIO18 (RX); on the Nano A0 / D0. 460800 baud. |
 | Pi program | `pi/vio` | C++17: libcamera capture, blade mask, exposure, Basalt, clock sync, recorder, H.264 video, power control. |
-| Simulation | `sim/vio_sim.py`, `sim/sil.py --vio` | A simulated Pi with realistic VIO errors in the JSBSim runs; 8 regression scenarios. |
+| Simulation | `sim/vio_sim.py`, `sim/sil.py --vio` | A simulated Pi with realistic VIO errors in the JSBSim runs, with an IMU failure among the regression scenarios. `sil.py --truth FILE` writes the true motion and both IMUs, from which `pi/vio/tools/synth.cpp` draws pictures for the real VIO. |
 
 ## Low power
 
@@ -49,12 +49,14 @@ works hard while the plane is armed:
 
 Everything else that saves power:
 
-* **Light Basalt by default** (`vio_quality 2` = auto): about 50 features,
-  a 3-frame window. Medium (about 100 features) only switches in while
-  fewer than 2 × `vio_min_features` are tracked, and back to light above
-  4 × (`vio_quality 0` forces light always).
-* **Small image**: the ISP scales the binned sensor mode down to 376 × 240
-  greyscale; the CPU never touches a full-size frame. The flight video goes
+* **Light Basalt** (`vio_quality 0`, the default): one point per 40 × 40
+  pixels, 30–40 in use, 5 key frames, 3 iterations. Medium (about 60 in use, 7
+  key frames, 5 iterations) takes 1.7 times the CPU time and was not more
+  accurate in the tests below. `vio_quality 2` switches to medium while few
+  points are tracked. A board with stored settings keeps its old value: `set
+  vio_quality 0`, `save`.
+* **Small image**: the ISP scales the sensor's 2304 × 1296 mode (the whole
+  field of the lens) down to 376 × 240 greyscale; the CPU never touches a full-size frame. The flight video goes
   to the hardware H.264 encoder; the CPU only copies it.
 * **CPU clock caps** (`standby_max_mhz`, `run_max_mhz`) with an on-demand
   governor: the clock drops between frames. Lower `run_max_mhz` in phase 4
@@ -69,7 +71,8 @@ Everything else that saves power:
   VIO image in one pass and skips rows with no blade, and the recorder
   writes the IMU in 4 KB batches.
 * **Single-precision Basalt** (Basalt's own default): the Cortex-A53 does
-  four floats per NEON instruction against two doubles.
+  four floats per NEON instruction against two doubles. As accurate as double,
+  once Basalt's starting weight is lowered ("Our Basalt" below).
 * **Heat**: at 75 °C (`thermal_step_c`) VIO drops to light and the camera
   to 15 fps, before the Pi's firmware throttles at 80 °C; the ground station
   shows "Pi hot". Under-voltage is reported the same way. Fit a small
@@ -104,7 +107,7 @@ minutes of a 15-minute flight.
 | Name | Default | Meaning |
 |---|---|---|
 | `vio_enable` | 1 | 0 off (camera never on), 1 use when available, 2 required to arm |
-| `vio_quality` | 2 | 0 light (least power), 1 medium, 2 auto |
+| `vio_quality` | 0 | 0 light (least power), 1 medium, 2 auto |
 | `vio_min_features` | 15 | frames with fewer tracked features are not used |
 | `vio_timeout_ms` | 500 | no usable VIO for this long = VIO lost (dead reckoning on air speed and the wind estimate) |
 | `vio_max_pos_sd_m` | 30 | position uncertainty above this = position lost |
@@ -138,6 +141,7 @@ pi/vio/
   src/blade_mask.cpp   propeller blades (the camera looks through the prop) → background
   src/exposure.h       short exposures (≤ 2 ms), metered on the ground, not the sky
   src/clock_sync.h     flight-computer time → Pi time from the IMU frames (minimum one-way delay, 2 s window)
+  src/session.cpp      starts VIO: at the first movement, and again in the air
   src/backend_basalt.cpp   Basalt light/medium; backend_null.cpp when built without Basalt
   src/runway_map.cpp   the ground seen from the camera, laid out from above
   src/runway_outline.cpp   the runway's outline in that map, and fitting it to a picture
@@ -149,9 +153,14 @@ pi/vio/
   src/system.cpp       CPU %, temperature, clock, throttle flags; clock cap; Wi-Fi rfkill
   config/aircraft-vio.conf   every setting with its default
   scripts/setup-pi.sh  low-power OS set-up + service install
+  basalt/              Basalt from pinned sources: fetch.sh, plane.patch, CMakeLists.txt
+  tools/calibrate.cpp  camera and IMU calibration; make_grid.py prints its grid (docs/vio-calibration.md)
+  tools/synth.cpp      draws recordings whose right answer is known
+  tools/replay.cpp     runs a recording through the plane's own VIO code
   scripts/build-pi.sh  build for the Pi in an arm64 container on a PC (Basalt is too big to compile on 512 MB)
   systemd/aircraft-vio.service
-  tests/test_pi.cpp    clock sync, blade mask, exposure, frames, config, recorder, runway recognition on a made-up flight, link over a pty, live video packets (UDP, TCP)
+  tests/replay.sh      calibration, a flight and restarts in the air on drawn pictures
+  tests/test_pi.cpp    clock sync, starting in the air, blade mask, exposure, frames, config, recorder, runway recognition on a made-up flight, link over a pty, live video packets (UDP, TCP)
 ```
 
 Build and test on a PC (no Basalt, camera code compiled):
@@ -160,11 +169,23 @@ Build and test on a PC (no Basalt, camera code compiled):
 cmake -S pi/vio -B pi/vio/build && cmake --build pi/vio/build -j && ctest --test-dir pi/vio/build
 ```
 
-For the Pi: `sh pi/vio/scripts/build-pi.sh` on a PC with Docker, copy the
-`pi/vio` folder to the Pi, then `sudo sh pi/vio/scripts/setup-pi.sh` and
-reboot. Put the camera-IMU calibration at `/home/pi/aircraft-vio/calib.json`
-(phase 3). Without it the program still records but VIO does not start. Logs:
-`journalctl -u aircraft-vio`.
+With Basalt (about 5 minutes on 4 cores):
+
+```bash
+sudo apt install ninja-build libcamera-dev libeigen3-dev libtbb-dev libfmt-dev nlohmann-json3-dev libopencv-dev
+sh pi/vio/basalt/fetch.sh
+cmake -S pi/vio -B pi/vio/build -G Ninja -DWITH_BASALT=ON -DBASALT_TOOLS=ON && cmake --build pi/vio/build
+```
+
+For the Pi: every push builds it on an ARM machine. On GitHub open the run
+(Actions → CI), download the artifact `pi-vio`, unpack it on the Pi, then
+`sudo sh scripts/setup-pi.sh` in that folder and reboot. (Or build it yourself:
+`sh pi/vio/scripts/build-pi.sh` on a PC with Docker gives the same folder.) It is
+made for Raspberry Pi OS **Bookworm, 64-bit**.
+
+Then calibrate: [vio-calibration.md](vio-calibration.md). Without
+`/home/pi/aircraft-vio/calib.json` the program still records but VIO does not
+start. Logs: `journalctl -u aircraft-vio`.
 
 ### Ready before the take-off
 
@@ -172,9 +193,9 @@ The plane does not take off before the Pi is ready
 ([takeoff-landing.md](takeoff-landing.md), "Waiting until everything is
 ready"). "Ready" is a bit in `HEALTH.mode` (32): VIO started with its
 calibration, clocks synchronised, half a second of camera frames fed, the
-exposure steady. It does **not** mean tracking, which is expected to need the
-motion of the take-off roll. Bit 128 says why it will never be ready: no
-camera or no calibration. The recording starts when the plane arms, not
+exposure steady. It does **not** mean tracking, which starts with the first
+movement of the take-off roll. Bit 128 says why it will never be ready: no
+camera, no calibration, or one made for other camera settings. The recording starts when the plane arms, not
 during the wait.
 
 ### Power off without hurting the card
@@ -190,21 +211,98 @@ On the bench with its own supply, set `poweroff_cmd` empty. The logic is
 
 Check on the bench (not measured yet): the Pi's 5 V rail falls to about 0 V
 when it is switched off; the time from power-on to ready; that 8 s is enough
-to halt; and that VIO still starts well after standing still for a minute.
+to halt.
 
 ### How the Pi decides what to do
 
 * `STATE` with `vio_req RUN` (from arming): CPU cap up, optionally Wi-Fi off,
-  camera on, recording on, Basalt started; `VIO` frames with status `INIT`
-  until Basalt initialises (it needs the motion of the take-off roll).
+  camera on, recording on, points tracked; `VIO` frames with status `INIT`
+  until the plane moves, which starts the estimator ("Starting", below).
+* `vio_req 4` (console `pi calib`, only while disarmed): records pictures and both
+  IMUs for the calibration, without VIO.
 * `vio_req STANDBY`/`OFF` (disarmed): everything stops, files are flushed
   (`sync`), the CPU cap goes back down.
 * `reset_seq` changes, or the flight controller switches light ↔ medium:
   Basalt restarts and the `reset_seq` it reports goes up (a new VIO frame;
   the navigation filter re-learns the heading offset and keeps its position).
-* No output for 1.5 s while frames go in, or a speed above 80 m/s: VIO is
+  The flight controller asks for it when it has had to reject over 25 VIO
+  results in a row twice within 20 s.
+* The IMU samples come from the other IMU, no output for 1.5 s while frames go
+  in, a speed above 80 m/s, or an estimate that leans over 20° away from the
+  flight computer's attitude (or is over 8 m/s off its speed) for 0.6 s: VIO is
   reported `LOST` and restarted the same way.
 * No `STATE` for 10 s while running: the Pi stops on its own.
+
+## Starting, and starting again in the air
+
+`src/session.cpp`. Basalt by itself always starts as if the plane stood still.
+In the air that is a start at 0 m/s in a plane that does 12, and in straight
+flight one camera and an IMU cannot find the true speed. So the estimator is
+always handed what is known:
+
+| When | Started with |
+|---|---|
+| Standing on the runway | nothing yet: points are tracked, but an estimator that only has the IMU wanders off. At the first movement it starts, at speed zero, with the tilt and the gyro's zero averaged while standing |
+| The main IMU fails | the last estimate from before the fault, carried on to now with the IMU readings (up to 0.25 s of frozen ones bridged), its speed averaged with the flight computer's; the backup IMU's own calibration, and its gyro zero from the flight computer |
+| Tracking lost, estimate wrong, light ↔ medium | the same, on the same IMU |
+| The Pi program crashed or its power failed | the flight computer's attitude, speed and gyro zero (in `STATE`) |
+
+Measured on drawn flights (`tools/replay.cpp`), speed against the true one after a
+restart at 12–14 m/s:
+
+| | after 0.3 s | 2 s | 10 s |
+|---|---|---|---|
+| Main IMU lost, before | 0 % | 5 % | 6 % |
+| Main IMU lost, now | 101 % | 102 % | 103 % |
+| Program started anew, now | 99 % | 99 % | 100 % |
+
+## Our Basalt
+
+Built from pinned commits (`basalt/fetch.sh`) for the Pi's CPU
+(`-mcpu=cortex-a53`; Basalt's own build compiles for the building machine), only
+the parts used, against the distribution's libraries. `basalt/plane.patch` changes:
+
+* **A start from a known motion** (above): speed and tilt get a weight too.
+* **The two starting weights for the IMU's zeros were swapped** (gyro and
+  accelerometer).
+* **The height above the ground steadies the scale.** Points on the ground lie as
+  far below the camera as the barometer (or the rangefinder) says; that
+  gives metres where the camera alone only has ratios. Assumes roughly level
+  ground. Without a height the rest works as before.
+* The weakest corners taken are above the picture's noise; an end mark in the IMU
+  queue ends the thread instead of crashing it.
+
+Around it, in `backend_basalt.cpp`: the first position's weight is 10⁴, not 10⁸
+(in single precision 10⁸ drowns the rest); points on the plane's own nose
+(`nose_down_deg`) are left out; the rolling shutter is taken out with the gyro;
+the camera's clock offset from the calibration is applied; a restart can no
+longer hang (it could wait for ever for a thread whose end mark had been thrown
+away, and the program with it).
+
+## How accurate
+
+Three simulated circuits of 860–1480 m at 8 and 20 m (one calm, two with wind and
+turbulence), pictures drawn with a rolling shutter, noise and the nose in view, an
+accelerometer calibrated to 0.03 m/s², a barometer 0.5 m off and wandering:
+
+| | Error at the end, % of the way | Speed error (rms) | CPU time per picture (PC) |
+|---|---|---|---|
+| **Light, with height (what flies)** | **2.3 %** | **1.0 m/s** | 3.8 ms |
+| Medium, with height | 4.4 % | 1.4 m/s | 6.5 ms |
+| Light, no height | 18 % | 3.1 m/s | 3.8 ms |
+| Medium, no height | 12 % | 2.2 m/s | 6.7 ms |
+| Light as it was before (no known start, no height, accelerometer not calibrated) | over 1000 %: useless | over 100 m/s | 3.7 ms |
+
+So: with one camera the height, a calibrated accelerometer and a proper start
+matter far more than Basalt's settings, and medium buys nothing. Most of the
+speed error with a height is the barometer's own (0.5 m at 8 m is 6 %), and the
+navigation filter estimates that scale as well. Sensor mode (whole field or the
+middle), double precision, more key frames or more iterations made no difference
+beyond the spread between flights.
+
+**These are drawn pictures**: simple grass, no propeller, no motion blur, no
+vibration beyond noise. Replay the first real flights before trusting the numbers,
+and set the noise figures in `calib.json` from them.
 
 ## Runway recognition
 
@@ -292,8 +390,9 @@ live video ([ground-station.md](ground-station.md)).
 
 * **Runway recognition on the Pi**: time per picture, and replays of recorded
   flights (above).
-* **Hardware**: the Basalt backend compiles against Basalt's headers but has
-  not run on the Pi; the blade-mask thresholds, exposure limits and clock
+* **Hardware**: Basalt runs on PCs and on GitHub's ARM machines, with the code
+  built for the Pi's CPU, but has not run on a Pi with a camera. Its CPU load
+  there, the sensor mode, `nose_down_deg`, the blade-mask thresholds, exposure limits and clock
   caps need tuning on the real aircraft (phases 1–4 of the plan).
 * **Covariance**: Basalt's own uncertainty is not read (it costs CPU); the
   Pi reports a drift model (0.3 m + 2 % of the path) as `pos_sd`.

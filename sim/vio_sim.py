@@ -14,6 +14,7 @@ It does not model the camera; it models what a working VIO delivers.
 Failures (sil.py --fail NAME@T):
   vio@T     tracking lost at T for --vio-outage seconds, then VIO restarts
             (new frame, new origin)
+  imu@T     (with a backup IMU) a gap of 0.3 s, then VIO goes on with the backup
   pi@T      the Pi stops answering (power, crash)
 """
 import math
@@ -51,6 +52,7 @@ class SimPi:
         self.next_health = 0.0
         self.lost_until = -1.0
         self.vio_fail_done = False
+        self.imu_fail_done = False
         self.last_fix = -1e9
         self.frames = 0
         self.runway_psi = 0.0
@@ -117,6 +119,15 @@ class SimPi:
             self.vio_fail_done = True
             self.lost_until = t + self.outage
             self.status = ST_LOST
+        # The main IMU fails (imu@T): the Pi starts VIO again on the backup's
+        # samples, at the speed it flies (pi/vio/src/session.h): a gap of about
+        # 0.3 s, a new frame and a scale of its own.
+        if not self.imu_fail_done and failures.get("imu", 1e9) <= t and failures.get("imu2", 1e9) > t:
+            self.imu_fail_done = True
+            if self.status in (ST_OK, ST_DEGRADED):
+                self.lost_until = t + 0.3
+                self.status = ST_LOST
+                self.s0 *= 1.0 + self.rng.gauss(0.0, 0.05)
         if self.status == ST_LOST and t >= self.lost_until:
             self.seq = (self.seq + 1) & 0xFF
             self.origin = (n, e, h)

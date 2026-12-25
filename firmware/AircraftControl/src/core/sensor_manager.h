@@ -83,6 +83,9 @@ class SensorManager {
   float heading() const { return magHdg_; }
 
   const RedundancyStatus& status() const { return st_; }
+  // Gyro of the backup IMU minus the main one's, learned while both work; it
+  // is taken off the backup's readings when they are used.
+  float gyroOffset(int i) const { return gyroRel_[i]; }
   uint32_t faultBits() const;
 
   // Pending events, as EV_ codes; returns 0 when there are none.

@@ -74,7 +74,7 @@ int16_t pack(float v, float lsb, bool* sat) {
 }
 
 const size_t kImuLen = 4 + 12 + 1;
-const size_t kStateLen = 4 + 6 + 20;
+const size_t kStateLen = 4 + 6 + 20 + 18 + 2;
 const size_t kVioLen = 4 + 12 + 12 + 4 + 4 + 4 + 2 + 1 + 1;
 const size_t kFixLen = 4 + 12 + 4 + 4 + 1;
 const size_t kRunwayLen = 16;
@@ -127,6 +127,14 @@ size_t encodeState(const State& m, uint8_t* buf, size_t cap) {
   w.f32(m.agl_m);
   w.f32(m.throttle);
   w.f32(m.yaw_rad);
+  bool sat = false;
+  w.i16(pack(m.roll_rad, 1e-4f, &sat));
+  w.i16(pack(m.pitch_rad, 1e-4f, &sat));
+  for (int i = 0; i < 3; ++i) w.i16(pack(m.vel[i], 0.01f, &sat));
+  w.i16(pack(m.vel_sd, 0.01f, &sat));
+  for (int i = 0; i < 3; ++i) w.i16(pack(m.gyro_bias[i], 1e-5f, &sat));
+  w.u8(m.moving);
+  w.u8(m.imu);
   return w.finish(MSG_STATE);
 }
 
@@ -145,6 +153,13 @@ bool decodeState(const uint8_t* p, size_t n, State* m) {
   m->agl_m = r.f32();
   m->throttle = r.f32();
   m->yaw_rad = r.f32();
+  m->roll_rad = r.i16() * 1e-4f;
+  m->pitch_rad = r.i16() * 1e-4f;
+  for (int i = 0; i < 3; ++i) m->vel[i] = r.i16() * 0.01f;
+  m->vel_sd = r.i16() * 0.01f;
+  for (int i = 0; i < 3; ++i) m->gyro_bias[i] = r.i16() * 1e-5f;
+  m->moving = r.u8();
+  m->imu = r.u8();
   return true;
 }
 

@@ -146,7 +146,11 @@ SCENARIOS = [
      # (32 seeds since 40 MHz was parked, Dec 19: at 20 MHz three sets of 16
      # gave medians of 26, 30 and 10 m, and CI's set 37-40 m; 48 flights
      # pooled: 24 m at 20 MHz, 14.5 m at 40 MHz.)
-     {"seeds": 32, "radial_median": 40.0, "radial_worst": 150.0}),
+     # (Dec 25: the worst of 32 is a coin toss too. 64 other seeds, before and
+     # after the gyro calibration changed: median 10 and 10 m, one in ten over
+     # 44 and 50 m, worst 163 and 174 m. Judged by "one in ten" now; the worst
+     # only catches a plane that does not come back.)
+     {"seeds": 32, "radial_median": 40.0, "radial_p90": 100.0, "radial_worst": 250.0}),
     # The ground station's frames stop during a random-pilot segment (the
     # laptop dies, not the radio): the same climb-and-home step.
     ("radio_rc_lost_random_pilot", "--mission orbit --radio --no-pitot --rssi-p0 -30 --arm-at 30 "
@@ -207,6 +211,8 @@ READY_SCENARIOS = [
      {"event": "return accepted", "home_within": 40.0}),
     ("return_from_orbit", "--mission orbit --radio --vio --no-pitot --rssi-p0 -30 --arm-at 30 --duration 330 "
      "--set orbit_time_s=300 --set max_flight_s=900 --return-at 100", {"event": "return accepted", "home_within": 40.0}),
+    # The main IMU fails with the camera navigation on: VIO goes on with the backup.
+    ("imu_fails_in_flight_vio", "--mission circuit --vio --fail imu@35 --wind 3 --wind-dir 60", {}),
 ]
 
 
@@ -357,6 +363,9 @@ def main():
         summary = f"{len(runs)} seeds, home error median {med:.0f} m, worst {worst:.0f} m"
         if "radial_median" in c and med > c["radial_median"]:
             problems.append(f"distance-from-home error median {med:.0f} m > {c['radial_median']}")
+        p90 = ex[min(len(ex) - 1, int(0.9 * len(ex)))]
+        if "radial_p90" in c and p90 > c["radial_p90"]:
+            problems.append(f"distance-from-home error: one in ten over {p90:.0f} m > {c['radial_p90']}")
         if "radial_worst" in c and worst > c["radial_worst"]:
             problems.append(f"distance-from-home error worst {worst:.0f} m > {c['radial_worst']}")
         if "unfinished" in c:

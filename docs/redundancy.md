@@ -29,7 +29,9 @@ finite numbers, physically possible values (< 2000 °/s, < 16 g), and a
 is clearly alive). A hard fault switches to the other IMU at once. While both
 work, the backup's small offset from the main one is learned (5 s time
 constant), so the switch causes no jump. In flight the switch is **latched**:
-the plane does not flip back to a main IMU that came back. Without a backup,
+the plane does not flip back to a main IMU that came back. The camera navigation
+is told and starts again on the backup's readings at once, at the speed it was
+flying ([vio.md](vio.md), "Starting, and starting again in the air"). Without a backup,
 an IMU failure still ends in the motor-off glide (`GLIDEFS`).
 
 If both IMUs keep working but **disagree** (gyro difference > 14 °/s for

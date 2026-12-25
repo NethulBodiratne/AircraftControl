@@ -548,6 +548,7 @@ void NavFilter::processVio(const pilink::Vio& v, const NavInputs& in) {
       // VIO and the filter disagree for over a second: trust neither the
       // heading link nor the speeds; let the next frames re-learn them.
       consecRejects_ = 0;
+      ++out_.relearns;
       aInit_ = false;
       P_[VA][VA] += sqf(2.0f);
       P_[WN][WN] += sqf(3.0f);

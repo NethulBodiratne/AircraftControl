@@ -16,6 +16,7 @@
 #include "fc_types.h"
 #include "flight_plan.h"
 #include "no_fly.h"
+#include "gyro_cal.h"
 #include "glide_plan.h"
 #include "inflight_cal.h"
 #include "mixer.h"
@@ -248,6 +249,9 @@ class FlightController {
   void updateHealth(const FcSensorFrame& s);
   void updateEstimates(const FcSensorFrame& s, float dt);
   void runCalibration(const FcSensorFrame& s);
+  GyroCal::Result stillWindow(const FcSensorFrame& s);
+  void followGyroZero(const FcSensorFrame& s);
+  float smgrGyroOffset(int i) const;
   void runStateMachine(const FcSensorFrame& s, float dt);
   void runSafetyChecks(const FcSensorFrame& s);
   void handleDisarmed(const FcSensorFrame& s, float dt);
@@ -448,9 +452,8 @@ class FlightController {
   // --- calibration ---
   bool calibrated_;
   bool calibRequested_;
-  uint32_t calibStartMs_;
-  uint16_t calibCount_;
-  float calibGyro_[3], calibAccel_[3];
+  bool calibMoved_;     // "moved during calibration" has been said
+  GyroCal gyroCal_;
   float calibPressure_;
   uint16_t calibPressureCount_;
   float gyroBias_[3];
@@ -527,7 +530,9 @@ class FlightController {
   bool piWasAlive_ = false;
   bool piWasUv_ = false;
   bool piWasHot_ = false;
-  uint8_t vioResetSeq_ = 0;
+  uint8_t vioResetSeq_ = 0;   // counts up: the Pi starts VIO again
+  uint8_t relearnsPrev_ = 0;
+  uint32_t relearnMs_ = 0, vioResetMs_ = 0;
   bool vioMedium_ = false;    // auto quality: medium settings in use
   bool noBaroVioAlt_ = false; // flying on VIO height (no barometer)
 #if FC_NAV

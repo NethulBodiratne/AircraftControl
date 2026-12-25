@@ -27,36 +27,32 @@ bool Recorder::start(const std::string& baseDir, bool frames, std::string* err) 
   stop();
   dir_ = baseDir + "/" + timestampDir();
   frames_ = frames;
-  if (!mkdirs(dir_ + "/mav0/imu0") || !mkdirs(dir_ + "/mav0/cam0/data")) {
+  if (!mkdirs(dir_ + "/mav0/imu0") || !mkdirs(dir_ + "/mav0/imu1") || !mkdirs(dir_ + "/mav0/cam0/data")) {
     if (err) *err = "cannot create " + dir_ + ": " + std::strerror(errno);
     return false;
   }
   quit_ = false;
   framesDropped_ = 0;
+  imuSeen_[0] = imuSeen_[1] = false;
+  imuBatch_[0].clear();
+  imuBatch_[1].clear();
   for (bool& b : slotBusy_) b = false;
   fq_.clear();
+  // The headings first, before the writer runs: pictures overtake other lines.
+  auto head = [this](const char* name, const char* text) {
+    if (FILE* f = file(name)) std::fputs(text, f);
+  };
+  head("mav0/cam0/data.csv", "#timestamp [ns],filename\n");
+  head("vio.csv", "t_ns,nano_us,status,features,px,py,pz,vx,vy,vz,yaw,reset_seq\n");
+  head("state.csv", "t_ns,phase,vio_req,armed,airborne,quality,altitude,agl,throttle\n");
   running_ = true;
   thread_ = std::thread(&Recorder::worker, this);
-  post([this] {
-    std::fputs("#timestamp [ns],w_RS_S_x [rad s^-1],w_RS_S_y [rad s^-1],w_RS_S_z [rad s^-1],"
-               "a_RS_S_x [m s^-2],a_RS_S_y [m s^-2],a_RS_S_z [m s^-2]\n", file("mav0/imu0/data.csv"));
-    std::fputs("#timestamp [ns],filename\n", file("mav0/cam0/data.csv"));
-    std::fputs("t_ns,nano_us,status,features,px,py,pz,vx,vy,vz,yaw,reset_seq\n", file("vio.csv"));
-    std::fputs("t_ns,phase,vio_req,armed,airborne,quality,altitude,agl,throttle\n", file("state.csv"));
-  }, 0);
   return true;
 }
 
 void Recorder::stop() {
   if (!running_) return;
-  if (!imuBatch_.empty()) {
-    std::string s;
-    s.swap(imuBatch_);
-    const size_t n = s.size();
-    post([this, s = std::move(s)] {
-      if (FILE* f = file("mav0/imu0/data.csv")) std::fwrite(s.data(), 1, s.size(), f);
-    }, n);
-  }
+  for (int k = 0; k < 2; ++k) flushImu(k);
   {
     std::lock_guard<std::mutex> l(m_);
     quit_ = true;
@@ -135,19 +131,29 @@ void Recorder::writeFrame(const FrameJob& j) {
   if (FILE* d = file("mav0/cam0/data.csv")) std::fprintf(d, "%" PRId64 ",%s\n", j.tNs, name);
 }
 
-void Recorder::imu(int64_t tNs, const float g[3], const float a[3]) {
+void Recorder::flushImu(int id) {
+  if (imuBatch_[id].empty()) return;
+  std::string s;
+  s.swap(imuBatch_[id]);
+  imuBatch_[id].reserve(4352);
+  const size_t n = s.size();
+  post([this, id, s = std::move(s)] {
+    if (FILE* f = file(id ? "mav0/imu1/data.csv" : "mav0/imu0/data.csv")) std::fwrite(s.data(), 1, s.size(), f);
+  }, n);
+}
+
+void Recorder::imu(int64_t tNs, int id, const float g[3], const float a[3]) {
+  id = id ? 1 : 0;
+  if (!imuSeen_[id]) {
+    imuSeen_[id] = true;
+    imuBatch_[id] = "#timestamp [ns],w_RS_S_x [rad s^-1],w_RS_S_y [rad s^-1],w_RS_S_z [rad s^-1],"
+                    "a_RS_S_x [m s^-2],a_RS_S_y [m s^-2],a_RS_S_z [m s^-2]\n";
+  }
   char buf[160];
   std::snprintf(buf, sizeof(buf), "%" PRId64 ",%.6f,%.6f,%.6f,%.5f,%.5f,%.5f\n", tNs, g[0], g[1], g[2], a[0], a[1],
                 a[2]);
-  imuBatch_ += buf;
-  if (imuBatch_.size() < 4096) return;
-  std::string s;
-  s.swap(imuBatch_);
-  imuBatch_.reserve(4352);
-  const size_t n = s.size();
-  post([this, s = std::move(s)] {
-    if (FILE* f = file("mav0/imu0/data.csv")) std::fwrite(s.data(), 1, s.size(), f);
-  }, n);
+  imuBatch_[id] += buf;
+  if (imuBatch_[id].size() >= 4096) flushImu(id);
 }
 
 void Recorder::frame(int64_t tNs, const uint8_t* img, int w, int h, int stride) {

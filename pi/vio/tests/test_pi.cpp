@@ -28,6 +28,7 @@
 #include "core/fc_types.h"
 #include "recorder.h"
 #include "runway_task.h"
+#include "session.h"
 #include "pool.h"
 #include "system.h"
 
@@ -223,7 +224,7 @@ static void testRecorder() {
   std::string err;
   CHECK(r.start(base, true, &err));
   const float g[3] = {0.1f, 0.2f, 0.3f}, a[3] = {0, 0, -9.81f};
-  for (int i = 0; i < 100; ++i) r.imu(1000000LL * i, g, a);
+  for (int i = 0; i < 100; ++i) { r.imu(1000000LL * i, 0, g, a); r.imu(1000000LL * i, 1, a, g); }
   std::vector<uint8_t> img(16 * 8, 77);
   r.frame(123456789, img.data(), 16, 8, 16);
   r.line("vio.csv", "1,2,3\n");
@@ -376,6 +377,8 @@ static void testLink() {
   const std::string haltMark = "/tmp/test_pi_halt";
   unlink(haltMark.c_str());
   cfg.poweroffCmd = "touch " + haltMark;
+  cfg.calibDir = "/tmp/test_pi_calib";
+  if (std::system("rm -rf /tmp/test_pi_calib") != 0) {}
   App app(cfg);
   std::string err;
   CHECK(app.open(&err));
@@ -457,6 +460,8 @@ static void testLink() {
   // Readiness: without frames it is a fault, not "ready"; with frames fed
   // and the clock synchronised it turns ready (not armed: the wait).
   st.vio_req = pilink::VIO_RUN;
+  uint8_t imuId = 0;
+  bool bothImus = false;
   auto imuFor = [&](int n) {
     for (int i = 0; i < n; ++i) {
       const uint32_t nanoUs = nanoStart + static_cast<uint32_t>((monotonicNs() - t0) / 1000);
@@ -467,7 +472,11 @@ static void testLink() {
       pilink::ImuSample im;
       std::memset(&im, 0, sizeof(im));
       im.t_us = nanoUs;
+      im.imu_id = imuId;
+      im.accel[2] = -9.81f;
       if (write(master, frame, pilink::encodeImu(im, frame, sizeof(frame))) < 0) {}
+      im.imu_id = 1;
+      if (bothImus && write(master, frame, pilink::encodeImu(im, frame, sizeof(frame))) < 0) {}
       pump(5);
     }
   };
@@ -477,8 +486,53 @@ static void testLink() {
   CHECK(lastMode & pilink::HEALTH_MODE_FAULT);
   app.testFrames(100);
   imuFor(160);
+#ifndef WITH_BASALT  // (with Basalt a calibration is missing here: rightly a fault)
   CHECK(lastMode & pilink::HEALTH_MODE_READY);
   CHECK(!(lastMode & pilink::HEALTH_MODE_FAULT));
+#endif
+  // The flight computer goes over to its backup IMU: a new VIO session.
+  const uint8_t seq = app.sessionSeq();
+  imuId = 1;
+  imuFor(20);
+  CHECK(app.imuId() == 1 && app.sessionSeq() == static_cast<uint8_t>(seq + 1));
+  imuFor(20);
+  CHECK(app.sessionSeq() == static_cast<uint8_t>(seq + 1));  // once
+  imuId = 0;
+  // Recording for the calibration: pictures and both IMUs, never while armed.
+  st.vio_req = pilink::VIO_CALIB;
+  st.armed = 1;
+  imuFor(80);
+  CHECK(!app.running());
+  st.armed = 0;
+  bothImus = true;
+  imuFor(60);
+  CHECK(app.running());
+  app.testFrames(10);
+  imuFor(60);
+  CHECK(!(lastMode & (pilink::HEALTH_MODE_FAULT | pilink::HEALTH_MODE_READY)));
+  st.vio_req = pilink::VIO_STANDBY;
+  bothImus = false;
+  imuFor(80);
+  CHECK(!app.running());
+  {
+    std::string dir;
+    if (FILE* p = popen(("ls -d " + cfg.calibDir + "/*/mav0").c_str(), "r")) {
+      char b[256] = {0};
+      if (std::fgets(b, sizeof(b), p)) dir = std::string(b, std::strcspn(b, "\n"));
+      pclose(p);
+    }
+    auto lines = [](const std::string& f) {
+      std::ifstream is(f);
+      std::string l;
+      int n = 0;
+      while (std::getline(is, l)) ++n;
+      return n;
+    };
+    CHECK(lines(dir + "/imu0/data.csv") > 40);
+    CHECK(lines(dir + "/imu1/data.csv") > 40);
+    CHECK(lines(dir + "/cam0/data.csv") >= 8);
+    CHECK(lines(dir + "/../camera.txt") == 1);
+  }
   // Shutdown: ignored while armed, done when asked twice on the ground.
   st.vio_req = pilink::VIO_SHUTDOWN;
   st.armed = 1;
@@ -618,8 +672,200 @@ static void testLive() {
   close(ls);
 }
 
+// How VIO starts (session.h): a stand-in for Basalt that notes what it is
+// started with, and a flight worked out on paper: standing, a take-off run,
+// climbing, a steady turn.
+class FakeBackend : public VioBackend {
+ public:
+  const char* name() const override { return "fake"; }
+  bool start(int, int imuId, std::string*) override { run_ = true; begun_ = false; imu_ = imuId; ++starts; out_.clear(); return true; }
+  void begin(const VioStart& s) override { begun_ = true; last = s; }
+  bool begun() const override { return begun_; }
+  void stop() override { run_ = begun_ = false; }
+  bool running() const override { return run_; }
+  void imu(int64_t, const float*, const float*) override {}
+  void frame(int64_t, const uint8_t*, int, int, int) override {}
+  void height(double h, double sd) override { h_ = h; hsd_ = sd; }
+  bool poll(VioResult* r) override {
+    if (out_.empty()) return false;
+    *r = out_.front();
+    out_.erase(out_.begin());
+    return true;
+  }
+  int lastFeatures() const override { return 40; }
+  VioStart last;
+  std::vector<VioResult> out_;
+  int starts = 0, imu_ = 0;
+  double h_ = 0, hsd_ = 0;
+
+ private:
+  bool run_ = false, begun_ = false;
+};
+
+struct PaperFlight {
+  // World with z up. Speed and heading rate over time; the wings bank as the turn needs.
+  static double speed(double t) { return t < 5 ? 0 : t < 9 ? 3.0 * (t - 5) : 12.0; }
+  static double turn(double t) { return t < 14 ? 0 : 0.5; }
+  static double yaw(double t) { return t < 14 ? 0.7 : 0.7 + 0.5 * (t - 14); }  // z-down heading
+  static double bank(double t) { return t < 14 ? 0 : std::atan(12.0 * 0.5 / 9.80665); }
+  static double climb(double t) { return t < 9 ? 0 : t < 10 ? 2.0 * (t - 9) : 2.0; }
+  // body axes: what the IMU reads, and the attitude (level nose, banked)
+  static void imu(double t, float g[3], float a[3]) {
+    const double b = bank(t), w = turn(t), f = t >= 5 && t < 9 ? 3.0 : 0.0, up = 9.80665 + (t >= 9 && t < 10 ? 2.0 : 0.0), c = speed(t) * w;
+    g[0] = 0;
+    g[1] = static_cast<float>(w * std::sin(b));
+    g[2] = static_cast<float>(w * std::cos(b));
+    a[0] = static_cast<float>(f);
+    a[1] = static_cast<float>(c * std::cos(b) - up * std::sin(b));
+    a[2] = static_cast<float>(-c * std::sin(b) - up * std::cos(b));
+  }
+  static void vel(double t, double v[3]) { v[0] = speed(t) * std::cos(yaw(t)); v[1] = -speed(t) * std::sin(yaw(t)); v[2] = climb(t); }
+  static pilink::State state(double t, float bg) {
+    pilink::State s;
+    std::memset(&s, 0, sizeof(s));
+    double v[3];
+    vel(t, v);
+    s.moving = t > 5;
+    s.armed = 1;
+    s.airborne = t > 9;
+    s.yaw_rad = static_cast<float>(std::remainder(yaw(t), 2 * M_PI));
+    s.roll_rad = static_cast<float>(bank(t));
+    s.vel[0] = static_cast<float>(v[0]);
+    s.vel[1] = static_cast<float>(-v[1]);
+    s.vel[2] = static_cast<float>(-v[2]);
+    s.vel_sd = s.airborne ? 1.0f : 0.0f;
+    s.altitude_m = t > 9 ? static_cast<float>(2.0 * (t - 9)) : 0.0f;
+    s.agl_m = -1;
+    for (float& b : s.gyro_bias) b = bg;
+    s.imu = bg < 0;
+    return s;
+  }
+};
+
+static int64_t ns(double t) { return static_cast<int64_t>(t * 1e9) + 1000000000000LL; }
+
+// Runs the paper flight from t0 to t1; the samples come from the backup IMU
+// after failAt (0.2 s of a frozen main one before it).
+static bool runPaper(VioSession& s, FakeBackend& b, double t0, double t1, double failAt = 1e9, bool results = true, double scale = 1.0, bool states = true) {
+  static const uint8_t img[4] = {0};
+  bool switched = false, told = false;
+  float fg[3] = {0}, fa[3] = {0};
+  for (int i = static_cast<int>(t0 * 200 + 0.5); i < static_cast<int>(t1 * 200 + 0.5); ++i) {
+    const double t = i / 200.0;
+    float g[3], a[3];
+    PaperFlight::imu(t, g, a);
+    const int id = t > failAt ? 1 : 0;
+    for (float& x : g) x += id ? -0.02f : 0.01f;  // each IMU its own gyro bias
+    if (t > failAt - 0.2 && !id) { std::memcpy(g, fg, sizeof(g)); std::memcpy(a, fa, sizeof(a)); }
+    else { std::memcpy(fg, g, sizeof(g)); std::memcpy(fa, a, sizeof(a)); }
+    // 5 a second, and one at once when the IMU changes (app.cpp, piService)
+    if (states && (i % 40 == 0 || (id && !told))) s.state(PaperFlight::state(t, id ? -0.02f : 0.01f), ns(t));
+    told = id;
+    if (!s.imu(ns(t), id, g, a)) {
+      switched = true;
+      std::string err;
+      s.restart(0, &err);
+    }
+    if (i % 10 == 0) {
+      s.frame(ns(t), img, 2, 2, 2);
+      if (b.begun() && results) {
+        VioResult r;
+        r.tNs = ns(t);
+        PaperFlight::vel(t, r.vel);
+        for (double& v : r.vel) v *= scale;
+        const double y = PaperFlight::yaw(t), k = PaperFlight::bank(t), cr = std::cos(k), sr = std::sin(k), cy = std::cos(y), sy = std::sin(y);
+        const double R[9] = {cy, -cr * sy, sr * sy, -sy, -cr * cy, sr * cy, 0, -sr, -cr};
+        std::memcpy(r.R, R, sizeof(R));
+        r.features = 40;
+        for (int q = 0; q < 3; ++q) r.bg[q] = 0.01;
+        b.out_.push_back(r);
+      }
+      VioResult r;
+      while (s.poll(&r)) {
+      }
+    }
+  }
+  return switched;
+}
+
+static void testSession() {
+  std::string err;
+  double v[3];
+  {  // Standing still nothing starts; at the first movement it does, at rest.
+    FakeBackend b;
+    VioSession s(&b);
+    CHECK(s.start(0, &err));
+    runPaper(s, b, 0, 4.9);
+    CHECK(!b.begun());
+    runPaper(s, b, 4.9, 6);
+    CHECK(b.begun() && b.last.warm && std::string(s.how()) == "at the first movement");
+    CHECK(std::hypot(b.last.vel[0], b.last.vel[1]) < 0.6);
+    for (int i = 0; i < 3; ++i) NEAR(b.last.bg[i], 0.01, 0.001);
+    CHECK(b.last.velSd < 0.1);
+    CHECK(b.hsd_ == 0);  // no height on the ground
+    runPaper(s, b, 6, 12);
+    CHECK(b.hsd_ > 0.5);
+    NEAR(b.h_, 6.0 + 0.25, 0.2);
+    // The main IMU freezes in the climb: started again on the backup, at speed.
+    CHECK(runPaper(s, b, 12, 13.055, 13.0));
+    CHECK(b.begun() && b.last.warm && b.imu_ == 1 && b.starts == 2);
+    PaperFlight::vel(13.05, v);
+    for (int i = 0; i < 3; ++i) NEAR(b.last.vel[i], v[i], 0.4);
+    for (int i = 0; i < 3; ++i) NEAR(b.last.bg[i], -0.02, 0.001);  // the backup's own
+    CHECK(std::string(s.how()) == "from the last estimate");
+    CHECK(!s.wrong());
+  }
+  {  // The same in a turn: 0.2 s of frozen readings bridged.
+    FakeBackend b;
+    VioSession s(&b);
+    s.start(0, &err);
+    runPaper(s, b, 0, 16);
+    CHECK(runPaper(s, b, 16, 18.055, 18.0));
+    PaperFlight::vel(18.05, v);
+    for (int i = 0; i < 3; ++i) NEAR(b.last.vel[i], v[i], 0.6);
+    // The start leans as the plane does (its down axis against the world's).
+    NEAR(b.last.R[8], -std::cos(PaperFlight::bank(18)), 0.03);
+    NEAR(b.last.R[7], -std::sin(PaperFlight::bank(18)), 0.03);
+  }
+  {  // The program starts in the air (it crashed): only the flight computer knows.
+    FakeBackend b;
+    VioSession s(&b);
+    s.start(0, &err);
+    runPaper(s, b, 15, 15.5);
+    CHECK(b.begun() && std::string(s.how()) == "from the flight computer");
+    PaperFlight::vel(15.0, v);
+    for (int i = 0; i < 3; ++i) NEAR(b.last.vel[i], v[i], 0.5);
+    CHECK(b.last.velSd >= 0.5);
+  }
+  {  // Tracking lost and the last estimate was nonsense: not carried on.
+    FakeBackend b;
+    VioSession s(&b);
+    s.start(0, &err);
+    runPaper(s, b, 0, 11);
+    runPaper(s, b, 11, 13, 1e9, true, 2.5);
+    CHECK(s.wrong());
+    s.restart(0, &err);
+    runPaper(s, b, 13, 13.1, 1e9, false);
+    CHECK(std::string(s.how()) == "from the flight computer");
+    NEAR(std::hypot(b.last.vel[0], b.last.vel[1]), 12.0, 0.5);
+    CHECK(!s.wrong());
+  }
+  {  // Without any state from the flight computer it still finds a start.
+    FakeBackend b;
+    VioSession s(&b);
+    s.start(0, &err);
+    runPaper(s, b, 0, 11, 1e9, true, 1.0, false);
+    CHECK(b.begun());
+    s.restart(0, &err);
+    runPaper(s, b, 11, 11.1, 1e9, false, 1.0, false);
+    CHECK(b.begun() && std::string(s.how()) == "from the last estimate");
+    NEAR(std::hypot(b.last.vel[0], b.last.vel[1]), 12.0, 0.3);
+  }
+}
+
 int main() {
   testClockSync();
+  testSession();
   testBladeMask();
   testExposure();
   testFrames();

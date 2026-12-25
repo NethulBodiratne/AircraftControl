@@ -53,6 +53,9 @@ class AttitudeEstimator {
   // Jump the yaw to a heading (first magnetometer fix).
   void snapYaw(float heading);
 
+  // Residual gyro bias learned in flight; it is ADDED to the readings.
+  float bias(int i) const { return i == 0 ? biasX_ : i == 1 ? biasY_ : biasZ_; }
+
  private:
   void updateEuler();
   void rotateYaw(float angle);

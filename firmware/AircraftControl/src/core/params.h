@@ -202,7 +202,7 @@
   X(alt_baro_kvel, 0.6f, 0.0f, 10.0f, "altitude filter baro velocity gain")  \
   /* ---- Visual-inertial navigation (Pi Zero, pi/vio) ---- */               \
   X(vio_enable, 1.0f, 0.0f, 2.0f, "VIO: 0 off (Pi camera never on), 1 use when available, 2 required to arm") \
-  X(vio_quality, 2.0f, 0.0f, 2.0f, "VIO settings: 0 light (least power), 1 medium, 2 auto (medium only when features are few)") \
+  X(vio_quality, 0.0f, 0.0f, 2.0f, "VIO settings: 0 light (least power), 1 medium, 2 auto (medium only when features are few)") \
   X(vio_min_features, 15.0f, 4.0f, 200.0f, "VIO frames with fewer tracked features are not used") \
   X(vio_timeout_ms, 500.0f, 100.0f, 5000.0f, "no usable VIO for this long = VIO lost") \
   X(vio_max_pos_sd_m, 30.0f, 2.0f, 500.0f, "navigation position uncertainty above this = position lost") \

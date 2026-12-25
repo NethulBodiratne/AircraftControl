@@ -532,10 +532,22 @@ def run(args):
     out = core.out
     st = core.status
 
+    truth = open(args.truth, "w") if args.truth else None
+    if truth:
+        truth.write("t,n,e,d,roll,pitch,yaw,vn,ve,vd,armed,airborne,throttle,imu_ok,gx,gy,gz,ax,ay,az,"
+                    "imu2_new,g2x,g2y,g2z,a2x,a2y,a2z\n")
+
     while t < args.duration:
         # ---- flight software at the control rate ----
         if k % steps_per_ctrl == 0:
             sensors.fill(fdm, t, frame, throttle, failures)
+            if truth:
+                truth.write(",".join(f"{v:.7g}" for v in (
+                    t, true_ne[0], true_ne[1], -fdm["position/h-agl-ft"] * FT, fdm["attitude/phi-rad"],
+                    fdm["attitude/theta-rad"], fdm["attitude/psi-rad"], fdm["velocities/v-north-fps"] * FT,
+                    fdm["velocities/v-east-fps"] * FT, fdm["velocities/v-down-fps"] * FT, int(out.armed),
+                    int(st.airborne), throttle, frame.imu_ok, *frame.gyro, *frame.accel, frame.imu2_new,
+                    *frame.gyro2, *frame.accel2)) + "\n")
             motor_dead = failures.get("motor", 1e9) <= t
             frame.battery_v = battery.update(0.0 if motor_dead else throttle,
                                              dt_fdm * steps_per_ctrl)
@@ -1134,6 +1146,9 @@ def build_parser():
                     help="stream to FlightGear (UDP 5550), use with --realtime")
     ap.add_argument("--plot", action="store_true")
     ap.add_argument("--name", default=None, help="output file base name")
+    ap.add_argument("--truth", default=None, metavar="FILE",
+                    help="write the true motion and both IMUs at the control rate (pi/vio/tools/synth.cpp draws "
+                         "the camera's pictures from it)")
     ap.add_argument("--ail-effect", type=float, default=1.0,
                     help="scale aileron effectiveness (a plane that differs from the model)")
     ap.add_argument("--elev-effect", type=float, default=1.0,
