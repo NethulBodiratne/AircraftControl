@@ -163,7 +163,7 @@ const CAL_ITEMS = [["trim", 1, "Trims (aileron, elevator)", "moves the steady ef
 function buildCalibration() {
   const el = $("#cal-body"); if (!el) return;
   const mn = modelNumbers();
-  const wb = load("wb", { mass: 850, cg: 0, mac: Math.round(mn.mac * 1000), area: +(mn.S * 100).toFixed(1) });
+  const wb = load("wb", { mass: 950, cg: 0, mac: Math.round(mn.mac * 1000), area: +(mn.S * 100).toFixed(1) });
   el.innerHTML = `
   <div class="card span-all"><h3>Why calibrate</h3><p class="note">The exact weight, balance point and control response of the real plane are not known until it is built.
   These tools measure them: on the bench, with the weight & balance calculator, and automatically in flight. Pick what you want; results go into the flight controller's parameters, and <b>Save to flash</b> keeps them.</p></div>

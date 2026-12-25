@@ -144,7 +144,7 @@
   X(vspeeds_auto, 1.0f, 0.0f, 1.0f, "1 = compute V1/VR/V2 from the runway and aircraft data") \
   X(runway_length_m, 0.0f, 0.0f, 1000.0f, "usable runway length; 0 = not known: the shortest this plane may use (take-off distance + runway_margin)") \
   X(runway_mu, 0.05f, 0.01f, 0.4f, "rolling resistance: 0.03 smooth, 0.05 hard, 0.1 short grass") \
-  X(mass_kg, 0.81f, 0.1f, 20.0f, "take-off mass") \
+  X(mass_kg, 0.95f, 0.1f, 20.0f, "take-off mass (0.95 expected; weigh the finished plane)") \
   X(wing_area_m2, 0.29f, 0.02f, 5.0f, "wing area") \
   X(cl_max, 1.1f, 0.5f, 2.0f, "maximum lift coefficient") \
   X(cd0, 0.05f, 0.01f, 0.3f, "drag coefficient on the ground roll") \

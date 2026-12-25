@@ -63,8 +63,8 @@ hard surface):
 
 | Mass | Static thrust at take-off throttle | VS / VR | Take-off distance | Shortest runway (+ 25 %) |
 |---|---|---|---|---|
-| 0.81 kg (build plan estimate) | 7.5 N | 6.4 / 7.3 m/s | 7.7 m | 9.6 m |
-| 0.95 kg (expected, Dec 2026) | 7.5 N | 6.9 / 7.9 m/s | 9.8 m | 12.2 m |
+| 0.81 kg (first estimate, too light) | 7.5 N | 6.4 / 7.3 m/s | 7.7 m | 9.6 m |
+| **0.95 kg (expected, the default)** | 7.5 N | 6.9 / 7.9 m/s | 9.8 m | 12.2 m |
 | 1.0 kg | 7.5 N | 7.1 / 8.1 m/s | 10.6 m | 13.3 m |
 | 1.1 kg | 6.2 N (simulated 8×6 prop at 0.85 throttle) | 7.4 / 8.5 m/s | 14.5 m | **18.1 m** |
 | 1.25 kg | 6.2 N | 7.9 / 9.1 m/s | 18.5 m | 23.2 m |
@@ -137,18 +137,18 @@ than 20° off the runway's heading (a glide-down in a field), the steering
 counts at most 15° of heading error, so it turns back towards the runway's
 heading gently instead of swerving at speed.
 
-V1 uses whichever is fitted. For the default data (0.81 kg, 7.5 N, hard
-10 m strip, μ 0.05, needs 7.7 m):
+V1 uses whichever is fitted. For the default data (0.95 kg, 7.5 N, hard
+10 m strip, μ 0.05; it needs 9.8 m, so 12.2 m is the shortest allowed):
 
-| Braking | Deceleration at 3 m/s | V1 (VR 7.3 m/s) |
+| Braking | Deceleration at 3 m/s | V1 (VR 7.9 m/s) |
 |---|---|---|
-| none, coasting | 0.56 m/s² | 2.9 m/s |
-| spoilers only | ~0.6 m/s² | 3.1 m/s |
-| reverse 30 % + spoilers | 2.0 m/s² | 4.8 m/s |
-| reverse 60 % + spoilers | 3.4 m/s² | 5.5 m/s |
-| reverse 100 % + spoilers (default) | 5.3 m/s² | 6.1 m/s |
+| none, coasting | 0.55 m/s² | 2.9 m/s |
+| spoilers only | 0.6 m/s² | 2.9 m/s |
+| reverse 30 % + spoilers | 1.8 m/s² | 4.5 m/s |
+| reverse 60 % + spoilers | 3.0 m/s² | 5.2 m/s |
+| reverse 100 % + spoilers (default) | 4.6 m/s² | 5.8 m/s |
 
-On a 15 m strip reverse thrust lifts V1 to 7.1 m/s, just under VR. Pushing
+On a 15 m strip reverse thrust lifts V1 to 7.3 m/s (7.9 is VR). Pushing
 the plane down with the elevator does almost nothing: at these speeds the
 tail's down-force is a few tenths of a newton, and on a 0.05 rolling
 resistance that is ~0.01 m/s² - and on a tail dragger the stick stays back
@@ -196,7 +196,7 @@ is one curve (`landHeight`): a straight glide path, bent over its last
 `land_round_s` (2 s) to the touchdown sink `land_sink_mps` (0.5 m/s). That is firm
 on purpose: at 8.5 m/s a plane that skims in at 0.1 m/s lands 0.8 m further on
 for every centimetre of height it is off, at 0.5 m/s only 0.17 m. (The planned
-3 mm carbon legs reach their design stress at 0.62 m/s at 0.81 kg and 0.53 m/s at
+3 mm carbon legs reach their design stress at 0.57 m/s at 0.95 kg and 0.53 m/s at
 1.1 kg; the worst simulated touchdown is 0.8. A plane near 1.1 kg or more should get the
 4 mm glass rods.) The glide path is as steep as the plane sinks by itself at the
 approach speed (from the drag learned in this flight, its weight and span), at
