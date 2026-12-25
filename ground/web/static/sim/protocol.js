@@ -29,6 +29,7 @@
     DFT: ["t_ms", "ok", "n", "e", "major", "minor", "ang", "mirror", "bias", "used", "locked", "check"],
     RDY: ["t_ms", "stage", "unmet", "skipped", "left_s", "pi_pwr", "pi_hold_s"],
     FPL: ["t_ms", "st", "n", "laps", "crc", "cur", "lap", "stage", "togo", "tn", "te", "alt", "left", "why"],
+    NFZ: ["t_ms", "st", "n", "crc", "act", "which", "near"],
     RWY: ["t_ms", "src", "known", "ok", "wait", "stage", "n", "e", "hdg", "off", "togo"],
     GLD: ["t_ms", "src", "active", "have", "need", "ld", "len", "n", "e", "hdg", "v"],
     EVT: ["t_ms", "level", "text"],

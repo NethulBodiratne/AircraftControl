@@ -223,6 +223,22 @@ The flight controller never waits for the ground station. It has its own
 battery thresholds and low-energy protection, and lands by itself when the
 battery is critical.
 
+## Checklist
+
+**Developer → Checklist** (also the button beside ARM). One half the page checks
+itself: battery, faults, calibration, sensors, compass, Pi, radio, runway length,
+mission, plan and no-fly areas on the plane, geofence, and the weight: weigh the plane
+ready to fly and enter it; more than 3 % from `mass_kg` is pointed out, and a button
+sets the plane to it. The other half you tick by hand, afresh for every flight.
+
+Open items do not block: holding ARM then names them and asks for a second hold
+within 12 s. (The simulator does not ask.) The plane's own arming checks and the wait
+for the Pi, rangefinder and link apply as before.
+
+## Return and land, no-fly areas
+
+See [no-fly.md](no-fly.md).
+
 ## Glide down and power saving
 
 **Glide down** (command bar, or the console command `glide`) stops the motor

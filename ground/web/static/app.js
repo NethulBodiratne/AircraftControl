@@ -1051,7 +1051,7 @@ function renderSimple() {
 
 // ---- developer tabs --------------------------------------------------------
 const TABS = [
-  ["sep", "Flight"], ["overview", "Overview"], ["attitude", "Attitude"], ["takeoff", "Take-off & landing"], ["plan", "Flight plan"], ["nav", "Navigation & radio"],
+  ["sep", "Flight"], ["overview", "Overview"], ["checklist", "Checklist"], ["attitude", "Attitude"], ["takeoff", "Take-off & landing"], ["plan", "Flight plan & no-fly areas"], ["nav", "Navigation & radio"],
   ["sep", "Sensors"], ["imu", "IMU"], ["redundancy", "Redundancy & compass"], ["altitude", "Altitude & baro"], ["range", "Rangefinder"], ["airspeed", "Airspeed"], ["battery", "Battery"], ["gps", "GPS & map"], ["camera", "Camera & vision"],
   ["sep", "Outputs"], ["motor", "Motor & ESC"], ["surfaces", "Control surfaces"], ["rc", "RC & manual input"],
   ["sep", "System"], ["calibration", "Calibration"], ["deadreckon", "Dead reckoning"], ["health", "Health & faults"], ["events", "Events"], ["console", "Console"], ["params", "Parameters"], ["link", "Link"], ["settings", "Settings"],
@@ -1077,6 +1077,7 @@ function showTab(id) {
   $$(".panel").forEach((p) => p.classList.toggle("on", p.dataset.tab === id));
   if ((id === "params" || id === "takeoff") && !Object.keys(S.params).length && (S.link.connected || S.demo)) sendCmd("params");
   if (id === "calibration" && !$("#cal-body").innerHTML) buildCalibration();
+  if (id === "checklist") { buildChecklist(); if (paramValue("mass_kg") == null && (S.link.connected || S.demo)) sendCmd("params"); }
   if (id === "plan") buildPlan();
   if (id === "deadreckon" && !$("#dr-body").innerHTML) buildDeadReckoning();
 }
@@ -1205,6 +1206,7 @@ function renderDev() {
     case "redundancy": renderRedundancy(); break;
     case "takeoff": renderTakeoff(); break;
     case "nav": renderNavTab(); break;
+    case "checklist": renderChecklist(); break;
     case "plan": renderPlan(); break;
     case "link": {
       const L = S.link;
@@ -2015,9 +2017,12 @@ function setupUI() {
   for (const [id, k] of [["#fence-r", "fence_r_m"], ["#fence-range", "fence_range_m"]])
     $(id).onfocus = () => { if ($(id).value === "") $(id).value = paramValue(k) ?? 0; };
   $("#btn-disarm").onclick = () => sendCmd("disarm");
-  $("#btn-glide").onclick = () => {
-    if (confirm("Glide down now?\n\nThe motor stops and the plane circles down and lands where it is. Use it when something is wrong and you want the plane on the ground.")) sendCmd("glide");
-  };
+  // Two clicks instead of a question box: some browsers block those.
+  const twice = (id, ask, go) => { const b = $(id), text = b.textContent; let t = null; const back = () => { clearTimeout(t); t = null; b.textContent = text; };
+    b.onclick = () => { if (t) { back(); go(); } else { b.textContent = ask; t = setTimeout(back, 3500); } }; };
+  twice("#btn-glide", "Motor off now?", () => sendCmd("glide"));
+  twice("#btn-return", "End the flight?", () => { if (manual.engaged) manualRelease("returning to land"); sendCmd("return"); });
+  $("#btn-check").onclick = () => { setMode("dev"); showTab("checklist"); };
   $("#btn-magcal").onclick = () => sendCmd("magcal start");
   $("#rwy-len").oninput = () => { $("#rwy-len").dataset.touched = "1"; };
   $("#btn-rwy").onclick = () => {
@@ -2029,12 +2034,10 @@ function setupUI() {
   $("#btn-gear-up").onclick = () => sendCmd("gear up");
   $("#btn-gear-down").onclick = () => sendCmd("gear down");
   $("#btn-fbw-stab").onclick = () => sendCmd("fbw stab");
-  $("#btn-fbw-direct").onclick = () => { if (confirm("Direct control: the sticks move the surfaces with no stabilization. The plane will not hold itself level. Switch?")) sendCmd("fbw direct"); };
+  twice("#btn-fbw-direct", "No stabilization. Sure?", () => sendCmd("fbw direct"));
   $("#btn-man-gear").onclick = () => { const k = msg("TKO"); sendCmd(k && k.gear === 4 ? "gear up" : "gear down"); };
   $("#btn-magcal-stop").onclick = () => sendCmd("magcal stop");
-  $("#btn-magmot").onclick = () => {
-    if (confirm("Compass motor test\n\nTHE PROPELLER WILL SPIN UP TO 60 % for about 10 seconds while the plane is disarmed.\nHold the plane firmly, keep hands and the camera cable clear of the propeller.\n\nStart?")) sendCmd("magmot start");
-  };
+  twice("#btn-magmot", "PROPELLER WILL SPIN: hold the plane, hands clear. Start?", () => sendCmd("magmot start"));
   $("#btn-magmot-stop").onclick = () => sendCmd("magmot stop");
   $("#btn-aszero").onclick = () => sendCmd("aszero");
   $("#btn-nav-more").onclick = () => { setMode("dev"); showTab("nav"); };
@@ -2054,7 +2057,7 @@ function setupUI() {
     btn.addEventListener("pointerdown", () => { holdT = performance.now(); tick(); });
     ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => btn.addEventListener(ev, cancel));
   };
-  holdButton($("#btn-arm"), () => { sendCmd("arm yes"); });
+  holdButton($("#btn-arm"), () => { if (checkArm()) sendCmd("arm yes"); });
   holdButton($("#btn-override"), () => sendCmd("arm override"));
   // camera
   $("#btn-photo").onclick = $("#btn-photo2").onclick = () => cameraAction("photo");
@@ -2125,7 +2128,7 @@ let frames = 0;
 function frame() {
   if (S.demo) cmdRetry();
   try {
-    updateTrack(); obstStep(); updateDetections(); navUpdate(); planUpdate(); rwyUpdate(); fieldTick();
+    updateTrack(); obstStep(); updateDetections(); navUpdate(); planUpdate(); checkUpdate(); rwyUpdate(); fieldTick();
     renderTop(); renderWarnings(); renderCamera(); renderSimPanel();
     if (S.mode === "dev" && curTab === "calibration") renderCalibration();
     if (S.mode === "dev" && curTab === "deadreckon") renderDeadReckoning();

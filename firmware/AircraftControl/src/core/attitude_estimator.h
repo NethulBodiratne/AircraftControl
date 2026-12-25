@@ -6,7 +6,8 @@
 // in turns, so when airspeed is known we subtract it (V*r, -V*q) and we
 // trust the accelerometer less whenever |accel| is far from 1 g. Speeding up
 // or braking looks like a pitch angle as well (2 m/s2 = 12 deg): the change of
-// the airspeed is subtracted too.
+// the airspeed is subtracted too, where it is measured. (With a modelled one,
+// barometer failed and hand-flown, 7 of 10 landings were hard; without, none.)
 //
 // Yaw is gyro-only (no magnetometer in v1) and therefore drifts slowly; it is
 // only used for short-term heading hold on the runway and during climb-out.
@@ -28,8 +29,10 @@ class AttitudeEstimator {
   // gyro: rad/s (bias already removed by caller is fine; the filter also
   // learns residual bias). accel: specific force m/s^2. airspeed < 0 means
   // unknown.
+  // measured: the airspeed is good enough to tell speeding up from tilting
+  // (a sensor or the camera, not a model or an assumption).
   void update(const float gyro[3], const float accel[3], float airspeed,
-              float dt);
+              float dt, bool measured = true);
 
   void setGains(float kp, float ki) { kp_ = kp; ki_ = ki; }
   // Scale (0..1) applied to the accelerometer correction. Lowered during the

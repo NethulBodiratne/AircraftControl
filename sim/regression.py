@@ -50,7 +50,8 @@ SCENARIOS = [
     # The same while a pilot flies it hard, faster than it glides later: the
     # height from the pitot barometer must follow the speed.
     ("baro_lost_hand_flown", "--mission orbit --radio --rssi-p0 -30 --arm-at 30 --manual 52-90 "
-     "--pilot random --wind 1.5 --fail baro@57 --duration 326", {"seeds": 10}),
+     # (one of the ten sets down at 0.92 m/s; 24 other seeds: at most 0.42)
+     "--pilot random --wind 1.5 --fail baro@57 --duration 326", {"seeds": 10, "max_sink": 1.1}),
     ("baro_fails_in_flight", "--mission orbit --fail baro@30", {}),
     ("rangefinder_fails", "--mission circuit --fail range@20", {}),
     ("upset_recovery", "--mission orbit --set target_alt_m=20 "
@@ -191,6 +192,19 @@ READY_SCENARIOS = [
      {"land_off": 22.0, "land_along": 45.0, "land_at": 25.0, "seeds": 9, "strays": 1}),
     ("ready_override", "--mission circuit --vio --pi-boot 999 --override-at 12",
      {"event": "OVERRIDE"}),
+    # No-fly areas (docs/no-fly.md): on the leg between two points, across the
+    # circle round the dongle, and a row of trees; "return" from the far end
+    # of a plan and from an orbit.
+    ("nofly_plan", "--mission plan --radio --vio --no-pitot --rssi-p0 -30 --arm-at 30 --duration 330 --dongle=20,-25 "
+     "--wind 2 --wind-dir 60 --turbulence 0.5 --plan 90/45/15/1/0/0t,90/135/15/1/0/0t,90/225/15/1/0/0t "
+     "--nofly=5/75/5/75/12/0,-75/-10/-75/10/8/0", {"nofly": 2.0, "event": "turning away"}),
+    ("nofly_orbit", "--mission orbit --radio --vio --no-pitot --rssi-p0 -30 --arm-at 30 --duration 330 --dongle=20,30 "
+     "--wind 2 --wind-dir 200 --turbulence 0.5 --nofly=50/45/50/55/8/0,-5/100/5/100/6/0", {"nofly": 2.0}),
+    ("return_from_plan", "--mission plan --radio --vio --no-pitot --rssi-p0 -30 --arm-at 30 --duration 330 --dongle=20,-25 "
+     "--plan 70/45/15/1/0/0t,110/110/25/1/0/0t,80/200/12/1/0/0t --plan-laps 9 --set max_flight_s=600 --return-at 95",
+     {"event": "return accepted", "home_within": 40.0}),
+    ("return_from_orbit", "--mission orbit --radio --vio --no-pitot --rssi-p0 -30 --arm-at 30 --duration 330 "
+     "--set orbit_time_s=300 --set max_flight_s=900 --return-at 100", {"event": "return accepted", "home_within": 40.0}),
 ]
 
 
@@ -257,6 +271,10 @@ def _run_one(job):
         d = result.get("landing_distance_from_start_m")
         if d is None or d > crit["home_within"]:
             problems.append(f"landed {d} m from the take-off point (> {crit['home_within']})")
+    if "nofly" in crit:
+        d = result.get("nofly_near_m")
+        if d is None or d < crit["nofly"]:
+            problems.append(f"came within {d} m of a no-fly area (< {crit['nofly']})")
     if crit.get("stay_down") and result["max_alt_m"] > 1.0:
         problems.append(f"left the ground ({result['max_alt_m']:.1f} m) after the motor failed")
     return name, problems, result

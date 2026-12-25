@@ -502,6 +502,9 @@ def run(args):
     frame.mission_select = MISSIONS[args.mission]
     if args.plan:
         core.plan(args.plan.split(","), args.plan_laps)
+    if args.nofly:
+        core.no_fly(args.nofly.split(","))
+    returned = False
 
     steps_per_ctrl = max(1, int(round(args.fdm_rate / args.rate)))
     dt_fdm = 1.0 / args.fdm_rate
@@ -561,6 +564,10 @@ def run(args):
                     frame.rc_us[ch] = 1500
                 if manual and pilot:
                     pilot.fill(t, frame, st)
+            if args.return_at is not None and t >= args.return_at and not returned:
+                returned = True
+                why = core.request_return()
+                events.append((t, "RET", "return " + (why or "accepted")))
             if args.pi_boot is not None:
                 core.set_ready_inputs(pi=0 if args.no_ready_flag else 1, range_=0 if args.no_rangefinder else 1)
                 if args.override_at is not None and t >= args.override_at and PHASES[st.phase] == "WAITRDY":
@@ -898,6 +905,23 @@ def run(args):
                     te = sb * r["north_m"] + cb * r["east_m"]
                     return math.hypot((r["nav_n"] - r["dl_n"]) - (tn - tdn), (r["nav_e"] - r["dl_e"]) - (te - tde))
                 rel_d = [rel_err(r) for r in locked]
+                if args.nofly:
+                    # Truth, turned into the plane's compass frame, against
+                    # the areas: from the dongle's lock to the final approach.
+                    areas = [[float(x) for x in a.split("/")] for a in args.nofly.split(",")]
+                    near = 1e9
+                    for r in locked:
+                        if r["phase"] not in ("CLIMB", "SEARCH", "PLAN", "ORBIT", "CRUISE", "TUNE"):
+                            continue
+                        n = cb * r["north_m"] - sb * r["east_m"] - tdn
+                        e = sb * r["north_m"] + cb * r["east_m"] - tde
+                        for n1, e1, n2, e2, rad, top in areas:
+                            if top > 0 and r["alt_true"] > top:
+                                continue
+                            l2 = (n2 - n1) ** 2 + (e2 - e1) ** 2
+                            u = max(0.0, min(1.0, ((n - n1) * (n2 - n1) + (e - e1) * (e2 - e1)) / l2)) if l2 else 0.0
+                            near = min(near, math.hypot(n - n1 - u * (n2 - n1), e - e1 - u * (e2 - e1)) - rad)
+                    result["nofly_near_m"] = near
                 lastl = locked[-1] if locked else None
                 result.update({
                     # the position relative to the dongle at the moment it was located
@@ -993,6 +1017,9 @@ def build_parser():
     ap.add_argument("--plan", default="", metavar="POINTS",
                     help="flight plan for --mission plan: DIST/RADIAL/ALT/SPEED/RADIUS/AMOUNT(t|s) from the dongle, "
                          "points separated by commas (needs --radio)")
+    ap.add_argument("--nofly", default="", metavar="AREAS",
+                    help="no-fly areas: N1/E1/N2/E2/R/TOP, m from the dongle, comma between areas")
+    ap.add_argument("--return-at", type=float, default=None, metavar="T", help="'return' (end the mission, land) at T")
     ap.add_argument("--plan-laps", type=int, default=1)
     ap.add_argument("--aircraft", default="v1plane", choices=list(AIRCRAFT),
                     help="v1plane: the real aircraft (default); trainer3d: the old 1 m stand-in")

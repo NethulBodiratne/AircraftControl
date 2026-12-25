@@ -3,7 +3,9 @@
 //   1. angles, distances, checksum; what is refused
 //   2. flown on several fields: every point reached, circles round, then a landing
 //   3. no dongle found: the plan is not flown; camera lost: far points are left out
-//   4. a normal take-off raises no caution or warning
+//   4. no-fly areas: loaded like a plan, kept out of on a plan and in an orbit
+//   5. "return" from a plan and from an orbit: lands on the runway
+//   6. a normal take-off raises no caution or warning
 // Run after sim/wasm/build.sh:  node tests/test_plan.js   (VERBOSE=1)
 "use strict";
 globalThis.window = globalThis;
@@ -11,7 +13,7 @@ const fs = require("fs"), vm = require("vm"), path = require("path"), ROOT = pat
 const page = { last: {} };
 Object.assign(globalThis, { S: { demo: true, link: { connected: true, last_rx_age: 0 }, settings: {}, muted: true }, H: {}, sim: null, msg: (t) => page.last[t] || null, fresh: (t) => !!page.last[t],
   battInfo: () => null, now: () => page.t || 0, num: (v) => typeof v === "number" && !Number.isNaN(v), esc: String, fmt: (v, d) => (+v).toFixed(d || 0), RWY: { ses: null }, manual: { engaged: false }, dangers: () => [], threats: () => [], load: (k, d) => d, store: () => {} });
-for (const f of ["sim/fc_wasm.js", "sim/aircraft.js", "sim/protocol.js", "sim/fdm.js", "sim/deadreckon.js", "sim/field.js", "sim/browsersim.js", "sim/camsim.js", "runway.js", "glidepanel.js", "flightplan.js", "warnings.js"])
+for (const f of ["sim/fc_wasm.js", "sim/aircraft.js", "sim/protocol.js", "sim/fdm.js", "sim/deadreckon.js", "sim/field.js", "sim/browsersim.js", "sim/camsim.js", "runway.js", "glidepanel.js", "flightplan.js", "nofly.js", "warnings.js"])
   vm.runInThisContext(fs.readFileSync(path.join(ROOT, f), "utf8"), { filename: f });
 function seedRandom(n) { let a = n * 7919; Math.random = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 let fails = 0;
@@ -73,5 +75,25 @@ const passes = (r) => r.plan.pts.map((p) => { const c = P.xy(r.plan, p); let b =
   { const r = await fly(square, 11, { before: (q) => q.sim.setOptions({ fail: { dongle: true } }) }); check(!r.track.length && !r.crash && (!r.evts.some((e) => /liftoff|lift-off detected/i.test(e)) || r.evts.some((e) => /ended early/.test(e))), "no dongle: the plan is not flown " + (r.crash || "")); }
   { const far = plan([[220, 20, 20], [80, 90, 12]]), r = await fly(far, 12, { air: (q) => q.sim.setOptions({ fail: { vio: true } }) }); check(!r.crash && Math.max(...r.track.map((t) => Math.hypot(t[0], t[1])), 0) < 190 && r.evts.some((e) => /left out point/.test(e)), "camera navigation lost: the point past the ranging is left out " + (r.crash || "")); }
   { const r = await start(13); r.send(square); r.sim.rx("mission 6\n"); r.run(0.5); r.sim.rx("arm yes\n"); r.run(12); r.lines.length = 0; r.sim.rx("plan clear\n"); r.run(0.5); check(r.lines.some((l) => /disarm first/.test(l)) && page.last.FPL.n === 4, "in the air the plan cannot be changed"); }
+
+  // ---- no-fly areas
+  const Z = NoFlyAreas, area = (n1, e1, n2, e2, r, top = 0) => ({ n1, e1, n2, e2, r, top }), sendZ = (r, l) => { const c = Z.commands(l); for (const t of [c.first, ...c.points, c.last]) { r.sim.rx(t + "\n"); r.run(0.1); } r.run(1); };
+  check(Z.checksum([area(50, 0, 50, 0, 8), area(-20, 100, 20.5, -100, 10, 12)]) === 0x1711, "areas: the same checksum as the flight core");
+  { const e = (l) => Z.check(square, l, P.LIMITS); check(e([area(49, 49, 49, 49, 5)]).errors.length === 1 && e([area(49, 49, 49, 49, 5, 8)]).errors.length === 0, "a point in an area is an error, above it is not");
+    check(e([area(10, 67, 10, 67, 5)]).warnings.some((w) => /point 2/.test(w)) && !e([area(0, 0, 0, 0, 5)]).warnings.length, "a leg through an area is pointed out"); }
+  // The nearest the plane came to them, m, with the motor's help (not on final).
+  const watch = (r, l) => { r.near = 1e9; r.acts = new Set(); const old = r.run; r.run = (s, stop) => old(s, () => { const sy = page.last.SYS, z = page.last.NFZ; if (sy && sy.airborne && z && z.act !== 4 && !/APPR|FLARE|ROLL/.test(sy.phase)) { r.acts.add(z.act); r.near = Math.min(r.near, ...l.map((a) => Z.edge(a, r.sim.ac.pos[0] - r.sim.opts.dongleN, r.sim.ac.pos[1] - r.sim.opts.dongleE))); } return stop && stop(); }); };
+  { const l = [area(10, 67, 10, 67, 8), area(-25, 30, -25, 45, 6)];
+    for (const s of [21, 22, 23]) { const r = await fly(square, s, { before: (q) => { sendZ(q, l); check(page.last.NFZ.st === 2 && page.last.NFZ.crc === Z.checksum(l), "areas accepted"); watch(q, l); } });
+      if (process.env.VERBOSE) console.log(`  plan past areas ${s}: nearest ${r.near.toFixed(1)} m`); check(!r.crash && r.near > 0 && r.acts.has(2) && r.evts.some((e) => /touchdown/i.test(e)), `plan with areas, flight ${s}: kept out (${r.near.toFixed(1)} m), landed ${r.crash || ""}`); } }
+  for (const [m, s] of [[4, 24], [4, 25]]) { const l = [area(50, 50, 50, 50, 8), area(-5, 100, 5, 100, 6)], r = await start(s); sendZ(r, l); watch(r, l); r.sim.rx(`mission ${m}\n`); r.run(0.5); r.sim.rx("arm yes\n"); r.run(20); r.run(300, () => !page.last.SYS.armed);
+    if (process.env.VERBOSE) console.log(`  orbit past areas ${s}: nearest ${r.near.toFixed(1)} m`); check(!r.crash && r.near > 0 && r.acts.has(2) && r.evts.some((e) => /touchdown/i.test(e)), `orbit with areas, flight ${s}: kept out (${r.near.toFixed(1)} m) ${r.crash || ""}`); }
+
+  // ---- return and land
+  for (const [m, s, T] of [[6, 26, 40], [4, 27, 45], [4, 28, 6], [3, 29, 5]]) { const r = await start(s); r.sim.rx("set max_flight_s 600\n"); r.sim.rx("set orbit_time_s 300\n"); r.send({ ...square, laps: 9 }); r.sim.rx("return\n"); r.run(0.3); check(r.lines.some((l) => /not flying/.test(l)), "return on the ground: refused");
+    r.sim.rx(`mission ${m}\n`); r.run(0.5); r.sim.rx("arm yes\n"); r.run(60, () => page.last.SYS.airborne); r.run(T); const t0 = r.sim.t; r.sim.rx("return\n"); r.run(200, () => !page.last.SYS.armed); const q = r.sim.ac.pos;
+    if (process.env.VERBOSE) console.log(`  return ${m} ${s}: ${(r.sim.t - t0).toFixed(0)} s, stands at ${q[0].toFixed(0)}, ${q[1].toFixed(1)}`);
+    check(!r.crash && !page.last.SYS.armed && r.sim.t - t0 < 140 && Math.abs(q[1]) < 4 && q[0] > -2 && q[0] < 30, `return, mission ${m} after ${T} s: on the runway within ${(r.sim.t - t0).toFixed(0)} s, at ${q[0].toFixed(0)}, ${q[1].toFixed(1)} m ${r.crash || ""}`); }
+
   console.log(fails ? `flight plan: ${fails} FAILED` : "flight plan: OK"); process.exit(fails ? 1 : 0);
 })();

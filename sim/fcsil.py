@@ -126,6 +126,15 @@ def plan_checksum(points, laps):
         f = p.split("/")
         t = lambda x: math.floor(float(x) * 10 + 0.5)  # noqa: E731
         vals += [t(f[0]), t(f[1]), t(f[2]), int(f[3]), t(f[4]), t(f[5][:-1]), 1 if f[5][-1] == "s" else 0]
+    return crc16(vals)
+
+
+def no_fly_checksum(areas):
+    """The same over the no-fly areas (core/no_fly.cpp)."""
+    return crc16([len(areas)] + [math.floor(float(x) * 10 + 0.5) for a in areas for x in a.split("/")])
+
+
+def crc16(vals):
     crc = 0xFFFF
     for v in vals:
         for b in ((v >> 8) & 0xFF, v & 0xFF):
@@ -165,6 +174,10 @@ class FlightCore:
         lib.fc_runway.argtypes = [ctypes.c_void_p] + [ctypes.c_char_p] * 4
         lib.fc_plan.argtypes = [ctypes.c_void_p] + [ctypes.c_char_p] * 3
         lib.fc_plan.restype = ctypes.c_char_p
+        lib.fc_nofly.argtypes = [ctypes.c_void_p] + [ctypes.c_char_p] * 2
+        lib.fc_nofly.restype = ctypes.c_char_p
+        lib.fc_return.argtypes = [ctypes.c_void_p]
+        lib.fc_return.restype = ctypes.c_char_p
         lib.fc_set_ready_inputs.argtypes = [ctypes.c_void_p] + [ctypes.c_int] * 4
         lib.fc_range_paused.argtypes = [ctypes.c_void_p, ctypes.c_int]
         lib.fc_arm_override.argtypes = [ctypes.c_void_p]
@@ -275,6 +288,25 @@ class FlightCore:
             cmd(i + 1, p)
         cmd("ok", plan_checksum(points, laps))
 
+    def no_fly(self, areas):
+        """Loads the no-fly areas, each "N1/E1/N2/E2/R/TOP" (m from the dongle)."""
+        for a in [("new", len(areas))] + list(enumerate(areas, 1)) + [("ok", no_fly_checksum(areas))]:
+            bad = self._lib.fc_nofly(self._h, str(a[0]).encode(), str(a[1]).encode())
+            if bad:
+                raise ValueError("nofly refused: " + bad.decode())
+
+    def plan_command(self, cmd, args):
+        """The "plan" and "nofly" commands as typed. None = done, else what is wrong."""
+        k = 3 if cmd == "plan" else 2
+        a = [str(x).encode() for x in args[:k]] + [None] * (k - len(args[:k]))
+        bad = (self._lib.fc_plan if cmd == "plan" else self._lib.fc_nofly)(self._h, *a)
+        return bad.decode() if bad else None
+
+    def request_return(self):
+        """None = on its way, else why not."""
+        bad = self._lib.fc_return(self._h)
+        return bad.decode() if bad else None
+
     def request_avoid(self, kind):
         return bool(self._lib.fc_request_avoid(self._h, kind))
 
@@ -372,7 +404,7 @@ class FlightCore:
 
 # --- Ground-station link (same C++ encoder/parser as the firmware) ----------
 TLM_MSGS = ["SYS", "ATT", "ALT", "OUT", "IMU", "RC", "SEN", "CAL", "SPD", "RED", "TKO", "NAV",
-            "PI", "LNK", "DLC", "RNG", "DFT", "RDY", "RWY", "GLD", "GLP", "FPL"]
+            "PI", "LNK", "DLC", "RNG", "DFT", "RDY", "RWY", "GLD", "GLP", "FPL", "NFZ"]
 GCS_KINDS = {1: "HB", 2: "MAN", 3: "CMD"}
 
 

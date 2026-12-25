@@ -125,8 +125,10 @@
         <button id="btn-calib" title="Re-zero the sensors. Keep the plane still and level.">Calibrate</button>
       </div>
       <div class="group">
+        <button id="btn-check" title="What to look at before the flight">Checklist</button>
         <button class="primary hold" id="btn-arm" title="Hold for 1.5 s. The plane waits until everything is ready, counts down 5 s, then the propeller spins. DISARM stops it at any time.">Hold to ARM<span class="prog"></span></button>
         <button class="danger" id="btn-disarm">DISARM</button>
+        <button class="warnbtn" id="btn-return" title="Ends the flight: the plane flies back, round the no-fly areas, and lands on the runway with the motor on. It takes over from the pilot too.">Return &amp; land</button>
         <button class="warnbtn" id="btn-glide" title="Motor off, circle down and land where it is. The failsafe does the same by itself when something breaks.">Glide down</button>
       </div>
       <div class="group">
@@ -325,6 +327,7 @@
       <div class="card"><h3>VIO features and heartbeat loss</h3><div class="chart" data-chart="viofeat"></div></div>
     </div>
 
+    <div class="panel grid2" data-tab="checklist" id="check-body"></div>
     <div class="panel grid2" data-tab="plan" id="plan-body"></div>
 
     <div class="panel grid2" data-tab="calibration" id="cal-body"></div>
@@ -426,7 +429,9 @@
 <script src="static/navproject.js"></script>
 <script src="static/navpanel.js"></script>
 <script src="static/flightplan.js"></script>
+<script src="static/nofly.js"></script>
 <script src="static/planpanel.js"></script>
+<script src="static/checklist.js"></script>
 <script src="static/runway.js"></script>
 <script src="static/placer.js"></script>
 <script src="static/runwaywork.js"></script>

@@ -153,7 +153,12 @@
   X(EV_PLAN_CIRCLE, 0, "flight plan: circling at point") \
   X(EV_PLAN_SKIP, 1, "flight plan: could not fly to it, left out point") \
   X(EV_PLAN_DONE, 0, "flight plan complete: landing, points") \
-  X(EV_PLAN_ENDED, 1, "flight plan ended early: landing, reason")
+  X(EV_PLAN_ENDED, 1, "flight plan ended early: landing, reason") \
+  X(EV_RETURN, 0, "return: ending the flight and landing") \
+  X(EV_RETURN_NO, 1, "return refused: not flying, or landing already") \
+  X(EV_NOFLY_TURN, 0, "turning away from no-fly area") \
+  X(EV_NOFLY_IN, 1, "INSIDE no-fly area") \
+  X(EV_NOFLY_BLIND, 1, "no-fly areas NOT watched: position or dongle not known")
 
 namespace fc {
 

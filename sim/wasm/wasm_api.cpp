@@ -213,6 +213,16 @@ void command(char* line) {
     }
   } else if (eq(cmd, "glide")) {
     reply(gFc.requestGlide() ? "gliding down" : "glide refused (not flying)");
+  } else if (eq(cmd, "return")) {
+    const char* bad = gFc.requestReturn();
+    Str r;
+    r.s(bad ? "return refused: " : "returning to land").s(bad ? bad : "");
+    reply(r.b);
+  } else if (eq(cmd, "nofly")) {
+    const char* bad = gFc.noFlyCommand(argv[1], argv[2]);
+    Str r;
+    r.s(bad ? "nofly refused: " : "nofly ok").s(bad ? bad : "");
+    reply(r.b);
   } else if (eq(cmd, "powersave") && argv[1]) {
     const bool on = eq(argv[1], "on") || eq(argv[1], "1");
     fc::paramSet(gFc.params(), "power_save", on ? 1.0f : 0.0f);
@@ -439,6 +449,10 @@ EXPORT int fc_tlm(int msg, float cpuPct) {
     case tlm::MSG_FPL: {
       const fc::FlightController::PlanInfo p = gFc.planInfo();
       return p.state ? static_cast<int>(tlm::encodeFpl(gIo, c, st, p)) : 0;
+    }
+    case tlm::MSG_NFZ: {
+      const fc::FlightController::NoFlyInfo z = gFc.noFlyInfo();
+      return z.state ? static_cast<int>(tlm::encodeNfz(gIo, c, st, z)) : 0;
     }
     case tlm::MSG_RWY: return gOut.armed ? static_cast<int>(tlm::encodeRwy(gIo, c, st, gFc.runwayInfo())) : 0;
     case tlm::MSG_GLD: return gFc.inFlight() ? static_cast<int>(tlm::encodeGld(gIo, c, st, gFc)) : 0;

@@ -64,6 +64,13 @@ class FlightPlan {
 // than the height difference).
 float planGround(float slant, float alt, float antennaUp);
 
+// Shared with the no-fly areas (no_fly.h): a plain decimal number, stopping at
+// the first other character (nullptr = none); a number in tenths as sent; and
+// CRC-16/CCITT over such numbers, high byte first, from 0xFFFF.
+const char* planNumber(const char* s, float* v);
+int32_t planTenths(float v);
+uint16_t planCrc(uint16_t crc, int32_t v);
+
 }  // namespace fc
 
 #endif  // FC_FLIGHT_PLAN_H

@@ -12,6 +12,7 @@
 #include "core/inflight_cal.h"
 #include "core/flight_controller.h"
 #include "core/flight_plan.h"
+#include "core/no_fly.h"
 #include "core/mixer.h"
 #include "core/nav_filter.h"
 #include "core/cpu_governor.h"
@@ -2524,8 +2525,72 @@ static void testFlightPlan() {
   CHECK(planGround(10.0f, 21.0f, 1.0f) < 0.0f);           // closer than it is high
 }
 
+// No-fly areas (core/no_fly.h): loading, and the way round them.
+static void testNoFly() {
+  printf("No-fly areas: loading, steering round them\n");
+  NoFly z;
+  CHECK(!z.begin(0) && !z.begin(13) && z.begin(2));
+  CHECK(z.set(1, "50/0/50/0/8/0") && !z.set(3, "50/0/50/0/8/0"));
+  const char* bad[] = {"", "1/2/3/4/5", "1/2/3/4/0.5/0", "1/2/3/4/5/121", "1/2/3/4/5/0 ", "1001/0/0/0/5/0", "nan/0/0/0/5/0"};
+  for (const char* b : bad) CHECK(!z.set(2, b));
+  CHECK(z.commit(z.checksum()) != nullptr);  // one missing
+  CHECK(z.set(2, "-20/100/20.5/-100/10/12"));
+  CHECK(z.checksum() == 0x1711);             // the same number as nofly.js and fcsil.py
+  CHECK(z.commit(static_cast<uint16_t>(z.checksum() ^ 1)) != nullptr && !z.ready());
+  CHECK(z.commit(z.checksum()) == nullptr && z.ready());
+  uint8_t w;
+  CHECK_NEAR(z.nearest(50.0f, 20.0f, 10.0f, &w), 12.0f, 0.01f);
+  CHECK(w == 1);
+  CHECK(z.nearest(0.0f, 0.0f, 10.0f, &w) < 0.0f && w == 2);
+  CHECK(z.nearest(0.0f, 0.0f, 17.0f, &w) > 0.0f && w == 1);   // 5 m above the second
+  z.place(10.0f, 0.0f, kPi / 2.0f);                            // the dongle elsewhere, north turned to the east
+  CHECK_NEAR(z.nearest(10.0f, 50.0f, 17.0f, &w), -8.0f, 0.01f);
+
+  // Flown: towards a point straight behind one, two or three areas, from many
+  // sides and speeds, in a point-mass turn: never inside, always there.
+  int inside = 0, missed = 0, n = 0;
+  float worst = 1e9f;
+  const char* sets[3][3] = {{"0/0/0/0/12/0", nullptr, nullptr}, {"-25/10/25/10/8/0", "0/45/0/45/6/0", nullptr}, {"-20/0/20/0/8/0", "45/25/45/60/8/0", "-45/20/-45/20/10/0"}};
+  for (auto& st : sets) {
+    NoFly a;
+    int k = 0;
+    while (k < 3 && st[k]) ++k;
+    a.begin(k);
+    for (int i = 0; i < k; ++i) CHECK(a.set(i + 1, st[i]));
+    CHECK(a.commit(a.checksum()) == nullptr);
+    for (int dir = 0; dir < 24; ++dir) {
+      for (float v = 10.0f; v < 18.0f; v += 3.5f) {
+        const float th = static_cast<float>(dir) * 0.2618f;
+        NoFlyState s = {-130.0f * cosf(th), -130.0f * sinf(th), th, v, 0.0f, 10.0f};
+        const float gn = -s.n, ge = -s.e;
+        int8_t side = 0;
+        float course = 0.0f, near = 1e9f;
+        bool there = false, on = false;
+        for (int t = 0; t < 1200 && !there; ++t) {
+          const float want = atan2f(ge - s.e, gn - s.n);
+          if (t % 2 == 0) on = a.steer(s, NoFlyWish{true, want}, 8.0f, 0.5236f, 1.2f, &side, &course);
+          const float roll = clampf(1.2f * wrapPi((on ? course : want) - s.course), -0.5236f, 0.5236f);
+          s.bank += clampf(roll - s.bank, -0.05f, 0.05f);
+          s.course = wrapPi(s.course + kGravity * tanf(s.bank) / v * 0.05f);
+          s.n += v * cosf(s.course) * 0.05f;
+          s.e += v * sinf(s.course) * 0.05f;
+          near = minf(near, a.nearest(s.n, s.e, 10.0f, &w));
+          there = sqrtf(sqf(s.n - gn) + sqf(s.e - ge)) < 15.0f;
+        }
+        ++n;
+        inside += near < 0.0f;
+        missed += !there;
+        worst = minf(worst, near);
+      }
+    }
+  }
+  printf("  %d flights past them: nearest %.1f m, inside %d, did not get there %d\n", n, static_cast<double>(worst), inside, missed);
+  CHECK(inside == 0 && missed == 0 && worst > 4.0f);
+}
+
 int main() {
   testFlightPlan();
+  testNoFly();
   testGlidePlan();
   testRingFit();
   testFtmReach();

@@ -60,8 +60,8 @@ Saved plans are kept with the ground station's settings on that computer
 Refused: missing numbers, too low or too high, closer to the dongle than it is
 high, circles outside 30-200 m, outside `fence_range_m`. Pointed out: past the
 ranging, passing over the ground station (15 m), small circles, longer than the
-flight-time limit. **It knows nothing about trees and buildings**: on the
-simulator's fields the map shows them, on a real one look.
+flight-time limit, legs through a no-fly area. **It knows nothing about trees and
+buildings you have not drawn** as no-fly areas ([no-fly.md](no-fly.md)).
 
 ## Results (simulators)
 

@@ -6,9 +6,7 @@
 
 namespace fc {
 
-namespace {
-// A plain decimal number; stops at the first other character.
-const char* number(const char* s, float* v) {
+const char* planNumber(const char* s, float* v) {
   bool neg = false, any = false;
   if (*s == '-') { neg = true; ++s; }
   float x = 0.0f, d = 0.1f;
@@ -18,7 +16,17 @@ const char* number(const char* s, float* v) {
   *v = neg ? -x : x;
   return any ? s : nullptr;
 }
-int32_t r10(float v) { return static_cast<int32_t>(floorf(v * 10.0f + 0.5f)); }
+int32_t planTenths(float v) { return static_cast<int32_t>(floorf(v * 10.0f + 0.5f)); }
+
+uint16_t planCrc(uint16_t c, int32_t v) {
+  for (int sh = 8; sh >= 0; sh -= 8) {
+    c ^= static_cast<uint16_t>(((v >> sh) & 0xFF) << 8);
+    for (int b = 0; b < 8; ++b) c = static_cast<uint16_t>(c & 0x8000 ? (c << 1) ^ 0x1021 : c << 1);
+  }
+  return c;
+}
+
+namespace {
 bool inside(float v, float lo, float hi) { return v >= lo && v <= hi; }  // (false for NaN)
 }  // namespace
 
@@ -50,7 +58,7 @@ bool FlightPlan::set(int i, const char* s) {
   float v[6];
   for (int k = 0; k < 6; ++k) {
     if (!s) return false;
-    s = number(s, &v[k]);
+    s = planNumber(s, &v[k]);
     if (!s || (k < 5 && *s++ != '/')) return false;
   }
   if ((*s != 't' && *s != 's') || s[1] != '\0' || !inside(v[3], 0.0f, 2.0f)) return false;
@@ -67,22 +75,17 @@ bool FlightPlan::set(int i, const char* s) {
 // CRC-16/CCITT over the numbers as sent (tenths), high byte first.
 uint16_t FlightPlan::checksum() const {
   uint16_t c = 0xFFFF;
-  const auto add = [&c](int32_t v) {
-    for (int sh = 8; sh >= 0; sh -= 8) {
-      c ^= static_cast<uint16_t>(((v >> sh) & 0xFF) << 8);
-      for (int b = 0; b < 8; ++b) c = static_cast<uint16_t>(c & 0x8000 ? (c << 1) ^ 0x1021 : c << 1);
-    }
-  };
+  const auto add = [&c](int32_t v) { c = planCrc(c, v); };
   add(n_);
   add(laps_);
   for (uint8_t i = 0; i < n_; ++i) {
     const PlanPoint& p = p_[i];
-    add(r10(p.dist));
-    add(r10(p.radial));
-    add(r10(p.alt));
+    add(planTenths(p.dist));
+    add(planTenths(p.radial));
+    add(planTenths(p.alt));
     add(p.speed);
-    add(r10(p.radius));
-    add(r10(p.amount));
+    add(planTenths(p.radius));
+    add(planTenths(p.amount));
     add(p.seconds ? 1 : 0);
   }
   return c;

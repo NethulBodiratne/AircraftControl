@@ -1,5 +1,6 @@
-// Flying the flight plan (phase PLAN, mission 6): FlightController's part of
-// flight_plan.h. See docs/flight-plan.md.
+// Flying the flight plan (phase PLAN, mission 6) and keeping out of the no-fly
+// areas: FlightController's part of flight_plan.h and no_fly.h. See
+// docs/flight-plan.md and docs/no-fly.md.
 #include <math.h>
 #include <string.h>
 
@@ -13,6 +14,16 @@ namespace {
 const float kPlanBank = 30.0f;        // deg, on the legs
 const uint32_t kPlanBadMs = 5000u;    // position not good enough for this long ends the plan
 const uint32_t kPlanNoOriginMs = 30000u;
+// A whole number up to 99999, -1 = none.
+long num(const char* s) {
+  long v = 0;
+  if (!s || !*s) return -1L;
+  for (; *s; ++s) {
+    if (*s < '0' || *s > '9' || v > 99999) return -1L;
+    v = v * 10 + (*s - '0');
+  }
+  return v;
+}
 }  // namespace
 
 bool FlightController::planEditable() const { return !armed_ && phase_ != FC_PHASE_WAIT_READY; }
@@ -20,15 +31,6 @@ bool FlightController::planEditable() const { return !armed_ && phase_ != FC_PHA
 // The "plan" command: new N LAPS | I DIST/RADIAL/ALT/SPEED/RADIUS/AMOUNT(t|s)
 // | ok CHECKSUM | clear. nullptr = done, else what is wrong.
 const char* FlightController::planCommand(const char* a, const char* b, const char* c) {
-  const auto num = [](const char* s) {
-    long v = 0;
-    if (!s || !*s) return -1L;
-    for (; *s; ++s) {
-      if (*s < '0' || *s > '9' || v > 99999) return -1L;
-      v = v * 10 + (*s - '0');
-    }
-    return v;
-  };
   if (!a) return "use: plan new N LAPS | plan I DIST/RADIAL/ALT/SPEED/RADIUS/AMOUNT(t|s) | plan ok CHECKSUM | plan clear";
   if (!planEditable()) return "disarm first";
   if (!strcmp(a, "clear")) {
@@ -299,6 +301,102 @@ FlightController::PlanInfo FlightController::planInfo() const {
     r.tE += pf_.oE;
     r.alt = plan_.at(pf_.cur).alt;
   }
+  return r;
+}
+
+// ---------------------------------------------------------------------------
+// No-fly areas
+// ---------------------------------------------------------------------------
+
+// The "nofly" command: new N | I N1/E1/N2/E2/R/TOP | ok CHECKSUM | clear.
+// nullptr = done, else what is wrong.
+const char* FlightController::noFlyCommand(const char* a, const char* b) {
+  if (!a) return "use: nofly new N | nofly I N1/E1/N2/E2/R/TOP | nofly ok CHECKSUM | nofly clear";
+  if (!planEditable()) return "disarm first";
+  if (!strcmp(a, "clear")) {
+    noFly_.clear();
+    return nullptr;
+  }
+  if (!strcmp(a, "new")) return noFly_.begin(static_cast<int>(num(b))) ? nullptr : "1-12 areas";
+  if (!strcmp(a, "ok")) {
+    const long crc = num(b);
+    if (crc < 0 || crc > 0xFFFF) return "checksum";
+    if (noFly_.ready() && noFly_.crc() == crc) return nullptr;  // sent again: still fine
+    return noFly_.commit(static_cast<uint16_t>(crc));
+  }
+  const long i = num(a);
+  return i > 0 && noFly_.set(static_cast<int>(i), b) ? nullptr : "area not accepted";
+}
+
+// After the phase logic, before the controllers: when the way the phase chose
+// leads into an area, turns past it instead. Not on the final approach, not
+// without the motor (it lands where it can reach) and not for the pilot, who is
+// only warned.
+void FlightController::runNoFly() {
+  if (!noFly_.ready() || !armed_ || !airborne_) {
+    nfAct_ = noFly_.ready() ? NOFLY_WATCHING : NOFLY_OFF;
+    nfWhich_ = 0;
+    return;
+  }
+  const NavOutput& no = nav_.out();
+  if (no.dlState == DL_LOCKED && (!nfPlaced_ || nowMs_ - nfMs_ >= 100u)) {
+    noFly_.place(no.dlN, no.dlE, p_.mag_decl_deg * kDegToRad);
+    nfPlaced_ = true;
+  }
+  const bool seen = nfPlaced_ && (no.mode == NAV_VIO || no.mode == NAV_DEADRECKON) && no.posSd < 25.0f;
+  if (seen || nfSeenMs_ == 0) nfSeenMs_ = nowMs_;
+  if (!seen) {
+    nfAct_ = NOFLY_BLIND;
+    nfWhich_ = 0;
+    nfSide_ = 0;
+    if (!nfTold_ && nowMs_ - nfSeenMs_ > (nfPlaced_ ? 5000u : 40000u)) {  // (the search takes its time)
+      nfTold_ = true;
+      emit(EV_NOFLY_BLIND);
+    }
+    return;
+  }
+  nfTold_ = false;
+  const float vg = sqrtf(no.vN * no.vN + no.vE * no.vE);
+  const float chi = vg > 3.0f ? atan2f(no.vE, no.vN) : att_.yaw();
+  const float bank = minf(30.0f, p_.roll_max_deg) * kDegToRad;
+  if (nfMs_ == 0 || nowMs_ - nfMs_ >= 100u) {
+    nfMs_ = nowMs_;
+    const uint8_t was = nfAct_;
+    nfNear_ = noFly_.nearest(no.pN, no.pE, alt_.altitude(), &nfWhich_);
+    const bool may = !manual_ && !avoidKind_ && controlsActive_ &&
+                     (phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_SEARCH || phase_ == FC_PHASE_PLAN ||
+                      phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE || phase_ == FC_PHASE_LINK_RECOVER ||
+                      (phase_ == FC_PHASE_CRUISE && leg_ != LEG_G_FINAL && leg_ != LEG_TURN_FINAL)) &&
+                     alt_.altitude() > 5.0f;
+    bool turn = false;
+    if (may) {
+      const NoFlyState s = {no.pN, no.pE, chi, vg, att_.roll(), alt_.altitude()};
+      const NoFlyWish w = {useHeading_, useHeading_ ? wrapPi(hdgSp_ + wrapPi(chi - att_.yaw())) : rollSp_};
+      const float margin = p_.nofly_margin_m + clampf(no.posSd - 3.0f, 0.0f, 10.0f);
+      turn = noFly_.steer(s, w, margin, bank, p_.hdg_kp, &nfSide_, &nfCourse_);
+    } else {
+      nfSide_ = 0;
+    }
+    nfAct_ = nfWhich_ && nfNear_ < 0.0f ? NOFLY_INSIDE : turn ? NOFLY_TURNING : NOFLY_WATCHING;
+    if (nfAct_ != was && (nfAct_ == NOFLY_INSIDE || (nfAct_ == NOFLY_TURNING && was != NOFLY_INSIDE)) &&
+        (nfEvMs_ == 0 || nowMs_ - nfEvMs_ > 8000u || nfAct_ == NOFLY_INSIDE)) {
+      nfEvMs_ = nowMs_;
+      emit(nfAct_ == NOFLY_INSIDE ? EV_NOFLY_IN : EV_NOFLY_TURN, nfWhich_);
+    }
+  }
+  if (nfSide_ == 0) return;
+  useHeading_ = false;
+  rollSp_ = clampf(p_.hdg_kp * wrapPi(nfCourse_ - chi), -bank, bank);
+}
+
+FlightController::NoFlyInfo FlightController::noFlyInfo() const {
+  NoFlyInfo r;
+  r.state = static_cast<uint8_t>(noFly_.ready() ? PLAN_READY : noFly_.receiving() ? PLAN_RECEIVING : PLAN_NONE);
+  r.n = noFly_.count();
+  r.crc = noFly_.ready() ? noFly_.crc() : 0;
+  r.act = r.state == PLAN_READY ? nfAct_ : static_cast<uint8_t>(NOFLY_OFF);
+  r.which = nfWhich_;
+  r.near = nfWhich_ ? nfNear_ : 0.0f;
   return r;
 }
 

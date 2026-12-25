@@ -77,13 +77,12 @@
   const tenth = (v) => Math.floor(v * 10 + 0.5);
   const clean = (v) => tenth(v) / 10;
   function fields(plan, p) { return [clean(p.d), clean(radial(plan, p)) % 360, clean(p.h), p.spd | 0, clean(p.r || 0), p.r ? clean(p.amt) : 0, p.unit === "s" ? 1 : 0]; }
-  function checksum(plan) {
+  function crc(numbers) {
     let c = 0xFFFF;
-    const add = (v) => { for (const b of [(v >> 8) & 255, v & 255]) { c ^= b << 8; for (let k = 0; k < 8; k++) c = (c & 0x8000 ? (c << 1) ^ 0x1021 : c << 1) & 0xFFFF; } };
-    add(plan.pts.length); add(plan.laps);
-    for (const p of plan.pts) { const f = fields(plan, p); add(tenth(f[0])); add(tenth(f[1])); add(tenth(f[2])); add(f[3]); add(tenth(f[4])); add(tenth(f[5])); add(f[6]); }
+    for (const v of numbers) for (const b of [(v >> 8) & 255, v & 255]) { c ^= b << 8; for (let k = 0; k < 8; k++) c = (c & 0x8000 ? (c << 1) ^ 0x1021 : c << 1) & 0xFFFF; }
     return c;
   }
+  const checksum = (plan) => crc([plan.pts.length, plan.laps, ...plan.pts.flatMap((p) => { const f = fields(plan, p); return [tenth(f[0]), tenth(f[1]), tenth(f[2]), f[3], tenth(f[4]), tenth(f[5]), f[6]]; })]);
   // The commands that load it: first, then the points, then the check.
   function commands(plan) {
     return { first: `plan new ${plan.pts.length} ${plan.laps}`,
@@ -99,5 +98,5 @@
   // Turns "from" angles into "to" angles or back; the points stay where they are.
   function setTo(plan, to) { if (plan.to !== to) { plan.to = to; for (const p of plan.pts) p.a = Math.round(wrap(p.a + 180) * 10) / 10; } }
 
-  globalThis.FlightPlan = { MAX, SPEED, LIMITS, blank, point, radial, ground, xy, fromXY, path, check, checksum, commands, read, setTo, clock, wrap, angle180 };
+  globalThis.FlightPlan = { MAX, SPEED, LIMITS, blank, point, radial, ground, xy, fromXY, path, check, crc, checksum, commands, read, setTo, clock, wrap, angle180 };
 })();

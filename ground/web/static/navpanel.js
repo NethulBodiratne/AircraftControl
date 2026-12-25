@@ -261,6 +261,7 @@ function drawNavMap(cv, compact) {
   ctx.fillStyle = cssVar("--muted"); ctx.font = font(11); ctx.textAlign = "left";
   if (!compact) ctx.fillText(`grid ${step} m · north up · centre = take-off point · the dongle is found in flight`, 6, 14);
   drawRunway(ctx, X, Y, compact);
+  if (located && areasOnPlane()) areasDraw(ctx, X, Y, sc, l.dl_n, l.dl_e, compact);
   { const sy = msg("SYS"); if (located && sy && sy.armed && sy.mission === 6) planDraw(ctx, X, Y, sc, l.dl_n, l.dl_e, compact); }
   // home radius (link_home_r_m) and the radio range ring
   const homeR = paramValue("link_home_r_m") || 25;

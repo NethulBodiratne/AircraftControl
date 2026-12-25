@@ -153,6 +153,12 @@ class GcsBridge:
                     self.console(f"rejected: {exc}")
         elif cmd == "glide":
             self.console("gliding down" if core.request_glide() else "glide refused (not flying)")
+        elif cmd == "return":
+            bad = core.request_return()
+            self.console("return refused: " + bad if bad else "returning to land")
+        elif cmd in ("plan", "nofly"):
+            bad = core.plan_command(cmd, args)
+            self.console(f"{cmd} refused: {bad}" if bad else f"{cmd} ok")
         elif cmd == "runway":
             self.console("runway ok" if core.runway(*args) else "use: runway here | runway DN DE HDG [ok]")
         elif cmd == "avoid" and args:

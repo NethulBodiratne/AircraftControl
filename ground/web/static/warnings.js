@@ -300,6 +300,15 @@ function collectAlerts() {
     add("gearup", "warning", "GEAR NOT DOWN on the approach", { say: "Gear", every: 8, pfd: "GEAR" });
   if (sys.calibrated === 0 && armed) add("nocal", "warning", "ARMED BUT NOT CALIBRATED", { say: "Not calibrated", every: 10 });
 
+  // ---- no-fly areas ----
+  const nfz = fresh("NFZ", 4) ? msg("NFZ") : null;
+  if (airborne && nfz && nfz.st === 2) {
+    if (nfz.act === 3) add("nofly", "warning", `INSIDE NO-FLY AREA ${nfz.which}`, { say: "No fly area", every: 6, pfd: "NO-FLY AREA" });
+    else if (nfz.act === 2) add("noflyturn", "info", `Turning away from no-fly area ${nfz.which}`);
+    else if (nfz.act === 1 && sys.gcs_manual && nfz.which && nfz.near < 25) add("noflynear", "caution", `NO-FLY AREA ${nfz.which}, ${nfz.near.toFixed(0)} m`, { say: "No fly area ahead", every: 8, pfd: "NO-FLY AREA" });
+    else if (nfz.act === 4) add("noflyblind", /CLIMB|SEARCH|TOROLL/.test(phase) ? "info" : "caution", "No-fly areas not watched: the plane does not know where it is relative to the dongle", { say: "No fly areas not watched", every: 30 });
+  }
+
   // ---- GPS / obstacles ----
   if (W.prev.hadGps && !fresh("GPS", 3)) add("gpslost", "caution", "GPS LOST", { say: "G P S lost", every: 20 });
   if (fresh("GPS", 3)) W.prev.hadGps = true;

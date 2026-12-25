@@ -892,6 +892,11 @@ void pollTelemetry() {
       if (p.state) n = tlm::encodeFpl(buf, sizeof(buf), s, p);
       break;
     }
+    case tlm::MSG_NFZ: {
+      const fc::FlightController::NoFlyInfo z = gFc.noFlyInfo();
+      if (z.state) n = tlm::encodeNfz(buf, sizeof(buf), s, z);
+      break;
+    }
     case tlm::MSG_GLD:
       if (gFc.inFlight()) n = tlm::encodeGld(buf, sizeof(buf), s, gFc);
       break;
@@ -1101,6 +1106,10 @@ void handleCommand(char* line) {
     Serial.print(F(", dropped frames ")); Serial.println(gTlmDropped);
   } else if (!strcmp(cmd, "glide")) {
     Serial.println(gFc.requestGlide() ? F("gliding down") : F("glide refused (not flying)"));
+  } else if (!strcmp(cmd, "return")) {
+    const char* bad = gFc.requestReturn();
+    Serial.print(bad ? F("return refused: ") : F("returning to land"));
+    Serial.println(bad ? bad : "");
   } else if (!strcmp(cmd, "powersave") && a1) {
     const bool on = !strcmp(a1, "on") || !strcmp(a1, "1");
     gFc.params().power_save = on ? 1.0f : 0.0f;
@@ -1112,6 +1121,10 @@ void handleCommand(char* line) {
   } else if (!strcmp(cmd, "plan")) {
     const char* bad = gFc.planCommand(a1, a2, strtok(nullptr, " "));
     Serial.print(bad ? F("plan refused: ") : F("plan ok"));
+    Serial.println(bad ? bad : "");
+  } else if (!strcmp(cmd, "nofly")) {
+    const char* bad = gFc.noFlyCommand(a1, a2);
+    Serial.print(bad ? F("nofly refused: ") : F("nofly ok"));
     Serial.println(bad ? bad : "");
   } else if (!strcmp(cmd, "runway")) {
     char* a3 = strtok(nullptr, " ");

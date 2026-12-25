@@ -56,7 +56,7 @@ Vec3 AttitudeEstimator::bodyToNed(const Vec3& v) const {
 }
 
 void AttitudeEstimator::update(const float gyro[3], const float accel[3],
-                               float airspeed, float dt) {
+                               float airspeed, float dt, bool measured) {
   float gx = gyro[0], gy = gyro[1], gz = gyro[2];
 
   // Remove centripetal acceleration (omega x v with v = [V,0,0]).
@@ -64,6 +64,8 @@ void AttitudeEstimator::update(const float gyro[3], const float accel[3],
   if (airspeed > 3.0f) {
     fy -= airspeed * gz;   // a_y = V r
     fz += airspeed * gy;   // a_z = -V q
+  }
+  if (airspeed > 3.0f && measured) {
     // a_x = dV/dt. The airspeed's change is only known through a low pass; the
     // accelerometer's own reading beyond gravity goes through the same one, or
     // every start and end of a braking would still look like a pitch angle. A

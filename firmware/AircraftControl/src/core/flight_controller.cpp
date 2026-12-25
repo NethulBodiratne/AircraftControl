@@ -479,6 +479,33 @@ bool FlightController::requestGlide() {
   return true;
 }
 
+const char* FlightController::requestReturn() {
+  if (!armed_ || !airborne_) {
+    emit(EV_RETURN_NO);
+    return "not flying";
+  }
+  const bool own = phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_SEARCH || phase_ == FC_PHASE_PLAN ||
+                   phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE || phase_ == FC_PHASE_LINK_RECOVER ||
+                   phase_ == FC_PHASE_MANUAL || (phase_ == FC_PHASE_CRUISE && !landingStarted_ && leg_ < LEG_G_JOIN);
+  if (!own) emit(EV_RETURN_NO);
+  if (!own) return phase_ == FC_PHASE_CRUISE || phase_ == FC_PHASE_APPROACH || phase_ == FC_PHASE_FLARE ? "already landing" : "not now";
+  if (manual_) {  // it takes over from the pilot, as at the geofence
+    manual_ = false;
+    manualBlock_ = true;
+    resetControllers();
+  }
+  emit(EV_RETURN);
+  returnReq_ = true;
+  missionTimeUp_ = true;
+  manualWasActive_ = false;
+  fenceReturn_ = false;
+#if FC_NAV
+  if (phase_ == FC_PHASE_PLAN) endPlan(PLAN_END_PILOT);
+#endif
+  if (phase_ != FC_PHASE_CLIMB) setPhase(FC_PHASE_ORBIT);  // a climb is finished first
+  return nullptr;
+}
+
 void FlightController::requestDisarm(bool force) {
   if (armed_ && (!airborne_ || force)) disarm();
 }
@@ -594,6 +621,9 @@ void FlightController::update(const FcSensorFrame& raw, uint32_t nowUs,
   }
   tk_.fbwStab = (phase_ == FC_PHASE_MANUAL && fbwCmd_.stabilized) ? 1 : 0;
   checkCrash(s);
+#if FC_NAV
+  runNoFly();
+#endif
   applyAvoidance();
 
   Efforts e = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
@@ -836,15 +866,17 @@ void FlightController::updateEstimates(const FcSensorFrame& s, float dt) {
     // cruise speed. Flying faster than the speed assumed here under-reads the
     // bank, and the plane then banks too far.
     float vComp = airspeed_;
+    bool measured = vComp >= 0.0f;
     if (vComp < 0.0f && airborne_) {
       const float vc = p_.cruise_speed_mps;
       vComp = vc;
 #if FC_NAV
       const NavOutput& no = nav_.out();
       if (no.mode == NAV_VIO || no.mode == NAV_DEADRECKON) vComp = clampf(no.va, 0.7f * vc, 2.0f * vc);
+      measured = no.mode == NAV_VIO;
 #endif
     }
-    att_.update(gyro_, accel_, vComp, dt);
+    att_.update(gyro_, accel_, vComp, dt, measured);
 #if FC_REDUNDANCY
     // Magnetometer heading: snap on the first fix, follow it quickly while
     // disarmed (the plane is being carried about), then only a slow pull in
@@ -1593,7 +1625,7 @@ void FlightController::checkFence() {
 
 // After the climb, or after the dongle search: the selected mission.
 void FlightController::enterMission() {
-  if (mission_ == FC_MISSION_ORBIT) {
+  if (mission_ == FC_MISSION_ORBIT || returnReq_) {
     setPhase(FC_PHASE_ORBIT);
 #if FC_NAV
   } else if (mission_ == FC_MISSION_PLAN) {
@@ -2604,7 +2636,12 @@ bool FlightController::tryArm(const FcSensorFrame& s) {
   seenPlain_ = false;
   gustLp_ = lineOff_ = 0.0f;
   bounceSinceMs_ = 0;
-  missionTimeUp_ = false;
+  missionTimeUp_ = returnReq_ = false;
+#if FC_NAV
+  nfPlaced_ = nfTold_ = false;
+  nfSide_ = 0;
+  nfSeenMs_ = 0;
+#endif
   landingStarted_ = false;
   manualWasActive_ = false;
   cal_.reset(static_cast<uint8_t>(p_.cal_mask + 0.5f), p_);
@@ -3117,7 +3154,7 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       if (alt >= p_.target_alt_m - 0.5f) {
 #if FC_NAV
         // The ground dongle not located yet: search for it first.
-        if (wantSearch()) {
+        if (!returnReq_ && wantSearch()) {
           searchMode_ = -1;
           searchBand_ = 0;
           setPhase(FC_PHASE_SEARCH);
@@ -3239,12 +3276,12 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
           // more), else where it is (position unknown).
           if (!homing) enterEmergencyLand();
 #if FC_NAV
-        } else if (waitForRunway()) {
+        } else if (!returnReq_ && waitForRunway()) {
           // land_at 2: stay beside it until it is known and confirmed.
           if (!rwyWait_) emit(EV_RWY_WAIT);
           rwyWait_ = true;
-        } else if (mission_ == FC_MISSION_PLAN && alt > altSp_ + 3.0f && tp < 60.0f) {
-          // A plan may end high up: down to the circling height first.
+        } else if ((mission_ == FC_MISSION_PLAN || returnReq_) && alt > altSp_ + 3.0f && tp < 60.0f) {
+          // A plan (or a "return") may end high up: down to the circling height first.
         } else if (p_.land_at > 0.5f && !reachBack_ && guidedPossible() && startGuided()) {
           rwyWait_ = false;
 #endif

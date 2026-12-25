@@ -15,6 +15,7 @@
 #include "events.h"
 #include "fc_types.h"
 #include "flight_plan.h"
+#include "no_fly.h"
 #include "glide_plan.h"
 #include "inflight_cal.h"
 #include "mixer.h"
@@ -106,6 +107,9 @@ class FlightController {
   const GlideInfo& glideInfo() const { return gl_; }
   // Ground-station "glide": motor off, circle down and land, now.
   bool requestGlide();
+  // Ground-station "return": end the mission, fly back and land.
+  // nullptr = on its way, else why not.
+  const char* requestReturn();
   // Retractable gear, pilot command (manual flying only, or "down" any time).
   bool requestGear(bool down);
   // Bench calibration of the gear position feedback (disarmed, plane held
@@ -179,6 +183,14 @@ class FlightController {
     float togo, tN, tE, alt, left;                 // left: turns or s still to circle
   };
   PlanInfo planInfo() const;
+  // No-fly areas (no_fly.h): the "nofly" command and what telemetry shows.
+  const char* noFlyCommand(const char* a, const char* b);
+  struct NoFlyInfo {
+    uint8_t state, n, act, which;  // state as PlanState up to 2; act: NoFlyAct; which: nearest area, from 1
+    uint16_t crc;
+    float near;                    // m to its edge, negative inside
+  };
+  NoFlyInfo noFlyInfo() const;
   const NavOutput& nav() const { return nav_.out(); }
   const NavFilter& navFilter() const { return nav_; }
   // Simulator baseline only ("the dongle is at the take-off point", the old
@@ -566,7 +578,17 @@ class FlightController {
   void planNext(bool cut);
   void endPlan(uint8_t why);
   void runPlan();
+  // --- no-fly areas ---
+  enum NoFlyAct { NOFLY_OFF = 0, NOFLY_WATCHING, NOFLY_TURNING, NOFLY_INSIDE, NOFLY_BLIND };
+  NoFly noFly_;
+  uint8_t nfAct_ = NOFLY_OFF, nfWhich_ = 0;
+  int8_t nfSide_ = 0;
+  bool nfPlaced_ = false, nfTold_ = false;
+  float nfNear_ = 0.0f, nfCourse_ = 0.0f;
+  uint32_t nfMs_ = 0, nfSeenMs_ = 0, nfEvMs_ = 0;
+  void runNoFly();
 #endif
+  bool returnReq_ = false;      // "return": the mission is over, land
   void enterMission();          // after the climb (or the search): orbit, tune or circuit
 
   FcStatus st_;

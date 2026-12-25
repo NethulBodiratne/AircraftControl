@@ -318,3 +318,8 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
 .plantable input, .plantable select { padding: 4px 6px; }
 .plantable th, .plantable td { padding: 4px 5px !important; }
 .plantable tr.sel td { background: var(--panel-2); }
+/* checklist */
+.checks { list-style: none; margin: 6px 0 0; padding: 0; }
+.checks li { display: grid; grid-template-columns: minmax(130px, 34%) 1fr; gap: 10px; padding: 6px 8px; border-left: 4px solid var(--line); margin-bottom: 4px; font-size: 13.5px; }
+.checks li.ok { border-color: var(--ok); } .checks li.warn { border-color: var(--warn); } .checks li.crit { border-color: var(--crit); }
+#check-hand li { display: block; border-left: 0; padding: 4px 0; } #check-hand label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }

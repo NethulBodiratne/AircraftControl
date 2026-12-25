@@ -172,7 +172,7 @@ const fmtN = (v) => (typeof v === "number" ? v.toFixed(1) : String(v));
     };
     const tree = (n, e) => [{ n, e, h: 17, r: 4, cls: "tree" }];
     for (const [name, trees] of [["tree right of the climb-out", tree(105, 4)], ["tree left of the climb-out", tree(105, -8)],
-      ["tree inside the crosswind turn", tree(144, 15)], ["tree outside the crosswind turn", tree(154, -6)]]) {
+      ["tree inside the crosswind turn", tree(144, 15)], ["tree outside the crosswind turn", tree(146, -2)]]) {
       const a = await runCase(trees, null);
       if (!a.pick) { check(false, name + ": no avoidance planned"); continue; }
       const L = await runCase(trees, "left", a.pick.t), R = await runCase(trees, "right", a.pick.t);

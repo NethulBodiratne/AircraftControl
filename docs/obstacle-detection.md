@@ -16,8 +16,18 @@ with what it finds ([ground-station.md](ground-station.md), "Obstacle avoidance"
    to its foot and the plane's height give how far away it is. A trunk or post is
    followed down to its foot even where the network is only half sure; otherwise the
    crown's lower edge would be taken for the foot, up to 1.7 times too far.
+   The angle is measured **from the horizon in the picture**, not from the attitude
+   in the telemetry: at 8 m height one degree makes a tree 200 m away look 100 m away.
+   Behind trees, where no horizon is to be seen, the ground and the sky still limit it.
 5. **Followed on the ground** from picture to picture and averaged. It counts from
    the second picture on; a large one the network is sure of counts at once.
+6. **Patches of ground** (a runway, a road, a field's edge) are sometimes taken for a
+   building. One that lies wholly below the horizon and seems to grow as the plane
+   comes nearer is flat: something upright keeps its height. It is left out unless it
+   was seen well and from more than 25 m. On the landing the runway itself is left out,
+   below 4 m everything but people and vehicles.
+7. **The warning** comes under 8 s before the obstacle, after 0.6 s of being in the way;
+   at once under 4 s.
 
 ## Which network
 
@@ -75,6 +85,18 @@ buildings (3) and poles (1) stood near enough to say anything. Fences were not f
 fields: without avoidance 18 crashes, with the network 3, all three while the
 (two-core, busy) test computer took 380-450 ms a picture; most took 220-360 ms. Seven
 fields happen to miss the tree by themselves.
+
+**False warnings** (25 Dec, 14 recorded browser-simulator flights, 4160 samples of
+0.2 s, scored against what was really there). Before: 152 false in 2979 samples of the
+first 11 flights; one in twenty moments, on fields where nothing was in the way. After:
+5 in all 14. Of 50 moments with a tree, house or pole less than 7 s ahead 48 were
+announced (before 50); the two missing came one step later. Three causes:
+
+* the plane's own pitch was up to 12° off after the climb, because braking looks like
+  a pitch angle to the accelerometer. Corrected in the flight code
+  (`attitude_estimator.cpp`), 1° now; the horizon in the picture brings it to 0.1°;
+* the foot of far things was followed one cell too far down: half the distance;
+* patches of ground, above all the runway on the approach.
 
 ## Limits
 

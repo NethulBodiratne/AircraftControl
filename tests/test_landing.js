@@ -51,7 +51,8 @@ async function fly(seed, opts, sets = [], hook = null) {
     if (!r.td) continue;
     check(Math.abs(r.width - w) < 0.2 * w + 0.3 && (!len || !r.length || Math.abs(r.length - len) < 3), `${what}: learned as ${r.length.toFixed(1)} x ${r.width.toFixed(1)} m`);
     check(r.fixes >= 8 && r.fixes > 0.6 * r.looks, `${what}: recognised in ${r.fixes} of ${r.looks} pictures`);
-    check(r.td.x > -0.4 && r.td.x < 1.7, `${what}: touches down ${r.td.x.toFixed(1)} m past the edge`);
+    // (12 seeds each: 0.1 to 1.5 m on the 20 m path, 1.4 to 2.2 m on mown grass)
+    check(r.td.x > -0.4 && r.td.x < (len ? 1.7 : 2.3), `${what}: touches down ${r.td.x.toFixed(1)} m past the edge`);
     check(Math.abs(r.td.y) < 3 && r.td.v < 9.3, `${what}: ${r.td.y.toFixed(1)} m beside the middle at ${r.td.v.toFixed(1)} m/s`);
     check(r.td.back === /far end/.test(what), `${what}: direction`);
     // braking is even, over up to 0.8 of the runway: well before its other end

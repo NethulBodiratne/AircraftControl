@@ -109,6 +109,8 @@ int main() {
   memset(&pi, 0, sizeof(pi));
   pi.state = 3; pi.n = 4; pi.laps = 2; pi.crc = 51234; pi.cur = 2; pi.lap = 1; pi.stage = 1; pi.togo = 12.0f; pi.tN = -30.0f; pi.tE = 77.0f; pi.alt = 15.0f; pi.left = 1.5f;
   tlm::encodeFpl(buf, sizeof(buf), st, pi); fputs(buf, stdout);
+  const fc::FlightController::NoFlyInfo nz = {2, 3, 2, 1, 24220, -4.0f};
+  tlm::encodeNfz(buf, sizeof(buf), st, nz); fputs(buf, stdout);
   fc::FlightController gfc;
   gfc.begin();
   tlm::encodeGld(buf, sizeof(buf), st, gfc); fputs(buf, stdout);

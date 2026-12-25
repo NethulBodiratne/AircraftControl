@@ -187,6 +187,10 @@ FC_EXPORT int fc_tlm_frame(void* h, int msg, const FcSensorFrame* f,
       const fc::FlightController::PlanInfo p = s->fc.planInfo();
       return p.state ? static_cast<int>(tlm::encodeFpl(buf, c, st, p)) : 0;
     }
+    case tlm::MSG_NFZ: {
+      const fc::FlightController::NoFlyInfo z = s->fc.noFlyInfo();
+      return z.state ? static_cast<int>(tlm::encodeNfz(buf, c, st, z)) : 0;
+    }
     case tlm::MSG_RWY: return o->armed ? static_cast<int>(tlm::encodeRwy(buf, c, st, s->fc.runwayInfo())) : 0;
     case tlm::MSG_GLD: return s->fc.inFlight() ? static_cast<int>(tlm::encodeGld(buf, c, st, s->fc)) : 0;
     case tlm::MSG_GLP: return s->fc.inFlight() ? static_cast<int>(tlm::encodeGlp(buf, c, st, s->fc)) : 0;
@@ -250,6 +254,12 @@ FC_EXPORT int fc_request_avoid(void* h, int kind) {
 FC_EXPORT const char* fc_plan(void* h, const char* a, const char* b, const char* c) {
   return static_cast<Sim*>(h)->fc.planCommand(a, b, c);
 }
+
+// "nofly" and "return" commands: nullptr = accepted, else why not.
+FC_EXPORT const char* fc_nofly(void* h, const char* a, const char* b) {
+  return static_cast<Sim*>(h)->fc.noFlyCommand(a, b);
+}
+FC_EXPORT const char* fc_return(void* h) { return static_cast<Sim*>(h)->fc.requestReturn(); }
 
 // "runway" command: "here" or DN DE HDG(deg), ok
 FC_EXPORT int fc_runway(void* h, const char* a, const char* b, const char* c, const char* d) {
