@@ -4,6 +4,7 @@ The structs below MUST match firmware/AircraftControl/src/core/fc_types.h.
 fc_struct_sizes() is checked at load time so a mismatch fails loudly.
 """
 import ctypes
+import math
 import os
 import sys
 
@@ -11,11 +12,11 @@ FC_RC_CHANNELS = 6
 
 PHASES = ["BOOT", "CALIB", "DISARM", "ARMING", "TAXI", "TOROLL", "CLIMB",
           "CRUISE", "ORBIT", "APPRCH", "FLARE", "ROLLOUT", "RECOVER", "EMLAND",
-          "GLIDEFS", "MANUAL", "LANDED", "TUNE", "LNKWAIT", "SEARCH", "WAITRDY"]
+          "GLIDEFS", "MANUAL", "LANDED", "TUNE", "LNKWAIT", "SEARCH", "WAITRDY", "PLAN"]
 PHASE = {name: i for i, name in enumerate(PHASES)}
 
 MISSIONS = {"none": 0, "calibrate": 1, "taxi": 2, "circuit": 3, "orbit": 4,
-            "tune": 5}
+            "tune": 5, "plan": 6}
 
 FAULT_BITS = ["IMU", "BARO", "RANGE", "AIRSPEED", "BATT_LOW", "BATT_CRIT",
               "RC_LOST", "UPSET", "TAKEOFF_ABORT", "FLIGHT_TIME", "CONFIG",
@@ -118,6 +119,22 @@ def _lib_path():
     return os.path.join(libdir, names.get(sys.platform, "libfcsil.so"))
 
 
+def plan_checksum(points, laps):
+    """CRC-16/CCITT over the plan's numbers in tenths (core/flight_plan.cpp)."""
+    vals = [len(points), laps]
+    for p in points:
+        f = p.split("/")
+        t = lambda x: math.floor(float(x) * 10 + 0.5)  # noqa: E731
+        vals += [t(f[0]), t(f[1]), t(f[2]), int(f[3]), t(f[4]), t(f[5][:-1]), 1 if f[5][-1] == "s" else 0]
+    crc = 0xFFFF
+    for v in vals:
+        for b in ((v >> 8) & 0xFF, v & 0xFF):
+            crc ^= b << 8
+            for _ in range(8):
+                crc = ((crc << 1) ^ 0x1021 if crc & 0x8000 else crc << 1) & 0xFFFF
+    return crc
+
+
 class FlightCore:
     """One instance of the firmware's FlightController."""
 
@@ -146,6 +163,8 @@ class FlightCore:
         lib.fc_request_disarm.argtypes = [ctypes.c_void_p, ctypes.c_int]
         lib.fc_request_avoid.argtypes = [ctypes.c_void_p, ctypes.c_int]
         lib.fc_runway.argtypes = [ctypes.c_void_p] + [ctypes.c_char_p] * 4
+        lib.fc_plan.argtypes = [ctypes.c_void_p] + [ctypes.c_char_p] * 3
+        lib.fc_plan.restype = ctypes.c_char_p
         lib.fc_set_ready_inputs.argtypes = [ctypes.c_void_p] + [ctypes.c_int] * 4
         lib.fc_range_paused.argtypes = [ctypes.c_void_p, ctypes.c_int]
         lib.fc_arm_override.argtypes = [ctypes.c_void_p]
@@ -242,6 +261,19 @@ class FlightCore:
         """The "runway" command: runway("here") or runway(dn, de, hdg_deg[, "ok"])."""
         a = [str(x).encode() for x in args[:4]] + [None] * (4 - len(args[:4]))
         return bool(self._lib.fc_runway(self._h, *a))
+
+    def plan(self, points, laps=1):
+        """Loads a flight plan; points as the "plan" command takes them:
+        "DIST/RADIAL/ALT/SPEED/RADIUS/AMOUNT(t|s)"."""
+        def cmd(*a):
+            a = [str(x).encode() for x in a] + [None] * (3 - len(a))
+            bad = self._lib.fc_plan(self._h, *a)
+            if bad:
+                raise ValueError("plan refused: " + bad.decode())
+        cmd("new", len(points), laps)
+        for i, p in enumerate(points):
+            cmd(i + 1, p)
+        cmd("ok", plan_checksum(points, laps))
 
     def request_avoid(self, kind):
         return bool(self._lib.fc_request_avoid(self._h, kind))
@@ -340,7 +372,7 @@ class FlightCore:
 
 # --- Ground-station link (same C++ encoder/parser as the firmware) ----------
 TLM_MSGS = ["SYS", "ATT", "ALT", "OUT", "IMU", "RC", "SEN", "CAL", "SPD", "RED", "TKO", "NAV",
-            "PI", "LNK", "DLC", "RNG", "DFT", "RDY", "RWY", "GLD", "GLP"]
+            "PI", "LNK", "DLC", "RNG", "DFT", "RDY", "RWY", "GLD", "GLP", "FPL"]
 GCS_KINDS = {1: "HB", 2: "MAN", 3: "CMD"}
 
 

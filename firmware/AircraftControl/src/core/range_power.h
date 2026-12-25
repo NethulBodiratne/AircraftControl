@@ -16,7 +16,7 @@ const float kRangeResumeBelowM = 5.0f;
 // flying, upsets, emergencies) keeps the sensor on at any height.
 inline bool rangePhaseHigh(uint8_t ph) {
   return ph == FC_PHASE_CLIMB || ph == FC_PHASE_CRUISE || ph == FC_PHASE_ORBIT || ph == FC_PHASE_TUNE ||
-         ph == FC_PHASE_LINK_RECOVER || ph == FC_PHASE_SEARCH;
+         ph == FC_PHASE_LINK_RECOVER || ph == FC_PHASE_SEARCH || ph == FC_PHASE_PLAN;
 }
 
 inline bool rangePauseWanted(bool paused, bool airborne, uint8_t phase, float altitudeM) {

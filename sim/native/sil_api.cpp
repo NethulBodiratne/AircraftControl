@@ -183,6 +183,10 @@ FC_EXPORT int fc_tlm_frame(void* h, int msg, const FcSensorFrame* f,
       const tlm::RdyInfo d = {r.stage, r.unmet, r.skipped, r.left_s, 3, 0};
       return static_cast<int>(tlm::encodeRdy(buf, c, st, d));
     }
+    case tlm::MSG_FPL: {
+      const fc::FlightController::PlanInfo p = s->fc.planInfo();
+      return p.state ? static_cast<int>(tlm::encodeFpl(buf, c, st, p)) : 0;
+    }
     case tlm::MSG_RWY: return o->armed ? static_cast<int>(tlm::encodeRwy(buf, c, st, s->fc.runwayInfo())) : 0;
     case tlm::MSG_GLD: return s->fc.inFlight() ? static_cast<int>(tlm::encodeGld(buf, c, st, s->fc)) : 0;
     case tlm::MSG_GLP: return s->fc.inFlight() ? static_cast<int>(tlm::encodeGlp(buf, c, st, s->fc)) : 0;
@@ -240,6 +244,11 @@ FC_EXPORT int fc_gcs_parse(const char* line, float* vals, uint16_t* rc,
 
 FC_EXPORT int fc_request_avoid(void* h, int kind) {
   return static_cast<Sim*>(h)->fc.requestAvoid(kind) ? 1 : 0;
+}
+
+// "plan" command (core/plan_flight.cpp): nullptr = accepted, else why not.
+FC_EXPORT const char* fc_plan(void* h, const char* a, const char* b, const char* c) {
+  return static_cast<Sim*>(h)->fc.planCommand(a, b, c);
 }
 
 // "runway" command: "here" or DN DE HDG(deg), ok

@@ -220,6 +220,11 @@ void command(char* line) {
   } else if (eq(cmd, "avoid") && argv[1]) {
     const int k = eq(argv[1], "climb") ? 1 : eq(argv[1], "left") ? 2 : eq(argv[1], "right") ? 3 : 0;
     reply(gFc.requestAvoid(k) ? "avoid ok" : "avoid refused");
+  } else if (eq(cmd, "plan")) {
+    const char* bad = gFc.planCommand(argv[1], argv[2], argv[3]);
+    Str r;
+    r.s(bad ? "plan refused: " : "plan ok").s(bad ? bad : "");
+    reply(r.b);
   } else if (eq(cmd, "runway")) {
     reply(tlm::runwayCommand(gFc, argv[1], argv[2], argv[3], argv[4]) ? "runway ok" : "use: runway here | runway DN DE HDG [ok]");
   } else if (eq(cmd, "aszero")) {
@@ -430,6 +435,10 @@ EXPORT int fc_tlm(int msg, float cpuPct) {
       const fc::ReadyStatus& r = gFc.ready();
       const tlm::RdyInfo d = {r.stage, r.unmet, r.skipped, r.left_s, 3, 0};
       return static_cast<int>(tlm::encodeRdy(gIo, c, st, d));
+    }
+    case tlm::MSG_FPL: {
+      const fc::FlightController::PlanInfo p = gFc.planInfo();
+      return p.state ? static_cast<int>(tlm::encodeFpl(gIo, c, st, p)) : 0;
     }
     case tlm::MSG_RWY: return gOut.armed ? static_cast<int>(tlm::encodeRwy(gIo, c, st, gFc.runwayInfo())) : 0;
     case tlm::MSG_GLD: return gFc.inFlight() ? static_cast<int>(tlm::encodeGld(gIo, c, st, gFc)) : 0;

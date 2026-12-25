@@ -169,6 +169,9 @@ of them, at most 4), one on the hosted page. An NPU does neural networks only, s
 
 ## Warnings
 
+Taking off is a normal phase of flight: the countdown is an advisory (blue), and a
+normal take-off raises no caution (checked in `tests/test_plan.js`).
+
 Modelled on airliner alerting. Red **warnings** light MASTER WARNING, play a
 repeating triple chime and a voice callout. Amber **cautions** light MASTER
 CAUTION with a single chime. Click an annunciator to silence what is active

@@ -134,7 +134,8 @@ enum FcMission {
   FC_MISSION_CIRCUIT = 3,       // take-off -> level cruise -> land
   FC_MISSION_ORBIT = 4,         // take-off -> constant-bank orbit -> land
   FC_MISSION_TUNE = 5,          // take-off -> learn trims/gains (cal_mask) -> land
-  FC_MISSION_COUNT = 6
+  FC_MISSION_PLAN = 6,          // take-off -> the points of the flight plan (flight_plan.h) -> land
+  FC_MISSION_COUNT = 7
 };
 
 // Flight phases of the state machine.
@@ -160,6 +161,7 @@ enum FcPhase {
   FC_PHASE_LINK_RECOVER,    // link lost while hand-flown: climb, head home, wait
   FC_PHASE_SEARCH,          // after the climb: fly where FTM can locate the ground dongle
   FC_PHASE_WAIT_READY,      // arm request accepted, motor off: waiting for the Pi etc., then the countdown
+  FC_PHASE_PLAN,            // flying the points of the flight plan
   FC_PHASE_COUNT
 };
 

@@ -163,6 +163,11 @@ void FlightController::setPhase(uint8_t phase) {
     prevSteerErr_ = 0.0f;
   }
   if (phase == phase_) return;
+#if FC_NAV
+  // (An upset recovery comes back to the plan.)
+  if (pf_.state == PLAN_FLYING && phase != FC_PHASE_PLAN && phase != FC_PHASE_RECOVERY)
+    endPlan(phase == FC_PHASE_MANUAL ? PLAN_END_PILOT : PLAN_END_SAFETY);
+#endif
   if (phase == FC_PHASE_ROLLOUT) {  // ground speed to brake from
     brakeV_ = phase_ == FC_PHASE_TAKEOFF_ROLL
                   ? tk_.rollSpeed
@@ -200,7 +205,7 @@ bool FlightController::requestAvoid(int kind) {
   }
   const bool ok = armed_ && airborne_ && !manual_ && kind >= 1 && kind <= 3 &&
                   (phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_CRUISE ||
-                   phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE || phase_ == FC_PHASE_SEARCH);
+                   phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE || phase_ == FC_PHASE_SEARCH || phase_ == FC_PHASE_PLAN);
   if (!ok) {
     emit(EV_AVOID_REFUSED, static_cast<float>(kind));
     return false;
@@ -220,7 +225,7 @@ void FlightController::applyAvoidance() {
   if (!avoidKind_) return;
   const bool stillOk = armed_ && airborne_ && !manual_ &&
                        (phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_CRUISE ||
-                        phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE || phase_ == FC_PHASE_SEARCH);
+                        phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE || phase_ == FC_PHASE_SEARCH || phase_ == FC_PHASE_PLAN);
   if (!stillOk || static_cast<int32_t>(nowMs_ - avoidUntilMs_) >= 0) {
     avoidKind_ = 0;
     emit(EV_AVOID_DONE);
@@ -391,7 +396,7 @@ void FlightController::updateGear(const FcSensorFrame& s) {
   // Up once clear of the ground in the climb or a holding pattern - unless
   // a retraction has already jammed this flight (then it stays down).
   if ((phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE ||
-       phase_ == FC_PHASE_SEARCH) &&
+       phase_ == FC_PHASE_SEARCH || phase_ == FC_PHASE_PLAN) &&
       h > p_.gear_up_agl_m && !landingStarted_ && !gearJammed_)
     gearCmdDown_ = false;
   bool down;
@@ -485,6 +490,7 @@ bool FlightController::isFlyingPhase(uint8_t ph) const {
     case FC_PHASE_ORBIT:
     case FC_PHASE_TUNE:
     case FC_PHASE_SEARCH:
+    case FC_PHASE_PLAN:
     case FC_PHASE_LINK_RECOVER:
     case FC_PHASE_APPROACH:
     case FC_PHASE_FLARE:
@@ -1589,6 +1595,10 @@ void FlightController::checkFence() {
 void FlightController::enterMission() {
   if (mission_ == FC_MISSION_ORBIT) {
     setPhase(FC_PHASE_ORBIT);
+#if FC_NAV
+  } else if (mission_ == FC_MISSION_PLAN) {
+    startPlan();
+#endif
   } else if (mission_ == FC_MISSION_TUNE) {
     tuneTurning_ = false;
     tuneHdg_ = headingRef_;
@@ -1617,7 +1627,7 @@ void FlightController::enterMission() {
 const float FlightController::kEarlySearchAltM = 5.0f;
 
 bool FlightController::wantSearch() const {
-  const bool flightMission = mission_ == FC_MISSION_ORBIT || (mission_ == FC_MISSION_CIRCUIT && p_.land_at > 1.5f);
+  const bool flightMission = mission_ == FC_MISSION_ORBIT || mission_ == FC_MISSION_PLAN || (mission_ == FC_MISSION_CIRCUIT && p_.land_at > 1.5f);
   return flightMission && p_.ftm_acquire_s > 0.0f && ftmReach_.any && nav_.out().dlState != DL_LOCKED;
 }
 
@@ -2439,7 +2449,7 @@ void FlightController::disarm() {
 void FlightController::checkCrash(const FcSensorFrame& s) {
   const bool flyingPhase = phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_CRUISE ||
                            phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE ||
-                           phase_ == FC_PHASE_LINK_RECOVER || phase_ == FC_PHASE_SEARCH ||
+                           phase_ == FC_PHASE_LINK_RECOVER || phase_ == FC_PHASE_SEARCH || phase_ == FC_PHASE_PLAN ||
                            phase_ == FC_PHASE_APPROACH || phase_ == FC_PHASE_RECOVERY ||
                            phase_ == FC_PHASE_EMERGENCY_LAND || phase_ == FC_PHASE_GLIDE_FAILSAFE ||
                            phase_ == FC_PHASE_MANUAL;
@@ -2522,6 +2532,9 @@ uint32_t FlightController::armProblems(const FcSensorFrame& s, bool deferPi, boo
   const bool manualStart = rcModeSwitchManual(s);
   const bool flightMission = (s.mission_select == FC_MISSION_CIRCUIT ||
                               s.mission_select == FC_MISSION_ORBIT ||
+#if FC_NAV
+                              s.mission_select == FC_MISSION_PLAN ||
+#endif
                               s.mission_select == FC_MISSION_TUNE);
   if (flightMission && !manualStart && p_.gear_type > 0.5f) {
     tk_.speeds = computeTakeoffSpeeds(p_, airDensity());
@@ -2530,6 +2543,9 @@ uint32_t FlightController::armProblems(const FcSensorFrame& s, bool deferPi, boo
       if (report) emit(EV_RUNWAY_SHORT, tk_.speeds.runwayMin);
     }
   }
+#if FC_NAV
+  if (!manualStart && s.mission_select == FC_MISSION_PLAN && !planFlyable(report)) reasons |= FC_FAULT_CONFIG;
+#endif
   if (!manualStart && !flightMission && s.mission_select != FC_MISSION_TAXI) {
     reasons |= FC_FAULT_CONFIG;  // no flyable mission selected
   }
@@ -2572,6 +2588,9 @@ bool FlightController::tryArm(const FcSensorFrame& s) {
   armed_ = true;
   airborne_ = false;
   mission_ = s.mission_select;
+#if FC_NAV
+  pf_ = PlanFlight();
+#endif
   headingRef_ = att_.yaw();
   hdgSp_ = headingRef_;
   armPitch_ = att_.pitch();
@@ -3034,7 +3053,8 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
         setPhase(FC_PHASE_ROLLOUT);
         break;
       }
-      if (!runwayEndWarned_ && p_.gear_type > 0.5f && tk_.rollDist > tk_.speeds.runwayLen) {
+      // (Off the ground already, though not yet counted as flying: no matter.)
+      if (!runwayEndWarned_ && p_.gear_type > 0.5f && !(aglFromRange_ && agl_ > 0.1f) && tk_.rollDist > tk_.speeds.runwayLen) {
         runwayEndWarned_ = true;
         emit(EV_RUNWAY_END, tk_.rollDist);
       }
@@ -3118,6 +3138,8 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       yawMode_ = YAW_DAMPER;
       useAlt_ = true;
       altSp_ = minf(maxf(p_.target_alt_m, p_.search_alt_m), p_.max_alt_m - 1.0f);
+      // Before a flight plan: at the height of its first point, if that is higher.
+      if (mission_ == FC_MISSION_PLAN) altSp_ = maxf(altSp_, minf(plan_.at(0).alt, p_.max_alt_m - 1.0f));
       useSpeed_ = airspeedHealthy_;
       thrTarget_ = p_.thr_cruise + 0.05f;
       const NavOutput& no = nav_.out();
@@ -3147,6 +3169,12 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
       }
       break;
     }
+#endif
+
+#if FC_NAV
+    case FC_PHASE_PLAN:
+      runPlan();
+      break;
 #endif
 
     case FC_PHASE_ORBIT: {
@@ -3215,6 +3243,8 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
           // land_at 2: stay beside it until it is known and confirmed.
           if (!rwyWait_) emit(EV_RWY_WAIT);
           rwyWait_ = true;
+        } else if (mission_ == FC_MISSION_PLAN && alt > altSp_ + 3.0f && tp < 60.0f) {
+          // A plan may end high up: down to the circling height first.
         } else if (p_.land_at > 0.5f && !reachBack_ && guidedPossible() && startGuided()) {
           rwyWait_ = false;
 #endif
@@ -3635,7 +3665,7 @@ void FlightController::runStateMachine(const FcSensorFrame& s, float dt) {
           uint8_t next = phaseBeforeUpset_;
           if (next == FC_PHASE_FLARE) next = FC_PHASE_APPROACH;
           if (next == FC_PHASE_CLIMB || next == FC_PHASE_CRUISE ||
-              next == FC_PHASE_ORBIT || next == FC_PHASE_TUNE || next == FC_PHASE_SEARCH ||
+              next == FC_PHASE_ORBIT || next == FC_PHASE_TUNE || next == FC_PHASE_SEARCH || next == FC_PHASE_PLAN ||
               next == FC_PHASE_LINK_RECOVER || next == FC_PHASE_APPROACH ||
               next == FC_PHASE_EMERGENCY_LAND) {
             if (next == FC_PHASE_CRUISE) legStartMs_ = nowMs_;
@@ -3999,7 +4029,7 @@ void FlightController::runControllers(const FcSensorFrame& s, float dt,
   // the throttle goes to climb power whatever was asked, manual included.
   const bool poweredPhase = phase_ == FC_PHASE_CLIMB || phase_ == FC_PHASE_CRUISE ||
                             phase_ == FC_PHASE_ORBIT || phase_ == FC_PHASE_TUNE ||
-                            phase_ == FC_PHASE_LINK_RECOVER || phase_ == FC_PHASE_SEARCH ||
+                            phase_ == FC_PHASE_LINK_RECOVER || phase_ == FC_PHASE_SEARCH || phase_ == FC_PHASE_PLAN ||
                             (phase_ == FC_PHASE_MANUAL && fbwCmd_.stabilized);
   if (poweredPhase && airborne_ && airspeedHealthy_ && !motorOffLanding &&
       airspeed_ < 1.1f * tk_.speeds.vs * sqrtf(1.0f / maxf(cosf(att_.roll()), 0.5f))) {

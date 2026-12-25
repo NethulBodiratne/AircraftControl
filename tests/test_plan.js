@@ -1,0 +1,77 @@
+#!/usr/bin/env node
+// Flight plans, with the page's own code (flightplan.js) and the real flight core:
+//   1. angles, distances, checksum; what is refused
+//   2. flown on several fields: every point reached, circles round, then a landing
+//   3. no dongle found: the plan is not flown; camera lost: far points are left out
+//   4. a normal take-off raises no caution or warning
+// Run after sim/wasm/build.sh:  node tests/test_plan.js   (VERBOSE=1)
+"use strict";
+globalThis.window = globalThis;
+const fs = require("fs"), vm = require("vm"), path = require("path"), ROOT = path.join(__dirname, "..", "ground/web/static");
+const page = { last: {} };
+Object.assign(globalThis, { S: { demo: true, link: { connected: true, last_rx_age: 0 }, settings: {}, muted: true }, H: {}, sim: null, msg: (t) => page.last[t] || null, fresh: (t) => !!page.last[t],
+  battInfo: () => null, now: () => page.t || 0, num: (v) => typeof v === "number" && !Number.isNaN(v), esc: String, fmt: (v, d) => (+v).toFixed(d || 0), RWY: { ses: null }, manual: { engaged: false }, dangers: () => [], threats: () => [], load: (k, d) => d, store: () => {} });
+for (const f of ["sim/fc_wasm.js", "sim/aircraft.js", "sim/protocol.js", "sim/fdm.js", "sim/deadreckon.js", "sim/field.js", "sim/browsersim.js", "sim/camsim.js", "runway.js", "glidepanel.js", "flightplan.js", "warnings.js"])
+  vm.runInThisContext(fs.readFileSync(path.join(ROOT, f), "utf8"), { filename: f });
+function seedRandom(n) { let a = n * 7919; Math.random = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+let fails = 0;
+const check = (c, what) => { if (!c) { fails++; console.log("  FAIL", what); } else if (process.env.VERBOSE) console.log("  ok  ", what); };
+const P = FlightPlan, near = (a, b, e = 0.01) => Math.abs(a - b) < e;
+const plan = (pts, laps = 1, to = false) => ({ to, laps, pts: pts.map(([d, a, h, x]) => ({ ...P.point(d, a, h), ...x })) });
+
+async function start(seed, o = {}) {
+  seedRandom(seed); page.last = {}; W.prev = {}; const r = { crash: null, evts: [], lines: [], alerts: {}, track: [] };
+  r.sim = await BrowserSim.create((l) => { if (l[0] !== "$") { r.lines.push(l.trim()); return; } const [t, d] = Protocol.parseLine(l); page.last[t] = d; if (t === "EVT") r.evts.push(d.text); }, (e) => { r.crash = e.text; });
+  r.sim.setOptions({ obstacles: "none", wind: 1.5, windDir: seed * 47, turbulence: 0.3, ...o });
+  let k = 0; r.run = (s, stop) => { for (let i = 0; i < s * 20 && !r.crash; i++) { r.sim.advance(0.05); page.t = r.sim.t; if (k++ % 10 === 0) r.sim.rx(Protocol.heartbeat(k));
+    const sy = page.last.SYS; if (sy && k % 4 === 0) { for (const a of collectAlerts()) if (a.level !== "info") r.alerts[`${sy.phase} ${a.level} ${a.id}`] = 1; if (sy.phase === "PLAN") r.track.push([r.sim.ac.pos[0] - r.sim.opts.dongleN, r.sim.ac.pos[1] - r.sim.opts.dongleE, r.sim.ac.agl(), Math.hypot(...r.sim.ac.vel)]); }
+    if (stop && stop()) return true; } return false; };
+  r.send = (p) => { const c = P.commands(p); for (const t of [c.first, ...c.points, c.last]) { r.sim.rx(t + "\n"); r.run(0.1); } };
+  r.run(4); return r;
+}
+async function fly(p, seed, o = {}) {
+  const r = await start(seed, o.opts); r.sim.rx("set max_flight_s 300\n"); r.send(p); r.run(1); r.fpl = page.last.FPL; if (o.before) o.before(r);
+  r.sim.rx("mission 6\n"); r.run(0.5); r.sim.rx("arm yes\n"); r.run(20); if (o.air) o.air(r);
+  r.run(330, () => !page.last.SYS.armed); r.plan = p; r.end = page.last.FPL; return r;
+}
+// How near the plane came to each point (or its circle), m, and its height there.
+const passes = (r) => r.plan.pts.map((p) => { const c = P.xy(r.plan, p); let b = [1e9, 0]; for (const t of r.track) { const d = Math.abs(Math.hypot(t[0] - c[0], t[1] - c[1]) - Math.abs(p.r)); if (d < b[0]) b = [d, t[2] - p.h]; } return b; });
+
+(async () => {
+  // ---- numbers
+  { const p = plan([[100, 90, 21]]), [n, e] = P.xy(p, p.pts[0]); check(near(n, 0) && near(e, Math.sqrt(100 * 100 - 400)), "100 m on radial 090 at 21 m lies 98 m east"); }
+  { const p = plan([[80, 30, 10], [60, 200, 12]]), before = p.pts.map((q) => P.xy(p, q)), sum = P.checksum(p); P.setTo(p, true);
+    check(near(p.pts[0].a, 210) && p.pts.every((q, i) => near(P.xy(p, q)[0], before[i][0]) && near(P.xy(p, q)[1], before[i][1])) && P.checksum(p) === sum, "written as bearings to the dongle: same places, same checksum"); }
+  { const p = plan([]), a = P.fromXY(p, 30, -40, 10); check(a.d === 51 && a.a === 307, "a place on the map becomes distance and angle " + JSON.stringify(a)); }
+  check(P.checksum(plan([[85.5, 120, 15], [60, 300.5, 12, { spd: 2, r: -47.5, amt: 90, unit: "s" }]], 3)) === 43396, "checksum: the same number as the flight core and sim/fcsil.py");
+  const errs = (pts, laps, L) => P.check(plan(pts, laps), { ...P.LIMITS, ...L }), bad = (...a) => errs(...a).errors.length > 0;
+  check(bad([]) && bad([[80, 0, 2]]) && bad([[80, 0, 30]]) && bad([[8, 0, 20]]) && bad([[80, NaN, 10]]) && bad([[80, 0, 10, { r: 20 }]]) && bad([[80, 0, 10]], 21) && bad([[80, 0, 10]], 1, { fence: 60 }), "plans that cannot be flown are refused on the page");
+  check(!bad([[80, 0, 10]]) && errs([[80, 0, 10]]).warnings.length === 0, "a simple plan is fine");
+  check(errs([[130, 0, 10]]).warnings.some((w) => /camera/.test(w)) && errs([[60, 0, 10], [60, 180, 10]]).warnings.some((w) => /over the ground station/.test(w)) && errs([[110, 0, 10], [110, 120, 10], [110, 240, 10]], 9).warnings.some((w) => /flight-time/.test(w)), "far points, legs over the ground station and long plans are pointed out");
+  check(JSON.stringify(P.read(JSON.parse(JSON.stringify(plan([[80, 5, 10, { r: -50, amt: 2 }]], 3))))) === JSON.stringify(plan([[80, 5, 10, { r: -50, amt: 2 }]], 3)), "saved and loaded: the same plan");
+
+  // ---- the plane takes only a whole, right plan, and only on the ground
+  { const r = await start(1), p = plan([[70.5, 359.9, 15.5, { r: -47.5, amt: 1.5 }], [90, 110, 20, { spd: 2 }], [80, 200, 12, { spd: 0, r: 60, amt: 45, unit: "s" }]], 2), c = P.commands(p), st = () => { r.run(1.5); return page.last.FPL ? page.last.FPL.st : 0; };
+    r.sim.rx(c.first + "\n"); r.sim.rx(c.points[0] + "\n"); r.sim.rx(c.points[2] + "\n"); r.sim.rx(c.last + "\n"); check(st() === 1 && r.lines.some((l) => /missing/.test(l)), "a point missing: not accepted");
+    r.sim.rx(c.points[1].replace("90/110", "90/111") + "\n"); r.sim.rx(c.last + "\n"); check(st() === 1 && r.lines.some((l) => /checksum/.test(l)), "a wrong number: not accepted");
+    r.sim.rx(c.points[1] + "\n"); r.sim.rx(c.last + "\n"); check(st() === 2 && page.last.FPL.crc === P.checksum(p) && page.last.FPL.n === 3 && page.last.FPL.laps === 2, "whole and right: accepted, same checksum");
+    r.lines.length = 0; r.send(plan([[80, 0, 40]])); check(r.lines.some((l) => /max_alt/.test(l)), "above the plane's own ceiling: refused by the plane too");
+    r.sim.rx("mission 6\n"); r.sim.rx("arm yes\n"); r.run(8); check(!page.last.SYS.armed && r.evts.some((e) => /no flight plan/.test(e)), "no plan: arming refused"); }
+
+  // ---- flown
+  const square = plan([[70, 45, 15], [90, 110, 20], [80, 200, 12], [60, 300, 15]]), circles = plan([[80, 60, 15, { r: 45, amt: 2 }], [70, 180, 15, { r: -50, amt: 1 }], [60, 270, 12, { spd: 2 }]]);
+  for (const [name, p, seeds] of [["four points", square, [1, 2, 3, 4]], ["circles", circles, [5, 6, 7]], ["two rounds", { ...square, laps: 2 }, [8]]]) for (const s of seeds) {
+    const r = await fly(p, s), d = passes(r), v = Math.min(...r.track.map((t) => t[3]));
+    if (process.env.VERBOSE) console.log(`  ${name} ${s}:`, d.map((x) => `${x[0].toFixed(0)} m, height ${x[1] >= 0 ? "+" : ""}${x[1].toFixed(0)}`).join("; "), `slowest ${v.toFixed(1)} m/s`);
+    check(!r.crash && !page.last.SYS.armed && r.evts.some((e) => /touchdown/i.test(e)) && r.evts.some((e) => /plan complete/.test(e)), `${name}, flight ${s}: flown and landed ${r.crash || ""}`);
+    check(d.every((x) => x[0] < 30 && Math.abs(x[1]) < 7), `${name}, flight ${s}: passed every point ${JSON.stringify(d.map((x) => x.map(Math.round)))}`);
+    check(v > 8, `${name}, flight ${s}: never slow (${v.toFixed(1)} m/s)`);
+    const early = Object.keys(r.alerts).filter((k) => /^(DISARM|WAITRDY|ARMING|TOROLL|CLIMB) /.test(k)); check(early.length === 0, `${name}, flight ${s}: no caution before or during take-off: ${early}`);
+  }
+
+  // ---- when something is missing
+  { const r = await fly(square, 11, { before: (q) => q.sim.setOptions({ fail: { dongle: true } }) }); check(!r.track.length && !r.crash && (!r.evts.some((e) => /liftoff|lift-off detected/i.test(e)) || r.evts.some((e) => /ended early/.test(e))), "no dongle: the plan is not flown " + (r.crash || "")); }
+  { const far = plan([[220, 20, 20], [80, 90, 12]]), r = await fly(far, 12, { air: (q) => q.sim.setOptions({ fail: { vio: true } }) }); check(!r.crash && Math.max(...r.track.map((t) => Math.hypot(t[0], t[1])), 0) < 190 && r.evts.some((e) => /left out point/.test(e)), "camera navigation lost: the point past the ranging is left out " + (r.crash || "")); }
+  { const r = await start(13); r.send(square); r.sim.rx("mission 6\n"); r.run(0.5); r.sim.rx("arm yes\n"); r.run(12); r.lines.length = 0; r.sim.rx("plan clear\n"); r.run(0.5); check(r.lines.some((l) => /disarm first/.test(l)) && page.last.FPL.n === 4, "in the air the plan cannot be changed"); }
+  console.log(fails ? `flight plan: ${fails} FAILED` : "flight plan: OK"); process.exit(fails ? 1 : 0);
+})();

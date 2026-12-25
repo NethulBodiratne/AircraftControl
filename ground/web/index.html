@@ -88,7 +88,7 @@
     <div class="card navcard" style="grid-column: span 2">
       <h3>Navigation &amp; link <button class="small" id="btn-nav-more" style="margin-left:auto">Details</button></h3>
       <div class="navcard-body">
-        <div><div class="lamps" id="s-nav-lamps"></div><div class="sub" id="s-nav-sub">—</div><div class="sub" id="s-rwy"></div><div id="s-rwy-ask" class="hidden" style="margin-top:6px"><button class="warnbtn" id="btn-rwy-ok">Confirm: land on the original runway</button></div></div>
+        <div><div class="lamps" id="s-nav-lamps"></div><div class="sub" id="s-nav-sub">—</div><div class="sub" id="s-rwy"></div><div class="sub" id="s-plan"></div><div id="s-rwy-ask" class="hidden" style="margin-top:6px"><button class="warnbtn" id="btn-rwy-ok">Confirm: land on the original runway</button></div></div>
         <div style="position:relative;height:170px;min-width:170px;flex:1 1 0"><canvas class="fill" id="s-nav-map"></canvas></div>
       </div>
     </div>
@@ -114,8 +114,10 @@
           <option value="3">3 · Circuit</option>
           <option value="4">4 · Orbit</option>
           <option value="5">5 · Calibrate in flight</option>
+          <option value="6">6 · Flight plan</option>
         </select>
         <button id="btn-mission" title="Sends the mission, also when it is the same one again. Choosing a flight mission boots the Pi.">Set</button>
+        <button id="btn-plan" class="hidden">Edit plan</button>
         <button id="btn-prepare" title="Boot the Pi now (camera navigation) and keep it on for 10 minutes. Setting a mission does this too.">Prepare</button>
         <span class="muted" id="pi-power" style="font-size:13px"></span>
       </div>
@@ -322,6 +324,8 @@
       <div class="card"><h3>VIO features and heartbeat loss</h3><div class="chart" data-chart="viofeat"></div></div>
     </div>
 
+    <div class="panel grid2" data-tab="plan" id="plan-body"></div>
+
     <div class="panel grid2" data-tab="calibration" id="cal-body"></div>
 
     <div class="panel grid2" data-tab="deadreckon" id="dr-body"></div>
@@ -420,6 +424,8 @@
 <script src="static/panels.js"></script>
 <script src="static/navproject.js"></script>
 <script src="static/navpanel.js"></script>
+<script src="static/flightplan.js"></script>
+<script src="static/planpanel.js"></script>
 <script src="static/runway.js"></script>
 <script src="static/placer.js"></script>
 <script src="static/runwaywork.js"></script>

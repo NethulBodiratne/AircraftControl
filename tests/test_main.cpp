@@ -11,6 +11,7 @@
 #include "core/fc_math.h"
 #include "core/inflight_cal.h"
 #include "core/flight_controller.h"
+#include "core/flight_plan.h"
 #include "core/mixer.h"
 #include "core/nav_filter.h"
 #include "core/cpu_governor.h"
@@ -524,7 +525,7 @@ static void testRangePower() {
   printf("Rangefinder power: off above 6 m in climb, cruise, search, orbit\n");
   for (int ph = 0; ph < FC_PHASE_COUNT; ++ph) {
     const bool high = ph == FC_PHASE_CLIMB || ph == FC_PHASE_CRUISE || ph == FC_PHASE_ORBIT || ph == FC_PHASE_TUNE ||
-                      ph == FC_PHASE_LINK_RECOVER || ph == FC_PHASE_SEARCH;
+                      ph == FC_PHASE_LINK_RECOVER || ph == FC_PHASE_SEARCH || ph == FC_PHASE_PLAN;
     CHECK(rangePauseWanted(false, true, ph, 8.0f) == high);
     CHECK(rangePauseWanted(true, true, ph, 8.0f) == high);  // the approach wakes it at any height
     CHECK(!rangePauseWanted(false, false, ph, 8.0f));
@@ -2499,7 +2500,32 @@ static void testGlidePlan() {
   printf("Glide plan: %d of 400 in reach, %d of those use the height within 15 %%\n", reach, fits);
 }
 
+static void testFlightPlan() {
+  printf("Flight plan: loading, checksum, limits\n");
+  FlightPlan p;
+  CHECK(p.commit(0, 30.0f, 1.0f) != nullptr);           // nothing there
+  CHECK(!p.begin(0, 1) && !p.begin(25, 1) && !p.begin(3, 21));
+  CHECK(p.begin(2, 3) && p.receiving() && !p.ready());
+  CHECK(p.set(1, "85.5/120/15/1/0/0t"));
+  CHECK(!p.set(3, "85.5/120/15/1/0/0t"));                // no such point
+  CHECK(p.commit(p.checksum(), 30.0f, 1.0f) != nullptr); // one missing
+  const char* bad[] = {"", "85", "85/120/15/1/0/0", "85/120/15/1/0/0x", "85/120/15/3/0/0t", "85/361/15/1/0/0t", "85/120/2/1/0/0t",
+                       "85/120/15/1/20/1t", "85/120/15/1/50/0t", "85/120/15/1/50/700s", "nan/120/15/1/0/0t", "85,120,15,1,0,0t", "85/120/15/1/0/0t "};
+  for (const char* b : bad) CHECK(!p.set(2, b));
+  CHECK(p.set(2, "60/300.5/12/2/-47.5/90s"));
+  CHECK(p.at(1).seconds && p.at(1).speed == PLAN_FAST);
+  CHECK_NEAR(p.at(1).radius, -47.5f, 1e-3f);
+  CHECK(p.checksum() == 0xA984);   // the same number as ground/web/static/flightplan.js and sim/fcsil.py
+  CHECK(p.commit(static_cast<uint16_t>(p.checksum() ^ 1), 30.0f, 1.0f) != nullptr);
+  CHECK(p.commit(p.checksum(), 15.5f, 1.0f) != nullptr);  // above the ceiling
+  CHECK(p.commit(p.checksum(), 30.0f, 1.0f) == nullptr && p.ready());
+  CHECK(!p.set(1, "50/0/10/1/0/0t"));                     // fixed once accepted
+  CHECK_NEAR(planGround(50.0f, 31.0f, 1.0f), 40.0f, 1e-3f);
+  CHECK(planGround(10.0f, 21.0f, 1.0f) < 0.0f);           // closer than it is high
+}
+
 int main() {
+  testFlightPlan();
   testGlidePlan();
   testRingFit();
   testFtmReach();

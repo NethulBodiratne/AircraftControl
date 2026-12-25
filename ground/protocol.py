@@ -44,6 +44,7 @@ AIRCRAFT_MESSAGES = {
             "dl_sd", "dl_r0", "dl_cands", "dl_clusters", "dl_lead", "dl_rechecks", "reach", "reach_range", "reach_st"],
     "DFT": ["t_ms", "ok", "n", "e", "major", "minor", "ang", "mirror", "bias", "used", "locked", "check"],
     "RDY": ["t_ms", "stage", "unmet", "skipped", "left_s", "pi_pwr", "pi_hold_s"],
+    "FPL": ["t_ms", "st", "n", "laps", "crc", "cur", "lap", "stage", "togo", "tn", "te", "alt", "left", "why"],
     "RWY": ["t_ms", "src", "known", "ok", "wait", "stage", "n", "e", "hdg", "off", "togo"],
     "GLD": ["t_ms", "src", "active", "have", "need", "ld", "len", "n", "e", "hdg", "v"],
     "EVT": ["t_ms", "level", "text"],
@@ -83,6 +84,7 @@ PHASES = {
     "TUNE": "Calibrating in flight (racetrack)",
     "LNKWAIT": "LINK LOST while hand-flown: climbing, heading home, waiting",
     "WAITRDY": "Waiting until everything is ready, then the take-off countdown (motor off)",
+    "PLAN": "Flying the flight plan",
     "SEARCH": "Searching for the ground station (FTM ranging), then the mission",
 }
 

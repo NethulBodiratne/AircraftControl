@@ -19,6 +19,7 @@ same code, and a ground station.
 | Take-off, landing, manual flying | [docs/takeoff-landing.md](docs/takeoff-landing.md) |
 | Redundant sensors | [docs/redundancy.md](docs/redundancy.md) |
 | Obstacle detection | [docs/obstacle-detection.md](docs/obstacle-detection.md): which neural network, how it was tested, limits |
+| Flight plans (points round the dongle) | [docs/flight-plan.md](docs/flight-plan.md) |
 | Held for later | [docs/deferred.md](docs/deferred.md) |
 | Hardware, wiring, conventions | [docs/hardware.md](docs/hardware.md), [docs/wiring.md](docs/wiring.md), [docs/conventions.md](docs/conventions.md) |
 | Real aircraft model (from XFLR5) | [docs/aero-analysis.md](docs/aero-analysis.md) |

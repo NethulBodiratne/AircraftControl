@@ -64,9 +64,10 @@ hard surface):
 | Mass | Static thrust at take-off throttle | VS / VR | Take-off distance | Shortest runway (+ 25 %) |
 |---|---|---|---|---|
 | 0.81 kg (build plan estimate) | 7.5 N | 6.4 / 7.3 m/s | 7.7 m | 9.6 m |
-| 1.0 kg | 7.5 N | 7.1 / 8.2 m/s | 11.9 m | 14.9 m |
-| 1.1 kg | 6.2 N (simulated 8×6 prop at 0.85 throttle) | 7.4 / 8.5 m/s | 14.1 m | **17.6 m** |
-| 1.25 kg | 6.2 N | 7.9 / 9.1 m/s | 17.9 m | 22.4 m |
+| 0.95 kg (expected, Dec 2026) | 7.5 N | 6.9 / 7.9 m/s | 9.8 m | 12.2 m |
+| 1.0 kg | 7.5 N | 7.1 / 8.1 m/s | 10.6 m | 13.3 m |
+| 1.1 kg | 6.2 N (simulated 8×6 prop at 0.85 throttle) | 7.4 / 8.5 m/s | 14.5 m | **18.1 m** |
+| 1.25 kg | 6.2 N | 7.9 / 9.1 m/s | 18.5 m | 23.2 m |
 
 Weigh the finished plane, run the thrust test, enter `mass_kg` and
 `static_thrust_n`, and the plane works out its own shortest runway; so it does

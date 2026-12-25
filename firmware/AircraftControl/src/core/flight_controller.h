@@ -14,6 +14,7 @@
 #include "attitude_estimator.h"
 #include "events.h"
 #include "fc_types.h"
+#include "flight_plan.h"
 #include "glide_plan.h"
 #include "inflight_cal.h"
 #include "mixer.h"
@@ -170,6 +171,14 @@ class FlightController {
   bool piAlive() const;
   const pilink::Health& piHealth() const { return piHealth_; }
 #if FC_NAV
+  // The flight plan (mission 6): the "plan" command and what telemetry shows.
+  const char* planCommand(const char* a, const char* b, const char* c);
+  struct PlanInfo {
+    uint8_t state, n, laps, cur, lap, stage, why;  // PlanState, PlanEnd; cur, lap from 1
+    uint16_t crc;
+    float togo, tN, tE, alt, left;                 // left: turns or s still to circle
+  };
+  PlanInfo planInfo() const;
   const NavOutput& nav() const { return nav_.out(); }
   const NavFilter& navFilter() const { return nav_; }
   // Simulator baseline only ("the dongle is at the take-off point", the old
@@ -534,6 +543,29 @@ class FlightController {
   int8_t searchMode_ = -1;      // -1 not started, 0 range band, 1 circle
   uint8_t searchBand_ = 0;      // band: 0 circling, 1 closing in, 2 opening out
   float searchHold_ = 0.0f;     // heading held while opening out
+#endif
+#if FC_NAV
+  // --- flight plan (plan_flight.cpp) ---
+  struct PlanFlight {
+    uint8_t state = 0, why = 0;                    // PlanState, PlanEnd
+    uint8_t cur = 0, prev = 0, lap = 0, stage = 0; // stage: 0 on the way, 1 circling
+    uint8_t retries = 0;
+    float oN = 0.0f, oE = 0.0f;                    // the dongle, m from the take-off point
+    float sN = 0.0f, sE = 0.0f, sAlt = 0.0f;       // where this leg began, m from the dongle
+    float togo = 0.0f, done = 0.0f, left = 0.0f, th = 0.0f, outAt = 0.0f;
+    bool out = false;                              // circled enough, waiting for the way out
+    uint32_t originMs = 0, posMs = 0, vioMs = 0, legMs = 0, circleMs = 0;
+  };
+  FlightPlan plan_;
+  PlanFlight pf_;
+  bool planEditable() const;
+  bool planFlyable(bool report);
+  void planOffset(uint8_t i, float* n, float* e) const;
+  void startPlan();
+  void planLeg(bool cut);
+  void planNext(bool cut);
+  void endPlan(uint8_t why);
+  void runPlan();
 #endif
   void enterMission();          // after the climb (or the search): orbit, tune or circuit
 

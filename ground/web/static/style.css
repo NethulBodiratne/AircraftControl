@@ -304,3 +304,8 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
 .vf-box .d { fill: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; } .vf-box .m0, .vf-box .m { stroke-width: 4; fill: none; stroke: var(--line); } .vf-box .m { stroke: var(--ok); } .vf-box.off .m0 { opacity: 0; }
 .vf-arrow .d { font-size: 11px; font-variant-numeric: tabular-nums; } .vf-arrow.on .d { fill: var(--muted); }
 .vf-box.late rect, .vf-box.late .m, .vf-arrow.late path { stroke: var(--crit); } .vf-box.late circle, .vf-box.late .d, .vf-arrow.late text, .vf-arrow.late .d { fill: var(--crit); }
+
+/* flight plan */
+.plantable input, .plantable select { padding: 4px 6px; }
+.plantable th, .plantable td { padding: 4px 5px !important; }
+.plantable tr.sel td { background: var(--panel-2); }

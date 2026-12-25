@@ -500,6 +500,8 @@ def run(args):
     frame.rc_us[2] = 1000  # throttle stick low
     frame.rc_us[4] = 1000  # mode switch = AUTO
     frame.mission_select = MISSIONS[args.mission]
+    if args.plan:
+        core.plan(args.plan.split(","), args.plan_laps)
 
     steps_per_ctrl = max(1, int(round(args.fdm_rate / args.rate)))
     dt_fdm = 1.0 / args.fdm_rate
@@ -796,7 +798,7 @@ def run(args):
     core.close()
     end_n = rows[-1]["north_m"] if rows else 0.0
     end_e = rows[-1]["east_m"] if rows else 0.0
-    air = [r for r in rows if r["phase"] in ("CLIMB", "CRUISE", "ORBIT", "TUNE", "SEARCH",
+    air = [r for r in rows if r["phase"] in ("CLIMB", "CRUISE", "ORBIT", "TUNE", "SEARCH", "PLAN",
                                              "APPRCH", "EMLAND", "RECOVER", "LNKWAIT")]
     def worst(key_a, key_b, wrap=False):
         m = 0.0
@@ -988,6 +990,10 @@ def build_parser():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--mission", choices=list(MISSIONS), default="circuit")
+    ap.add_argument("--plan", default="", metavar="POINTS",
+                    help="flight plan for --mission plan: DIST/RADIAL/ALT/SPEED/RADIUS/AMOUNT(t|s) from the dongle, "
+                         "points separated by commas (needs --radio)")
+    ap.add_argument("--plan-laps", type=int, default=1)
     ap.add_argument("--aircraft", default="v1plane", choices=list(AIRCRAFT),
                     help="v1plane: the real aircraft (default); trainer3d: the old 1 m stand-in")
     ap.add_argument("--mass", type=float, default=None,

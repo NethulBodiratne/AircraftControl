@@ -105,6 +105,10 @@ int main() {
   memset(&rw, 0, sizeof(rw));
   rw.src = 2; rw.known = 1; rw.ok = 1; rw.stage = 4; rw.n = -41.6f; rw.e = 12.3f; rw.hdg = -0.5f; rw.off = 1.4f; rw.togo = 88.0f;
   tlm::encodeRwy(buf, sizeof(buf), st, rw); fputs(buf, stdout);
+  fc::FlightController::PlanInfo pi;
+  memset(&pi, 0, sizeof(pi));
+  pi.state = 3; pi.n = 4; pi.laps = 2; pi.crc = 51234; pi.cur = 2; pi.lap = 1; pi.stage = 1; pi.togo = 12.0f; pi.tN = -30.0f; pi.tE = 77.0f; pi.alt = 15.0f; pi.left = 1.5f;
+  tlm::encodeFpl(buf, sizeof(buf), st, pi); fputs(buf, stdout);
   fc::FlightController gfc;
   gfc.begin();
   tlm::encodeGld(buf, sizeof(buf), st, gfc); fputs(buf, stdout);

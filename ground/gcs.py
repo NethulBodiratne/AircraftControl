@@ -53,6 +53,7 @@ MEDIA_DIR = os.path.join(HERE, "media")
 SETTINGS_PATH = os.path.join(HERE, "settings.json")
 
 DEFAULT_SETTINGS = {
+    "plans": {},               # saved flight plans by name (planpanel.js)
     "battery_cells": 3,
     "battery_mah": 1000,
     "warn_cell_v": 3.50,       # low-battery warning per cell (under load)

@@ -242,7 +242,9 @@ function collectAlerts() {
   const lk = fresh("LNK", 4) ? msg("LNK") : null;
   if (lk && !airborne) {
     const far = lk.range > 0 && lk.range_age_ms < 10000 && lk.range > 100;
-    if (lk.tier >= 2 || far)
+    // (For 6 s: the link's first seconds after power-up or a simulator reset look just like this.)
+    W.prev.farT = lk.tier >= 2 || far ? W.prev.farT || tNow : 0;
+    if (W.prev.farT && tNow - W.prev.farT > 6)
       add("gsfar", "caution", `Far from the ground station${lk.range > 0 ? ` (${lk.range >= 1000 ? (lk.range / 1000).toFixed(1) + " km" : lk.range.toFixed(0) + " m"}${lk.range_src === 2 || lk.range_src === 3 ? " by signal" : ""})` : ""}` +
         ` — ${lk.tier >= 2 ? "weak link, FTM paused: " : ""}carry the plane back before take-off, or it starts without the dongle's ring`, { say: "Far from the ground station", every: 60 });
   }
@@ -283,7 +285,7 @@ function collectAlerts() {
   if (phase === "GLIDEFS") add("glide", "warning", "IMU FAILED — motor off, gliding down", { say: "Gliding", every: 15 });
   if (phase === "WAITRDY" || phase === "ARMING") {
     const rd = fresh("RDY", 3) ? msg("RDY") : null;
-    if (rd && rd.stage === 2) add("tocount", "caution", "TAKE-OFF COUNTDOWN — keep clear of the propeller", { quiet: true });
+    if (rd && rd.stage === 2) add("tocount", "info", "Take-off countdown: keep clear of the propeller");
     else if (rd && rd.stage === 1) add("towait", "info", "Waiting until everything is ready (motor off)");
   }
   if (phase === "LNKWAIT") add("lnkwait", "warning", "LINK LOST while hand-flown — climbing and heading home; take control again, or it circles and lands",
@@ -312,6 +314,11 @@ function collectAlerts() {
 
   // ---- advisories ----
   if (armed && !aspdOk) add("nostall", "info", "No airspeed sensor: stall warning comes only from elevator saturation (low-energy detection). A pitot gives a much earlier warning.");
+  if (typeof planOnPlane === "function") {
+    const fp = planOnPlane(), p6 = sys.mission_select === 6 && !armed;
+    if (p6 && !(fp && fp.st === 2)) add("noplan", "info", "Mission 6 is selected but there is no flight plan on the plane.");
+    else if (p6 && planGet().pts.length && fp.crc !== FlightPlan.checksum(planGet())) add("otherplan", "info", "The plan on the plane is not the one on the Flight plan page.");
+  }
   if (phase === "TUNE") add("tune", "info", "In-flight calibration running — see Developer → Calibration for progress.");
   if (sys.gcs_manual) add("gcsman", "info", "You are flying the aircraft from this screen.");
   if (manual.engaged && !sys.gcs_manual && !S.demo) add("rcprio", "info", "Manual control requested, not active yet (a real RC receiver has priority, or the link is slow).");

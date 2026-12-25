@@ -121,7 +121,7 @@
   X(EV_REACH_SHORT, 1, "FTM ranging reaches less far than set: reach now, m") \
   X(EV_DONGLE_FIT_DOUBT, 1, "FTM rings cross away from the located dongle for 10 s: finding it again, m apart") \
   X(EV_READY_WAIT, 0, "waiting until everything is ready, motor off - missing bits") \
-  X(EV_READY_COUNTDOWN, 1, "TAKE-OFF COUNTDOWN - keep clear of the propeller, s") \
+  X(EV_READY_COUNTDOWN, 0, "TAKE-OFF COUNTDOWN - keep clear of the propeller, s") \
   X(EV_CANCEL_RELEASED, 1, "take-off cancelled: disarmed") \
   X(EV_CANCEL_LINK, 1, "take-off cancelled: ground link lost") \
   X(EV_CANCEL_MOVED, 1, "take-off cancelled: the plane was moved") \
@@ -138,13 +138,22 @@
   X(EV_LAND_UNSEEN, 1, "going around: the camera has not recognised the runway") \
   X(EV_LAND_AROUND, 1, "going around: not lined up with the runway, m off") \
   X(EV_RWY_WAIT, 1, "circling: waiting for the runway to be found or confirmed") \
-  X(EV_RWY_SEEN, 1, "camera has learned the runway (width, m)") \
+  X(EV_RWY_SEEN, 0, "camera has learned the runway (width, m)") \
   X(EV_RWY_PLAIN, 1, "camera cannot tell the runway from its surroundings: landing by position") \
   X(EV_RWY_OK, 0, "runway confirmed: landing there") \
   X(EV_GLIDE_HOME, 1, "gliding to land; 1 runway 2 take-off point 3 beside the dongle:") \
   X(EV_GLIDE_SHORT, 1, "nothing in glide range: circling down; height missing, m") \
   X(EV_BATT_REACH, 2, "battery CRITICAL: flying on up to 20 s to get a landing place into glide range; height missing, m") \
-  X(EV_BOUNCE, 1, "bounced: flaring again, height m")
+  X(EV_BOUNCE, 1, "bounced: flaring again, height m") \
+  X(EV_PLAN_NONE, 1, "no flight plan on the plane, or it does not fit its limits: send it again") \
+  X(EV_PLAN_NO_COMPASS, 1, "a flight plan needs a calibrated compass") \
+  X(EV_PLAN_NO_RANGING, 1, "a flight plan needs FTM ranging and the dongle search (ftm_mode, ftm_acquire_s)") \
+  X(EV_PLAN_START, 0, "flight plan: starting, points") \
+  X(EV_PLAN_POINT, 0, "flight plan: passed point") \
+  X(EV_PLAN_CIRCLE, 0, "flight plan: circling at point") \
+  X(EV_PLAN_SKIP, 1, "flight plan: could not fly to it, left out point") \
+  X(EV_PLAN_DONE, 0, "flight plan complete: landing, points") \
+  X(EV_PLAN_ENDED, 1, "flight plan ended early: landing, reason")
 
 namespace fc {
 

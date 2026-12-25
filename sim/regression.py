@@ -120,6 +120,14 @@ SCENARIOS = [
     # result more than the recovery itself did (the old code with the orbit
     # at 18 deg instead of 20 landed 89-542 m over six seeds). Judged on the
     # median of six.
+    # Flight plans (docs/flight-plan.md): points round a dongle beside the
+    # runway; circles; a dongle that never answers (lands without the plan).
+    ("plan_points", "--mission plan --radio --vio --no-pitot --rssi-p0 -30 --arm-at 30 --duration 330 --dongle=20,-25 "
+     "--wind 2 --wind-dir 60 --turbulence 0.5 --plan 70/45/15/1/0/0t,90/110/20/1/0/0t,80/200/12/1/0/0t,60/300/15/2/0/0t", {}),
+    ("plan_circles_two_rounds", "--mission plan --radio --vio --no-pitot --rssi-p0 -30 --arm-at 30 --duration 400 --dongle=-30,10 "
+     "--set max_flight_s=300 --plan-laps 2 --plan 80/60/15/1/40/1t,70/180/18/0/-50/20s,60/270/12/2/0/0t", {}),
+    ("plan_no_dongle", "--mission plan --radio --ftm-range 1 --vio --no-pitot --rssi-p0 -30 --arm-at 30 --duration 330 "
+     "--plan 70/45/15/1/0/0t", {}),
     ("radio_flyaway_link_lost", "--mission orbit --radio --no-pitot --arm-at 30 --manual 38-63 "
      "--wind 2 --duration 273", {"phase": "LNKWAIT", "seeds": 6, "home_within_median": 400.0, "radial_median": 150.0}),
     # A random pilot (banks, climbs, dives, often far out) for a minute, no

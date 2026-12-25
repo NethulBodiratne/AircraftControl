@@ -24,10 +24,11 @@ const PHASES = {
   TUNE: ["Calibrating in flight", "Racetrack while learning trims and gains"],
   LNKWAIT: ["LINK LOST - WAITING", "Climbing and flying home; take control again, or it circles and lands"],
   WAITRDY: ["Getting ready", "Motor off: waiting until everything is ready, then a countdown"],
+  PLAN: ["Flying the plan", "Following the points of the flight plan"],
   SEARCH: ["Searching", "Circling where FTM ranging can locate the ground station; the mission follows"],
 };
-const FLYING = new Set(["TOROLL", "CLIMB", "CRUISE", "ORBIT", "TUNE", "APPRCH", "FLARE", "RECOVER", "EMLAND", "GLIDEFS", "MANUAL", "LNKWAIT", "SEARCH"]);
-const MISSIONS = ["None (bench)", "Calibrate", "Taxi", "Circuit", "Orbit", "Calibrate in flight"];
+const FLYING = new Set(["TOROLL", "CLIMB", "CRUISE", "ORBIT", "TUNE", "APPRCH", "FLARE", "RECOVER", "EMLAND", "GLIDEFS", "MANUAL", "LNKWAIT", "SEARCH", "PLAN"]);
+const MISSIONS = ["None (bench)", "Calibrate", "Taxi", "Circuit", "Orbit", "Calibrate in flight", "Flight plan"];
 // RDY.unmet bits (firmware core/readiness.h)
 const READY_ITEMS = ["Pi: camera navigation not ready", "Rangefinder not reading the ground", "Landing gear not confirmed down",
   "Ground link lost or too weak", "Flight log not working (does not block)"];
@@ -52,6 +53,7 @@ const FAULTS = [
   ["DISAGREE", "Redundant sensors disagree - check them before flying", "warn"],
 ];
 const DEFAULT_SETTINGS = {
+  plans: {},              // saved flight plans by name (planpanel.js)
   battery_cells: 3, battery_mah: 1000, warn_cell_v: 3.5, crit_cell_v: 3.3,
   motor_kv: 1400, prop_diameter_in: 8.0, prop_pitch_in: 6.0,
   camera_source: "url", camera_video_port: 5600, camera_stream_url: "", camera_snapshot_url: "", speech: true,
@@ -1049,7 +1051,7 @@ function renderSimple() {
 
 // ---- developer tabs --------------------------------------------------------
 const TABS = [
-  ["sep", "Flight"], ["overview", "Overview"], ["attitude", "Attitude"], ["takeoff", "Take-off & landing"], ["nav", "Navigation & radio"],
+  ["sep", "Flight"], ["overview", "Overview"], ["attitude", "Attitude"], ["takeoff", "Take-off & landing"], ["plan", "Flight plan"], ["nav", "Navigation & radio"],
   ["sep", "Sensors"], ["imu", "IMU"], ["redundancy", "Redundancy & compass"], ["altitude", "Altitude & baro"], ["range", "Rangefinder"], ["airspeed", "Airspeed"], ["battery", "Battery"], ["gps", "GPS & map"], ["camera", "Camera & vision"],
   ["sep", "Outputs"], ["motor", "Motor & ESC"], ["surfaces", "Control surfaces"], ["rc", "RC & manual input"],
   ["sep", "System"], ["calibration", "Calibration"], ["deadreckon", "Dead reckoning"], ["health", "Health & faults"], ["events", "Events"], ["console", "Console"], ["params", "Parameters"], ["link", "Link"], ["settings", "Settings"],
@@ -1067,6 +1069,7 @@ function showTab(id) {
   $$(".panel").forEach((p) => p.classList.toggle("on", p.dataset.tab === id));
   if ((id === "params" || id === "takeoff") && !Object.keys(S.params).length && (S.link.connected || S.demo)) sendCmd("params");
   if (id === "calibration" && !$("#cal-body").innerHTML) buildCalibration();
+  if (id === "plan") buildPlan();
   if (id === "deadreckon" && !$("#dr-body").innerHTML) buildDeadReckoning();
 }
 function tabStatus(id, cls) { const el = document.getElementById("st-" + id), c = "st " + (cls || ""); if (el && el.className !== c) el.className = c; }
@@ -1193,6 +1196,7 @@ function renderDev() {
     case "redundancy": renderRedundancy(); break;
     case "takeoff": renderTakeoff(); break;
     case "nav": renderNavTab(); break;
+    case "plan": renderPlan(); break;
     case "link": {
       const L = S.link;
       setText("link-kv", kv([["Link", S.demo ? "demo (in browser)" : L.connected ? esc(L.description) : "not connected"], ["Status", esc(L.status || "—")],
@@ -1988,7 +1992,8 @@ function setupUI() {
   $("#btn-man-engage").onclick = () => (manual.engaged ? manualRelease("") : manualEngage());
   $("#man-rate").oninput = (e) => { manual.rate = e.target.value / 100; $("#man-rate-v").textContent = e.target.value + "%"; };
   $("#mission-sel").onchange = (e) => { e.target.dataset.touched = "1"; };
-  $("#btn-mission").onclick = () => { sendCmd("mission " + $("#mission-sel").value); delete $("#mission-sel").dataset.touched; };
+  $("#btn-plan").onclick = () => { setMode("dev"); showTab("plan"); };
+  $("#btn-mission").onclick = () => { if ($("#mission-sel").value === "6" && planGet().pts.length && !(planOnPlane() && planOnPlane().crc === FlightPlan.checksum(planGet()))) { planSend(); delete $("#mission-sel").dataset.touched; return; } sendCmd("mission " + $("#mission-sel").value); delete $("#mission-sel").dataset.touched; };
   $("#btn-calib").onclick = () => sendCmd("calib");
   $("#btn-fence").onclick = () => {
     const r = +$("#fence-r").value || 0, g = +$("#fence-range").value || 0;
@@ -2111,7 +2116,7 @@ let frames = 0;
 function frame() {
   if (S.demo) cmdRetry();
   try {
-    updateTrack(); obstStep(); updateDetections(); navUpdate(); rwyUpdate(); fieldTick();
+    updateTrack(); obstStep(); updateDetections(); navUpdate(); planUpdate(); rwyUpdate(); fieldTick();
     renderTop(); renderWarnings(); renderCamera(); renderSimPanel();
     if (S.mode === "dev" && curTab === "calibration") renderCalibration();
     if (S.mode === "dev" && curTab === "deadreckon") renderDeadReckoning();

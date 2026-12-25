@@ -887,6 +887,11 @@ void pollTelemetry() {
     case tlm::MSG_RWY:
       if (gOut.armed) n = tlm::encodeRwy(buf, sizeof(buf), s, gFc.runwayInfo());
       break;
+    case tlm::MSG_FPL: {
+      const fc::FlightController::PlanInfo p = gFc.planInfo();
+      if (p.state) n = tlm::encodeFpl(buf, sizeof(buf), s, p);
+      break;
+    }
     case tlm::MSG_GLD:
       if (gFc.inFlight()) n = tlm::encodeGld(buf, sizeof(buf), s, gFc);
       break;
@@ -1005,7 +1010,7 @@ void printHelp() {
   Serial.println(F("  status | sensors | stream (toggle 10 Hz telemetry)"));
   Serial.println(F("  calib            re-calibrate (keep still & level)"));
   Serial.println(F("  servotest        move surfaces to check directions"));
-  Serial.println(F("  mission N        0 none,1 calib,2 taxi,3 circuit,4 orbit,5 tune"));
+  Serial.println(F("  mission N        0 none,1 calib,2 taxi,3 circuit,4 orbit,5 tune,6 flight plan"));
   Serial.println(F("  arm yes | disarm bench arming (MOTOR WILL RUN!)"));
   Serial.println(F("  arm override     stop waiting for the Pi, rangefinder, gear, link"));
   Serial.println(F("  prepare          boot the Pi now (choosing a mission does too)"));
@@ -1104,6 +1109,10 @@ void handleCommand(char* line) {
     const int k = !strcmp(a1, "climb") ? 1 : !strcmp(a1, "left") ? 2 : !strcmp(a1, "right") ? 3 : 0;
     Serial.println(gFc.requestAvoid(k) ? F("avoid ok") : F("avoid refused"));
 #if FC_NAV
+  } else if (!strcmp(cmd, "plan")) {
+    const char* bad = gFc.planCommand(a1, a2, strtok(nullptr, " "));
+    Serial.print(bad ? F("plan refused: ") : F("plan ok"));
+    Serial.println(bad ? bad : "");
   } else if (!strcmp(cmd, "runway")) {
     char* a3 = strtok(nullptr, " ");
     char* a4 = strtok(nullptr, " ");

@@ -54,6 +54,7 @@ jobs:
           node tests/test_field.js
           node tests/test_browser_sim.js
           node tests/test_landing.js
+          node tests/test_plan.js
           wait $runway
 
   pi-vio:
